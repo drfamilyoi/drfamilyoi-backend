@@ -10,6 +10,9 @@ spring:
       ddl-auto: none
     show-sql: true
 
+supabase:
+  jwt:
+    secret: ${SUPABASE_JWT_SECRET:a-string-secret-at-least-256-bits-long}
 
 server:
   port: 8080
