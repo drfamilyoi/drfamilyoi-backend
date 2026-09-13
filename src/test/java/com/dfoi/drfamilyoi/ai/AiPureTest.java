@@ -1,0 +1,96 @@
+package com.dfoi.drfamilyoi.ai;
+
+import com.dfoi.drfamilyoi.exception.HttpError;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Pure functions only — no network, no provider mock. What can actually break
+ * here is the validation at the boundary, the spend cap, and the prompt
+ * silently losing the user's allergies. The provider call itself is covered
+ * by curling the endpoint once.
+ */
+class AiPureTest {
+
+    static final ObjectMapper JSON = JsonMapper.builder().build();
+
+    static JsonNode body(String json) {
+        return JSON.readTree(json);
+    }
+
+    @Test
+    void parseRejectsJunkBodies() {
+        String tooLong = "a".repeat(4001);
+        String twentyOne = "[" + String.join(",", java.util.Collections.nCopies(21, "{\"role\":\"user\",\"content\":\"x\"}")) + "]";
+        for (String json : List.of(
+                "{}",
+                "{\"messages\":\"hi\"}",
+                "{\"messages\":[]}",
+                "{\"messages\":[{\"role\":\"system\",\"content\":\"x\"}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"   \"}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":123}]}",
+                "{\"messages\":[\"not an object\"]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"" + tooLong + "\"}]}",
+                "{\"messages\":" + twentyOne + "}",
+                // A trailing assistant turn means the client is asking the model to
+                // talk to itself — usually a replay bug, and it bills us for it.
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"x\"},{\"role\":\"assistant\",\"content\":\"y\"}]}")) {
+            HttpError e = assertThrows(HttpError.class, () -> ChatMessage.parse(body(json)), json);
+            assertEquals(400, e.getStatus().value());
+        }
+        assertThrows(HttpError.class, () -> ChatMessage.parse(null));
+    }
+
+    @Test
+    void parseAcceptsANormalExchange() {
+        List<ChatMessage> out = ChatMessage.parse(body("{\"messages\":["
+                + "{\"role\":\"user\",\"content\":\"Amoxicillin có dùng được không?\"},"
+                + "{\"role\":\"assistant\",\"content\":\"Bà có dị ứng Penicillin.\"},"
+                + "{\"role\":\"user\",\"content\":\"Vậy thay bằng gì?\"}]}"));
+        assertEquals(3, out.size());
+        assertEquals(new ChatMessage("assistant", "Bà có dị ứng Penicillin."), out.get(1));
+    }
+
+    @Test
+    void spendCapLets30ThroughStops31AndResetsNextWindow() {
+        SpendCap cap = new SpendCap();
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < 30; i++) assertFalse(cap.overQuota("u1", now), "call " + (i + 1));
+        assertTrue(cap.overQuota("u1", now));
+        assertFalse(cap.overQuota("u1", now + 60 * 60 * 1000));
+    }
+
+    @Test
+    void spendCapCountsPerUser() {
+        SpendCap cap = new SpendCap();
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < 31; i++) cap.overQuota("u2", now);
+        assertFalse(cap.overQuota("u3", now));
+    }
+
+    @Test
+    void systemPromptCarriesTheMedicalDataThrough() {
+        String prompt = SystemPrompt.build(
+                new HealthProfile(null, "FEMALE", null, null, Map.of("allergies", List.of("Penicillin"))), JSON);
+        assertTrue(prompt.contains("Penicillin"));
+        assertTrue(prompt.contains("FEMALE"));
+        assertTrue(prompt.contains("Hồ sơ sức khoẻ của người dùng"));
+    }
+
+    @Test
+    void systemPromptSaysSoWhenThereIsNoProfile() {
+        String prompt = SystemPrompt.build(null, JSON);
+        assertTrue(prompt.contains("chưa có hồ sơ"));
+        assertFalse(prompt.contains("Hồ sơ sức khoẻ của người dùng"));
+    }
+}

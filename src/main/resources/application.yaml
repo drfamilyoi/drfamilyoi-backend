@@ -29,3 +29,8 @@ payments:
   vnpay-hash-secret: ${VNPAY_HASH_SECRET:}
   momo-secret-key: ${MOMO_SECRET_KEY:}
   momo-access-key: ${MOMO_ACCESS_KEY:}
+
+# The assistant. Without GEMINI_API_KEY, POST /ai/chat answers 503.
+ai:
+  gemini-api-key: ${GEMINI_API_KEY:}
+  gemini-model: ${GEMINI_MODEL:gemini-2.5-flash}
