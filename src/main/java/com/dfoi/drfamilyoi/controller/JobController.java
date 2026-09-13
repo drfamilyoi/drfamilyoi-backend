@@ -1,0 +1,54 @@
+package com.dfoi.drfamilyoi.controller;
+
+import com.dfoi.drfamilyoi.jobs.ReminderJob;
+import com.dfoi.drfamilyoi.supabase.PostgrestException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
+
+/**
+ * Scheduled work. Not a user endpoint and not a timer in this process — the
+ * free tier sleeps, so the scheduler lives outside and the call wakes us up.
+ * Authentication is the X-Cron-Secret header and nothing else.
+ */
+@RestController
+public class JobController {
+
+    private static final Logger log = LoggerFactory.getLogger(JobController.class);
+
+    private final ReminderJob reminders;
+
+    public JobController(ReminderJob reminders) {
+        this.reminders = reminders;
+    }
+
+    @PostMapping("/jobs/reminders")
+    public ResponseEntity<?> reminders(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
+        if (!reminders.cronAuthorised(secret)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        }
+        return ResponseEntity.ok(reminders.run());
+    }
+
+    /**
+     * The claim failed. The database error goes in the response, not just the
+     * log: the only caller is a scheduler holding CRON_SECRET, so there is
+     * nobody to leak it to — and hiding it means a round trip through Render's
+     * log viewer every time this breaks. User-facing endpoints keep their
+     * generic messages; this local handler wins over the global one.
+     */
+    @ExceptionHandler(PostgrestException.class)
+    public ResponseEntity<Map<String, Object>> claimFailed(PostgrestException e) {
+        log.error("[jobs/reminders] claim failed: {} {}", e.getCode(), e.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
+                "error", "could not claim reminders",
+                "db", Map.of("message", e.getMessage(), "code", e.getCode())));
+    }
+}

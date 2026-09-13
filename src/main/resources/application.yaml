@@ -34,3 +34,10 @@ payments:
 ai:
   gemini-api-key: ${GEMINI_API_KEY:}
   gemini-model: ${GEMINI_MODEL:gemini-2.5-flash}
+
+# Reminder job. CRON_SECRET must be set or POST /jobs/reminders refuses every
+# call — it fails closed on purpose.
+jobs:
+  cron-secret: ${CRON_SECRET:}
+  reminder-window-minutes: ${REMINDER_WINDOW_MINUTES:15}
+  fcm-service-account-json: ${FCM_SERVICE_ACCOUNT_JSON:}
