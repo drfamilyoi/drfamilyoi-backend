@@ -73,20 +73,28 @@ public class SupabaseClients {
                 .defaultHeader("apikey", apiKey)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + bearer)
                 .defaultStatusHandler(HttpStatusCode::isError, (request, response) -> {
-                    throw new PostgrestException(response.getStatusCode(), errorMessage(response.getBody()));
+                    throw error(response.getStatusCode(), response.getBody());
                 })
                 .build();
     }
 
-    /** PostgREST errors are {@code {"code","message","details","hint"}}; keep just the message. */
-    private String errorMessage(java.io.InputStream body) {
+    /** PostgREST errors are {@code {"code","message","details","hint"}}; keep the code and the message. */
+    private PostgrestException error(HttpStatusCode status, java.io.InputStream body) {
+        String raw;
         try {
-            String raw = new String(body.readAllBytes(), StandardCharsets.UTF_8);
+            raw = new String(body.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return new PostgrestException(status, null, "postgrest error");
+        }
+        try {
             JsonNode node = json.readTree(raw);
             JsonNode message = node.get("message");
-            return message != null && message.isString() ? message.asString() : raw;
-        } catch (IOException | RuntimeException e) {
-            return "postgrest error";
+            JsonNode code = node.get("code");
+            return new PostgrestException(status,
+                    code != null && code.isString() ? code.asString() : null,
+                    message != null && message.isString() ? message.asString() : raw);
+        } catch (RuntimeException e) {
+            return new PostgrestException(status, null, raw);
         }
     }
 }
