@@ -1,24 +1,31 @@
 spring:
   application:
     name: drfamilyoi-backend
-  datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/drfamilyoi-db}
-    username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:postgrespassword}
-  jpa:
-    hibernate:
-      ddl-auto: none
-    show-sql: true
 
+# No datasource on purpose. This service talks to Supabase over PostgREST with
+# the caller's JWT so RLS stays the security boundary; a direct Postgres
+# connection from here would bypass it on every query.
 supabase:
-  jwt:
-    secret: ${SUPABASE_JWT_SECRET:a-string-secret-at-least-256-bits-long}
+  url: ${SUPABASE_URL}
+  publishable-key: ${SUPABASE_PUBLISHABLE_KEY}
+  # Optional at boot. Only the system-acting endpoints need it, and they fail
+  # loudly on their own when it is absent.
+  service-role-key: ${SUPABASE_SERVICE_ROLE_KEY:}
 
 server:
-  port: 8080
+  # Render supplies PORT; do not override it in the environment.
+  port: ${PORT:8080}
 
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
   api-docs:
     path: /v3/api-docs
+
+# Money. Without SUPABASE_SERVICE_ROLE_KEY these endpoints answer 500; without
+# a gateway secret that gateway's webhook answers 503.
+payments:
+  consultation-price-vnd: ${CONSULTATION_PRICE_VND:30000}
+  vnpay-hash-secret: ${VNPAY_HASH_SECRET:}
+  momo-secret-key: ${MOMO_SECRET_KEY:}
+  momo-access-key: ${MOMO_ACCESS_KEY:}
