@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.pharmacist;
 
+import com.dfoi.drfamilyoi.service.PharmacistService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 

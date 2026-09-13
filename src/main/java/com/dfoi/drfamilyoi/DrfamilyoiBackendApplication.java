@@ -9,7 +9,11 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 
 @SpringBootApplication
-@EnableConfigurationProperties({SupabaseProperties.class, PaymentProperties.class, AiProperties.class, JobsProperties.class})
+@EnableConfigurationProperties({
+        SupabaseProperties.class,
+        PaymentProperties.class,
+        AiProperties.class,
+        JobsProperties.class})
 public class DrfamilyoiBackendApplication {
 
     public static void main(String[] args) {

@@ -2,7 +2,7 @@ package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.dto.request.PharmacistApplyRequest;
 import com.dfoi.drfamilyoi.dto.request.ReviewApplicationRequest;
-import com.dfoi.drfamilyoi.pharmacist.PharmacistService;
+import com.dfoi.drfamilyoi.service.PharmacistService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;

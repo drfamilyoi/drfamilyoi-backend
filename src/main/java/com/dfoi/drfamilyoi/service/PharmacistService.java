@@ -1,4 +1,4 @@
-package com.dfoi.drfamilyoi.pharmacist;
+package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.dto.request.PharmacistApplyRequest;
 import com.dfoi.drfamilyoi.dto.request.ReviewApplicationRequest;

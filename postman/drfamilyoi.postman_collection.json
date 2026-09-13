@@ -1,0 +1,217 @@
+{
+  "info": {
+    "name": "DrFamilyOi backend",
+    "description": "Every endpoint of the Java BFF. Run \"0. Sign in\" first: it asks Supabase Auth for an access token and stores it in {{access_token}} for the rest.\n\nFill the collection variables: supabase_url, supabase_publishable_key, email, password. The rest are optional per endpoint.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8080" },
+    { "key": "supabase_url", "value": "https://<project-ref>.supabase.co" },
+    { "key": "supabase_publishable_key", "value": "sb_publishable_..." },
+    { "key": "email", "value": "" },
+    { "key": "password", "value": "" },
+    { "key": "access_token", "value": "" },
+    { "key": "cron_secret", "value": "" },
+    { "key": "momo_secret_key", "value": "momo-test-secret" },
+    { "key": "momo_access_key", "value": "F8BBA842ECF85" },
+    { "key": "session_id", "value": "" },
+    { "key": "payment_id", "value": "" },
+    { "key": "application_id", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "0. Sign in (Supabase Auth → access_token)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const body = pm.response.json();",
+              "if (body.access_token) {",
+              "  pm.collectionVariables.set('access_token', body.access_token);",
+              "  pm.test('token stored', () => pm.expect(body.access_token).to.be.a('string'));",
+              "} else {",
+              "  pm.test('sign in failed: ' + JSON.stringify(body), () => false);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "apikey", "value": "{{supabase_publishable_key}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{supabase_url}}/auth/v1/token?grant_type=password",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "description": "Same call supabase_flutter makes. Tokens last 1 hour; run again on a 401."
+      }
+    },
+    {
+      "name": "1. GET /health",
+      "request": { "method": "GET", "url": "{{base_url}}/health" }
+    },
+    {
+      "name": "2. GET /me",
+      "request": {
+        "method": "GET",
+        "header": [ { "key": "Authorization", "value": "Bearer {{access_token}}" } ],
+        "url": "{{base_url}}/me",
+        "description": "The end-to-end smoke test: JWKS verify → forwarded token → RLS. Your own row and nothing else means the architecture works."
+      }
+    },
+    {
+      "name": "3. POST /ai/chat",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{access_token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{base_url}}/ai/chat",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"messages\": [\n    { \"role\": \"user\", \"content\": \"Amoxicillin có dùng được với tôi không?\" }\n  ]\n}"
+        },
+        "description": "503 until GEMINI_API_KEY is set on the server. 429 after 30 calls in an hour."
+      }
+    },
+    {
+      "name": "4. POST /payments",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const body = pm.response.json();",
+              "if (body.payment_id) pm.collectionVariables.set('payment_id', body.payment_id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{access_token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{base_url}}/payments",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"session_id\": \"{{session_id}}\",\n  \"payment_method\": \"MOMO\"\n}"
+        },
+        "description": "Needs SUPABASE_SERVICE_ROLE_KEY on the server and a consultation_sessions row where you are the patient and a pharmacist is assigned. Stores payment_id for the webhook."
+      }
+    },
+    {
+      "name": "5. POST /payments/webhook/momo (signed)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "// Builds a MoMo IPN body and signs it exactly the way MoMo does, so the",
+              "// server's HMAC check passes. Set momo_secret_key / momo_access_key to",
+              "// the same values the server has in MOMO_SECRET_KEY / MOMO_ACCESS_KEY.",
+              "const body = {",
+              "  partnerCode: 'MOMOTEST',",
+              "  orderId: pm.collectionVariables.get('payment_id'),",
+              "  requestId: pm.collectionVariables.get('payment_id'),",
+              "  amount: 30000,",
+              "  orderInfo: 'Thanh toan tu van',",
+              "  orderType: 'momo_wallet',",
+              "  transId: Date.now(),",
+              "  resultCode: 0,",
+              "  message: 'Successful.',",
+              "  payType: 'qr',",
+              "  responseTime: Date.now(),",
+              "  extraData: ''",
+              "};",
+              "const fields = ['accessKey','amount','extraData','message','orderId','orderInfo','orderType','partnerCode','payType','requestId','responseTime','resultCode','transId'];",
+              "const accessKey = pm.collectionVariables.get('momo_access_key') || '';",
+              "const signed = fields.map(f => f + '=' + (f === 'accessKey' ? accessKey : (body[f] ?? ''))).join('&');",
+              "body.signature = CryptoJS.HmacSHA256(signed, pm.collectionVariables.get('momo_secret_key')).toString(CryptoJS.enc.Hex);",
+              "pm.variables.set('momo_body', JSON.stringify(body));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [ { "key": "Content-Type", "value": "application/json" } ],
+        "url": "{{base_url}}/payments/webhook/momo",
+        "body": { "mode": "raw", "raw": "{{momo_body}}" },
+        "description": "No bearer token: the HMAC is the auth. Change `amount` in the script after signing to see the 400. Replaying it is safe — the second call answers outcome ALREADY_PAID."
+      }
+    },
+    {
+      "name": "6. POST /withdrawals",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{access_token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{base_url}}/withdrawals",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amount\": 10000,\n  \"bank_name\": \"Vietcombank\",\n  \"bank_account_number\": \"0071000412345\",\n  \"bank_account_name\": \"NGUYEN THI LAN\"\n}"
+        },
+        "description": "403 unless the signed-in user is a PHARMACIST; 409 when the wallet cannot cover it."
+      }
+    },
+    {
+      "name": "7. POST /pharmacist/apply",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const body = pm.response.json();",
+              "if (body.id) pm.collectionVariables.set('application_id', body.id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{access_token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{base_url}}/pharmacist/apply",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"license_path\": \"<your-user-uuid>/cchn-2019-04412.pdf\",\n  \"bank_name\": \"Vietcombank\",\n  \"bank_account_number\": \"0071000412345\",\n  \"bank_account_name\": \"NGUYEN THI LAN\",\n  \"specialty\": \"Dược lâm sàng\",\n  \"years_experience\": 6\n}"
+        },
+        "description": "license_path must start with your own uuid + '/' (the `sub` claim of the token) or you get a 400."
+      }
+    },
+    {
+      "name": "8. POST /pharmacist/applications/:id/review",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{access_token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{base_url}}/pharmacist/applications/{{application_id}}/review",
+        "body": { "mode": "raw", "raw": "{\n  \"approve\": true,\n  \"notes\": \"OK\"\n}" },
+        "description": "403 unless the signed-in user is an ADMIN. The first admin has to be set by hand in the SQL editor."
+      }
+    },
+    {
+      "name": "9. POST /jobs/reminders",
+      "request": {
+        "method": "POST",
+        "header": [ { "key": "X-Cron-Secret", "value": "{{cron_secret}}" } ],
+        "url": "{{base_url}}/jobs/reminders",
+        "description": "No bearer token. 401 unless cron_secret matches the server's CRON_SECRET (and 401 to everyone when the server has none)."
+      }
+    }
+  ]
+}

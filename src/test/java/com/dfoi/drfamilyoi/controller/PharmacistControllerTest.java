@@ -1,7 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
-import com.dfoi.drfamilyoi.pharmacist.PharmacistService;
+import com.dfoi.drfamilyoi.service.PharmacistService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
