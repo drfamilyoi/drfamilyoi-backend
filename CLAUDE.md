@@ -1,0 +1,112 @@
+# drfamilyoi-backend
+
+The DrFamilyOi server. Spring Boot 4 / Java 21, on Render. `README.md` has the
+endpoints, local run and env vars — read it first. This file is what the README
+doesn't say: the state of things around the code, as of 2026-09-28.
+
+## This is the server
+
+The original Node/TypeScript BFF (`drfamilyoi/node-ts-be-server`) is
+**deprecated** and its Render service is suspended. This repo is a port of it,
+endpoint for endpoint (2026-09-13). Don't port new work back to Node, and don't
+trust Node-era docs over this file.
+
+Work on a branch off `dev`, PR back to `dev`. Don't force-push shared branches.
+
+## Deploy
+
+Render web service, runtime Docker, from the `Dockerfile` at the root. Render
+has no native Java runtime, so the README's old "JDK 21 build command" setup
+never worked. Free tier: 512 MB, sleeps after ~15 min idle, and the JVM adds a
+few seconds on top of Render's cold start.
+
+Secrets live in the Render dashboard only. The one config trap from the Node
+deploy: the legacy Supabase anon key and the service_role key both start
+`eyJ` — the wrong one gives a PostgREST 401 plus Postgres `42501 permission
+denied for function`, not an error that names the problem.
+
+**The reminder cron lives in Supabase**, not here: a `pg_cron` + `pg_net` job
+POSTs `/jobs/reminders` every 10 minutes with `X-Cron-Secret`. When the host
+changes, that job's URL and secret must change with it (`cron.job` table).
+
+## The schema is in the Flutter repo
+
+`github.com/drfamilyoi/drfamilyoi-mobile`, branch **`dev`**: `migrations/`
+plus `database/schema.sql`. Its `CLAUDE.md` is the most current account of
+which migrations ran. There is no schema here and there should not be one.
+
+Ran on the live project: 001–004, 006–013, 015–020. Not run: 005 (draft
+policies, unreviewed), 014 (on purpose, see below), 021 (Zalo ZNS tokens).
+
+What changed after this code was written (13/09), and what it means here:
+
+- **013 rebuilt the pharmacist schema.** `pharmacist_applications` was dropped
+  and recreated with new columns (`certificate_name`, `licence_number`,
+  `certificate_path`, `portrait_path`, …), plus `pharmacist_profiles`,
+  `pharmacist_credentials`, `payout_accounts`, `availability_periods`,
+  `account_requests`, and a private `pharmacist-docs` bucket.
+  **`POST /pharmacist/apply` still inserts the old columns and fails.**
+  Nothing calls it: the app's wizard (p50 → p03) inserts the application
+  directly under RLS. Delete it or port it; don't debug it.
+- **013 also auto-approves every application on insert** (a dev-only trigger
+  that grants PHARMACIST to the applicant). 014 removes it; it stays until the
+  team wants to test the real review flow. Never ship to production with it.
+- **017** rebuilt `review_pharmacist_application(p_application, p_admin,
+  p_approve, p_notes)` — same signature, so `/review` still works — and added
+  `review_payout_change` and `verify_credential`. All three check that
+  `p_admin` is an ADMIN and are callable only by `service_role`. **Don't
+  rename the params**; `PharmacistService` passes them by name.
+- **018** column-grants `pharmacist_profiles`: a pharmacist can update only 7
+  columns of their own row (not `suspended`, not `licence_number`).
+- **019** stores payout details raw: `payout_accounts.bank_bin` (6-digit NAPAS
+  BIN); `payment_qr_path` is nullable. The QR is rebuilt from the fields.
+- **020** hides `pharmacist_profiles.suspension_reason` with a column-level
+  SELECT grant, so **`select=*` on `pharmacist_profiles` is denied** under a
+  user token. List the columns. The owner reads the reason through
+  `my_suspension_reason()`.
+
+## Before debugging anything that returns nothing
+
+RLS on + zero policies = every read is `[]` with no error. Most feature tables
+(`medication_*`, `consultation_sessions`, `family_relationships`, …) are still
+like that; the 6 pharmacist tables from 013 and `users`, `health_profiles`,
+`chat_messages` have policies. Check first:
+
+```sql
+select policyname, cmd from pg_policies where tablename = '<table>';
+```
+
+Zero rows means the fix is a policy (a new migration in the Flutter repo), not
+a switch to `asAdmin()`.
+
+## Rules that outlive the port
+
+- **`users.role` is never written from here** except through
+  `review_pharmacist_application`. Clients can write only 6 columns of `users`
+  (migration 004).
+- **Money is decided in Postgres.** 30,000₫ per consultation
+  (`CONSULTATION_PRICE_VND`), platform keeps 30%, pharmacist is credited
+  21,000₫ by `settle_payment` (migration 009). A rate change is a new
+  migration, not an edit to 009.
+- **Nothing creates the gateway order yet.** `POST /payments` writes our own
+  PENDING row but never calls MoMo/VNPay for a payUrl or QR — that's the
+  missing half of the payment flow. A withdrawal debits the wallet on request,
+  and nothing refunds a rejected one.
+- **Storage paths start with the owner's uuid**: `<bucket>/<uid>/<file>`, in
+  all four buckets (`avatars`, `certificates`, `prescriptions`,
+  `pharmacist-docs`). Anything else is an opaque RLS permission error.
+- Subscriptions (S38) are out of scope; `payments` is per consultation.
+
+## Admin, until there is an admin web
+
+Approvals are done by hand in the Supabase SQL editor through the 017
+functions. Make yourself an admin first:
+
+```sql
+update public.users set role = 'ADMIN' where email = '<your email>';
+select review_payout_change('<payout id>', '<admin id>', true, null);
+select verify_credential('<credential id>', '<admin id>');
+```
+
+Rejecting takes a reason (`false, '<reason>'`), or the function raises
+`reason required`.
