@@ -43,7 +43,7 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 | `POST /payments` | bearer | Opens a `PENDING` payment for a consultation. Price from `CONSULTATION_PRICE_VND`, never the client. |
 | `GET\|POST /payments/webhook/{vnpay\|momo}` | HMAC | The gateway's IPN. Unauthenticated — the signature is the authentication. Idempotent. |
 | `POST /withdrawals` | bearer | A pharmacist cashing out. Balance check is in `request_withdrawal`. |
-| `POST /pharmacist/apply` | bearer | UC-15. Files an S54 application; the applicant stays a PATIENT. |
+| `POST /pharmacist/apply` | bearer | **Broken** — writes the pre-013 columns, see `CLAUDE.md`. |
 | `POST /pharmacist/applications/{id}/review` | bearer | Admin approve/reject. The only thing that can change `users.role`; the ADMIN check is in the SQL function. |
 | `POST /jobs/reminders` | `X-Cron-Secret` | Claims due doses via `claim_due_reminders` and pushes them over FCM v1. Fails closed when `CRON_SECRET` is unset. |
 
@@ -74,8 +74,8 @@ curl localhost:8080/me -H "Authorization: Bearer <access_token>"
 
 ## Deploy
 
-Render web service, JDK 21: build `./mvnw -q -DskipTests package`, start
-`java -jar target/drfamilyoi-1.0.0.jar`, health check path `/health`.
+Render web service, runtime **Docker** (Render has no native Java runtime) —
+it builds the `Dockerfile` at the root. Health check path `/health`.
 
 Environment, in the order things break without them:
 
