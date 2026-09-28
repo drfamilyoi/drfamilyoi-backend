@@ -1,0 +1,13 @@
+# Runs the same image Render builds, against the Supabase project in .env.
+# There is no database service on purpose: the server talks to Supabase over
+# PostgREST (see README), so the app is the only container.
+services:
+  backend:
+    build: .
+    image: drfamilyoi-backend
+    env_file: .env
+    ports:
+      - "8080:8080"
+    # Render free has 512 MB; cap it here so memory trouble shows up locally too.
+    mem_limit: 512m
+    restart: unless-stopped

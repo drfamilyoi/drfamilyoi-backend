@@ -65,6 +65,12 @@ cp .env.example .env      # fill in SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY
 ./mvnw test
 ```
 
+Or build and run the Render image locally, no JDK needed:
+
+```
+docker compose up --build
+```
+
 ```
 curl localhost:8080/health
 # {"ok":true}
