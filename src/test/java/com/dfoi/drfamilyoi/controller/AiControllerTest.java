@@ -29,6 +29,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -183,8 +184,11 @@ class AiControllerTest {
                 .andExpect(jsonPath("$.risk").value("HIGH"))
                 .andExpect(jsonPath("$.reply").value(containsString(
                         "⚠ Hồ sơ của bạn ghi dị ứng Penicillin; chuyên luận Amoxicilin")))
+                .andExpect(jsonPath("$.reply").value(containsString("Thông tin về Amoxicilin chưa được đối chiếu")))
                 .andExpect(jsonPath("$.actions").value(hasItem("ASK_PHARMACIST")))
-                .andExpect(jsonPath("$.unverified").isEmpty())
+                // Found by code, not seen by the model: still unverified, never a source.
+                .andExpect(jsonPath("$.unverified").value(hasItem("Amoxicilin")))
+                .andExpect(jsonPath("$.citations[*].id").value(not(hasItem("m-amox"))))
                 .andExpect(jsonPath("$.trace").value(hasItem("find_drugs (kiểm lại) [\"Amoxicilin\"] → Amoxicilin")));
         server.verify();
     }

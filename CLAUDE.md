@@ -114,7 +114,9 @@ and the final risk come from what was actually looked up. Design:
   025 policies, not reach for `asAdmin()`.
 - After the loop, `AiService.verify` runs one more `find_drugs` (code, not the
   model; trace line `find_drugs (kiểm lại) …`) on monograph names the answer
-  mentions but nothing looked up, so the allergy / interaction net covers them.
+  mentions but nothing looked up. It only strengthens the allergy / interaction
+  net: the model never saw those monographs, so the names stay unverified
+  ("chưa được đối chiếu"), uncited, and ground nothing.
 - Known gap: a brand name the model never looked up is not checked —
   `monograph_names()` only has active ingredients.
 

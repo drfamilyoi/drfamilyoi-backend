@@ -97,20 +97,22 @@ public class AiService {
      * Verifies the loop's answer — after code, not the model, looks up once more
      * every monograph name the answer mentions that the loop never looked up.
      * The conflict net then covers what the model talked about, not only what it
-     * chose to ask. One RPC, no Gemini call; a failure is the caller's 502.
+     * chose to ask. That is all the recheck does: the model never saw those
+     * monographs, so the names stay unverified and uncited. One RPC, no Gemini
+     * call; a failure is the caller's 502.
      */
     static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
                           Function<List<String>, JsonNode> findDrugs) {
-        List<JsonNode> lookups = new ArrayList<>(r.lookups());
+        List<JsonNode> recheck = new ArrayList<>();
         List<String> trace = new ArrayList<>(r.trace());
-        List<String> missed = Verifier.notLookedUp(r.text(), lookups, known);
+        List<String> missed = Verifier.notLookedUp(r.text(), r.lookups(), known);
         if (!missed.isEmpty()) {
             List<String> names = missed.subList(0, Math.min(missed.size(), AgentLoop.MAX_NAMES));
             JsonNode found = findDrugs.apply(names);
-            found.forEach(lookups::add);
+            found.forEach(recheck::add);
             trace.add(AgentLoop.traceLine("find_drugs (kiểm lại)", names, found));
         }
-        return Verifier.verify(r.text(), r.risk(), lookups, allergies, known, trace, r.addedMeds());
+        return Verifier.verify(r.text(), r.risk(), r.lookups(), recheck, allergies, known, trace, r.addedMeds());
     }
 
     /**

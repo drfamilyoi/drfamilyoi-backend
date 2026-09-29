@@ -31,35 +31,50 @@ public final class Verifier {
 
     /**
      * @param lookups    every item {@code find_drugs} returned this turn
+     * @param recheck    what code looked up after the answer ({@link AiService}); feeds
+     *                   the allergy / interaction net only — never cited, never grounds a name
      * @param allergies  from the health profile, see {@link #allergies}
      * @param knownNames every monograph name ({@code monograph_names()})
      * @param trace      the loop's trace; the verifier's own lines go on a copy
      * @param addedMeds  current meds code added to the lookup unasked; one that finds
      *                   nothing is simply not in the DB, not a claim to flag
      */
-    public static AiReply verify(String text, String risk, List<JsonNode> lookups, List<String> allergies,
-                                 List<String> knownNames, List<String> trace, List<String> addedMeds) {
+    public static AiReply verify(String text, String risk, List<JsonNode> lookups, List<JsonNode> recheck,
+                                 List<String> allergies, List<String> knownNames, List<String> trace,
+                                 List<String> addedMeds) {
+        // What the model saw: cited, grounds names, notes on registrations.
         Map<String, JsonNode> monographs = new LinkedHashMap<>();
         Map<String, JsonNode> products = new LinkedHashMap<>();
+        // What the conflict net checks: the above plus the recheck.
+        Map<String, JsonNode> netMonographs = new LinkedHashMap<>();
+        Map<String, JsonNode> netProducts = new LinkedHashMap<>();
         // product id -> ids of the monographs its lookup came back with
         Map<String, Set<String>> productMonographs = new LinkedHashMap<>();
         Set<String> unmatched = new LinkedHashSet<>();
-        for (JsonNode item : lookups) {
+        List<JsonNode> all = new ArrayList<>(lookups);
+        all.addAll(recheck);
+        for (int i = 0; i < all.size(); i++) {
+            JsonNode item = all.get(i);
+            // The model wrote about a rechecked drug without seeing it: the recheck
+            // may raise the risk, never make the answer look grounded.
+            boolean seen = i < lookups.size();
             // A product with no monograph is a registration, not drug information:
             // nothing the answer says about it was checked against anything.
             String match = str(item, "match");
-            if ("none".equals(match) || ("product".equals(match) && item.path("monographs").isEmpty())) {
+            if (seen && ("none".equals(match) || ("product".equals(match) && item.path("monographs").isEmpty()))) {
                 String query = str(item, "query");
                 if (!query.isBlank() && !addedMeds.contains(query)) unmatched.add(query);
             }
             Set<String> ids = new LinkedHashSet<>();
             for (JsonNode m : item.path("monographs")) {
-                monographs.putIfAbsent(str(m, "id"), m);
+                netMonographs.putIfAbsent(str(m, "id"), m);
+                if (seen) monographs.putIfAbsent(str(m, "id"), m);
                 ids.add(str(m, "id"));
             }
             JsonNode product = item.path("product");
             if (product.isObject()) {
-                products.putIfAbsent(str(product, "id"), product);
+                netProducts.putIfAbsent(str(product, "id"), product);
+                if (seen) products.putIfAbsent(str(product, "id"), product);
                 productMonographs.computeIfAbsent(str(product, "id"), k -> new LinkedHashSet<>()).addAll(ids);
             }
         }
@@ -75,7 +90,7 @@ public final class Verifier {
             // words in contraindication text. The model still sees them in the prompt.
             if (a.length() < 4) continue;
             Set<String> hitMonographs = new LinkedHashSet<>();
-            for (JsonNode m : monographs.values()) {
+            for (JsonNode m : netMonographs.values()) {
                 String name = str(m, "active_ingredient_name");
                 String n = key(name);
                 boolean hit = (n.length() >= 4 && (n.contains(a) || a.contains(n)))
@@ -92,7 +107,7 @@ public final class Verifier {
             // The product's own ingredient list, for when its monographs came back
             // partial (Augmentin → Acid clavulanic only). Skipped when one of the
             // product's monographs already warned about this allergy.
-            for (JsonNode p : products.values()) {
+            for (JsonNode p : netProducts.values()) {
                 String name = str(p, "ten_thuoc");
                 if (!key(str(p, "hoat_chat_chinh")).contains(a)) continue;
                 if (productMonographs.get(str(p, "id")).stream().anyMatch(hitMonographs::contains)) continue;
@@ -103,7 +118,7 @@ public final class Verifier {
             }
         }
 
-        List<JsonNode> found = new ArrayList<>(monographs.values());
+        List<JsonNode> found = new ArrayList<>(netMonographs.values());
         for (int i = 0; i < found.size(); i++) {
             for (int j = i + 1; j < found.size(); j++) {
                 String a = str(found.get(i), "active_ingredient_name");
@@ -176,7 +191,7 @@ public final class Verifier {
      * Monograph names the answer mentions with nothing behind them. A name is
      * grounded if it was looked up, or if retrieved monograph text names it (an
      * interaction the model is quoting). {@link AiService} looks these up once
-     * more before verifying; whatever still finds nothing stays unverified.
+     * more for the conflict net; they stay unverified either way.
      */
     public static List<String> notLookedUp(String text, List<JsonNode> lookups, List<String> knownNames) {
         Set<String> lookedUp = new HashSet<>();

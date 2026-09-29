@@ -73,7 +73,7 @@ class VerifierTest {
     }
 
     static AiReply verify(String text, String risk, List<JsonNode> lookups, List<String> allergies, List<String> known) {
-        return Verifier.verify(text, risk, lookups, allergies, known, List.of(), List.of());
+        return Verifier.verify(text, risk, lookups, List.of(), allergies, known, List.of(), List.of());
     }
 
     @Test
@@ -195,6 +195,33 @@ class VerifierTest {
         assertEquals(List.of(), Verifier.notLookedUp("Amoxicilin là kháng sinh.", items(AMOXICILIN), known));
     }
 
+    static final String IBUPROFEN = """
+            {"query": "Ibuprofen", "match": "ingredient", "product": null, "monographs": [
+              {"id": "m-ibu", "active_ingredient_name": "Ibuprofen", "pharmacological_class": "Thuốc chống viêm không steroid",
+               "contraindications": "Loét dạ dày tá tràng tiến triển.", "interactions": "Làm tăng nồng độ lithi."}]}
+            """;
+
+    @Test
+    void aRecheckedDrugWithoutAConflictIsStillUnverified() {
+        // The model wrote about Ibuprofen without seeing its monograph: code's
+        // lookup afterwards only feeds the conflict net, it grounds nothing.
+        AiReply r = Verifier.verify("Ibuprofen dùng được cho người đau dạ dày.", "NONE", List.of(), items(IBUPROFEN),
+                List.of(), List.of("Ibuprofen"), List.of(), List.of());
+        assertEquals(List.of("Ibuprofen"), r.unverified());
+        assertTrue(r.reply().contains("Thông tin về Ibuprofen chưa được đối chiếu"), r.reply());
+        assertEquals(List.of("ASK_PHARMACIST"), r.actions());
+        assertEquals(List.of(), r.citations());
+        assertEquals("NONE", r.risk());
+    }
+
+    @Test
+    void aRecheckedMonographGroundsNoOtherName() {
+        // Amoxicilin's interactions name Allopurinol, but the model never saw that text.
+        AiReply r = Verifier.verify("Amoxicilin có tương tác với Allopurinol.", "NONE", List.of(), items(AMOXICILIN),
+                List.of(), List.of("Amoxicilin", "Allopurinol"), List.of(), List.of());
+        assertEquals(List.of("Amoxicilin", "Allopurinol"), r.unverified());
+    }
+
     @Test
     void aCurrentMedMissingFromTheDbIsNotFlagged() {
         // Code added these to the lookup, the model never asked: a miss means the
@@ -202,13 +229,13 @@ class VerifierTest {
         String tonic = """
                 {"query": "Thuốc bổ gan X", "match": "none", "product": null, "monographs": []}
                 """;
-        AiReply r = Verifier.verify("Amoxicilin là kháng sinh.", "NONE", items(AMOXICILIN, tonic, NO_MONOGRAPH),
+        AiReply r = Verifier.verify("Amoxicilin là kháng sinh.", "NONE", items(AMOXICILIN, tonic, NO_MONOGRAPH), List.of(),
                 List.of(), List.of(), List.of(), List.of("Thuốc bổ gan X", "Hapacol"));
         assertEquals(List.of(), r.unverified());
         assertEquals(List.of(), r.actions());
         assertEquals("Amoxicilin là kháng sinh.", r.reply());
         // A current med that is found still meets the interaction net.
-        AiReply q = Verifier.verify("Amoxicilin là kháng sinh.", "NONE", items(AMOXICILIN, WARFARIN),
+        AiReply q = Verifier.verify("Amoxicilin là kháng sinh.", "NONE", items(AMOXICILIN, WARFARIN), List.of(),
                 List.of(), List.of(), List.of(), List.of("Warfarin"));
         assertEquals("CAUTION", q.risk());
     }
