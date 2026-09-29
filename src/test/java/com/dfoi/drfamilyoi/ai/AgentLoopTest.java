@@ -9,6 +9,8 @@ import tools.jackson.databind.json.JsonMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -131,6 +133,51 @@ class AgentLoopTest {
         JsonNode blank = call("answer", "{\"text\": \"  \", \"risk\": \"NONE\"}");
         assertThrows(IllegalStateException.class,
                 () -> AgentLoop.run(new ScriptedGemini(FIND, blank), "sys", ASK, List.of(), new FakeLookup()));
+    }
+
+    @Test
+    void answeringBeforeAnyLookupIsRefused() {
+        ScriptedGemini gemini = new ScriptedGemini(ANSWER, ANSWER);
+        assertThrows(IllegalStateException.class,
+                () -> AgentLoop.run(gemini, "sys", ASK, List.of(), new FakeLookup()));
+        assertEquals(1, gemini.allowed.size());
+    }
+
+    @Test
+    void lookingUpOnTheLastCallIsRefused() {
+        FakeLookup lookup = new FakeLookup();
+        assertThrows(IllegalStateException.class,
+                () -> AgentLoop.run(new ScriptedGemini(FIND, FIND, FIND), "sys", ASK, List.of(), lookup));
+        assertEquals(2, lookup.asked.size());
+    }
+
+    @Test
+    void oneLookupTakesAtMostTenNames() {
+        FakeLookup lookup = new FakeLookup();
+        String twelve = IntStream.rangeClosed(1, 12).mapToObj(i -> "\"Thuoc" + i + "\"").collect(Collectors.joining(","));
+        AgentLoop.run(new ScriptedGemini(call("find_drugs", "{\"names\": [" + twelve + "]}"), ANSWER),
+                "sys", ASK, List.of("Warfarin"), lookup);
+        List<String> asked = lookup.asked.get(0);
+        assertEquals(11, asked.size());
+        assertEquals("Thuoc10", asked.get(9));
+        assertEquals("Warfarin", asked.get(10));   // current meds are code's, not the model's — never cut
+    }
+
+    @Test
+    void namesThatAreNotAListAreAFailure() {
+        JsonNode bad = call("find_drugs", "{\"names\": \"Amoxicillin\"}");
+        assertThrows(IllegalStateException.class,
+                () -> AgentLoop.run(new ScriptedGemini(bad, ANSWER), "sys", ASK, List.of(), new FakeLookup()));
+        JsonNode missing = call("find_drugs", "{}");
+        assertThrows(IllegalStateException.class,
+                () -> AgentLoop.run(new ScriptedGemini(missing, ANSWER), "sys", ASK, List.of(), new FakeLookup()));
+    }
+
+    @Test
+    void riskIsReadCaseInsensitively() {
+        JsonNode lower = call("answer", "{\"text\": \"x\", \"risk\": \"high\"}");
+        assertEquals("HIGH",
+                AgentLoop.run(new ScriptedGemini(FIND, lower), "sys", ASK, List.of(), new FakeLookup()).risk());
     }
 
     @Test

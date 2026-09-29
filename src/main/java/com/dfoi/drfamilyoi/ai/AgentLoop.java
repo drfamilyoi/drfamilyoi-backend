@@ -9,6 +9,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -21,6 +22,8 @@ import java.util.function.Function;
 public final class AgentLoop {
 
     static final int MAX_CALLS = 3;
+    /** Names the model may send in one find_drugs call; the rest are dropped. */
+    static final int MAX_NAMES = 10;
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
@@ -79,6 +82,11 @@ public final class AgentLoop {
                 if (part.path("functionCall").isObject()) calls.add(part.path("functionCall"));
             }
             if (calls.isEmpty()) throw new IllegalStateException("gemini called no function: " + content);
+            // Gemini's allowedFunctionNames is a request, not a guarantee.
+            for (JsonNode fc : calls) {
+                String name = fc.path("name").asString("");
+                if (!allowed(call).contains(name)) throw new IllegalStateException("call " + call + " may not call " + name);
+            }
             for (JsonNode fc : calls) {
                 if ("answer".equals(fc.path("name").asString(""))) return answer(fc.path("args"), lookups, trace);
             }
@@ -89,10 +97,12 @@ public final class AgentLoop {
                 JsonNode fc = calls.get(i);
                 String name = fc.path("name").asString("");
                 if (!"find_drugs".equals(name)) throw new IllegalStateException("unexpected function " + name);
+                JsonNode asked = fc.path("args").path("names");
+                if (!asked.isArray()) throw new IllegalStateException("find_drugs names is not a list: " + asked);
                 Set<String> names = new LinkedHashSet<>();
-                for (JsonNode n : fc.path("args").path("names")) {
+                for (JsonNode n : asked) {
                     String s = n.asString("").trim();
-                    if (!s.isEmpty()) names.add(s);
+                    if (!s.isEmpty() && names.size() < MAX_NAMES) names.add(s);
                 }
                 if (call == 1 && i == 0) names.addAll(currentMeds);
 
@@ -120,7 +130,7 @@ public final class AgentLoop {
     private static Result answer(JsonNode args, List<JsonNode> lookups, List<String> trace) {
         String text = args.path("text").asString("").trim();
         if (text.isEmpty()) throw new IllegalStateException("answer without text");
-        String risk = args.path("risk").asString("");
+        String risk = args.path("risk").asString("").trim().toUpperCase(Locale.ROOT);
         // An unknown risk reads as "ask a pharmacist", never as "no risk".
         return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace);
     }
