@@ -1,4 +1,4 @@
-package com.dfoi.drfamilyoi.report;
+package com.dfoi.drfamilyoi.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;

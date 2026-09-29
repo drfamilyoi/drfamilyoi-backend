@@ -1,6 +1,7 @@
-package com.dfoi.drfamilyoi.report;
+package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.service.TemporaryHealthReportService;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;

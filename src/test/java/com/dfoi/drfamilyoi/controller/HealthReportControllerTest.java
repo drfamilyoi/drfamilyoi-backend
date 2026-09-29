@@ -1,6 +1,9 @@
-package com.dfoi.drfamilyoi.report;
+package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.report.HealthReportObjectStorage;
+import com.dfoi.drfamilyoi.report.TemporaryHealthReportRepository;
+import com.dfoi.drfamilyoi.service.TemporaryHealthReportService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

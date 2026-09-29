@@ -1,6 +1,8 @@
-package com.dfoi.drfamilyoi.report;
+package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.report.HealthReportObjectStorage;
+import com.dfoi.drfamilyoi.report.TemporaryHealthReportRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;

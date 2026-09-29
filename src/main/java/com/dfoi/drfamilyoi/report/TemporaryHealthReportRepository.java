@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-interface TemporaryHealthReportRepository {
+public interface TemporaryHealthReportRepository {
     String replace(String ownerId, String tokenHash, String objectPath, Instant expiresAt);
     Optional<ReportMetadata> findByTokenHash(String tokenHash);
     List<ReportMetadata> findExpired(Instant now, int limit);

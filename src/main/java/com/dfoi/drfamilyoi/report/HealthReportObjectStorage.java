@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-interface HealthReportObjectStorage {
+public interface HealthReportObjectStorage {
     void upload(String objectPath, byte[] pdf);
     Optional<byte[]> download(String objectPath);
     void delete(String objectPath);

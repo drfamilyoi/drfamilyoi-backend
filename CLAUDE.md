@@ -13,6 +13,21 @@ trust Node-era docs over this file.
 
 Work on a branch off `dev`, PR back to `dev`. Don't force-push shared branches.
 
+## Package placement convention
+
+Keep the backend's layer folders consistent:
+
+- HTTP controllers belong in `controller/`.
+- Application and business services belong in `service/`.
+- Spring configuration and `@Bean` definitions belong in `config/`.
+- Feature packages such as `report/` hold feature-specific domain ports,
+  persistence adapters, and external clients—not controllers, services, or
+  configuration classes.
+- Tests mirror the production package of the class under test.
+
+Follow this placement for every new feature unless the team explicitly adopts
+a different repository-wide architecture.
+
 ## Deploy
 
 Render web service, runtime Docker, from the `Dockerfile` at the root. Render

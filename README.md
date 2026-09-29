@@ -101,12 +101,20 @@ own spin-up). Fine for the cron and the gateways, which retry; not ideal for
 ## Layout
 
 ```
-config/      SecurityConfig (JWKS), CORS, OpenAPI
+config/      Spring configuration and shared beans
 supabase/    SupabaseClients — asUser / asAdmin, PostgrestException
 controller/  one thin class per endpoint group
+service/     application/business orchestration services
+report/      health-report persistence ports and Supabase adapters
 payment/     MoMo + VNPay verifiers (pure), PaymentService
 pharmacist/  ownsPath, PharmacistService
 ai/          ChatMessage.parse, SpendCap, SystemPrompt, GeminiClient
 jobs/        ReminderJob, FcmClient (service-account JWT via Nimbus)
 exception/   HttpError -> {"error"}; GlobalExceptionHandler
 ```
+
+Controllers, services, and Spring configuration always go in their matching
+top-level package even when they belong to one feature. Feature packages such
+as `report/` contain that feature's domain ports, persistence adapters, and
+external clients. Tests mirror the production package containing the class
+under test.
