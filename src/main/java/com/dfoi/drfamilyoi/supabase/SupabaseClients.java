@@ -56,27 +56,29 @@ public class SupabaseClients {
     }
 
     /**
-     * The {@code service_role} client. Read lazily, not at boot: the service must
-     * still come up and answer /health when the key is absent, so dependent
-     * operations can fail loudly on their own.
+     * The secret-key client, authorized as database {@code service_role}. New
+     * opaque keys belong only in {@code apikey}; the compatibility fallback for
+     * a legacy JWT also supplies its required bearer header.
      */
     public RestClient asAdmin() {
-        String key = props.serviceRoleKey();
+        String key = props.secretKey();
         if (key == null || key.isBlank()) {
-            throw new IllegalStateException("SUPABASE_SERVICE_ROLE_KEY is not set");
+            throw new IllegalStateException("SUPABASE_SECRET_KEY is not set");
         }
-        return client(key, key);
+        return key.startsWith("sb_secret_") ? client(key, null) : client(key, key);
     }
 
     private RestClient client(String apiKey, String bearer) {
-        return builder.clone()
+        RestClient.Builder configured = builder.clone()
                 .baseUrl(props.url())
                 .defaultHeader("apikey", apiKey)
-                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + bearer)
                 .defaultStatusHandler(HttpStatusCode::isError, (request, response) -> {
                     throw error(response.getStatusCode(), response.getBody());
-                })
-                .build();
+                });
+        if (bearer != null) {
+            configured.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + bearer);
+        }
+        return configured.build();
     }
 
     /** PostgREST errors are {@code {"code","message","details","hint"}}; keep the code and the message. */

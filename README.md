@@ -84,7 +84,7 @@ Environment, in the order things break without them:
 | | |
 |---|---|
 | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Required to boot at all. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Temporary health-report Storage, payments, pharmacist review, reminders. |
+| `SUPABASE_SECRET_KEY` | Backend-only `sb_secret_...` key for temporary report Storage, payments, pharmacist review, and reminders. It authorizes the database `service_role`. |
 | `GEMINI_API_KEY` | `/ai/chat`, else it answers 503. |
 | `CRON_SECRET` | `/jobs/reminders`, else it answers 401 to everyone. |
 | `FCM_SERVICE_ACCOUNT_JSON` | Sending the reminders it claims. Whole JSON, one line. |

@@ -20,10 +20,10 @@ has no native Java runtime, so the README's old "JDK 21 build command" setup
 never worked. Free tier: 512 MB, sleeps after ~15 min idle, and the JVM adds a
 few seconds on top of Render's cold start.
 
-Secrets live in the Render dashboard only. The one config trap from the Node
-deploy: the legacy Supabase anon key and the service_role key both start
-`eyJ` — the wrong one gives a PostgREST 401 plus Postgres `42501 permission
-denied for function`, not an error that names the problem.
+Secrets live in the Render dashboard only. New deployments use
+`SUPABASE_SECRET_KEY=sb_secret_...`; it authorizes the database `service_role`.
+The old `SUPABASE_SERVICE_ROLE_KEY` environment variable is accepted only as a
+temporary compatibility fallback for deployments still using the legacy key.
 
 **The reminder cron lives in Supabase**, not here: a `pg_cron` + `pg_net` job
 POSTs `/jobs/reminders` every 10 minutes with `X-Cron-Secret`. When the host

@@ -104,7 +104,7 @@
           "mode": "raw",
           "raw": "{\n  \"session_id\": \"{{session_id}}\",\n  \"payment_method\": \"MOMO\"\n}"
         },
-        "description": "Needs SUPABASE_SERVICE_ROLE_KEY on the server and a consultation_sessions row where you are the patient and a pharmacist is assigned. Stores payment_id for the webhook."
+        "description": "Needs SUPABASE_SECRET_KEY on the server and a consultation_sessions row where you are the patient and a pharmacist is assigned. Stores payment_id for the webhook."
       }
     },
     {

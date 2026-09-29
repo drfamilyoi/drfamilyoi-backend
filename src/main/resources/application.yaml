@@ -16,9 +16,9 @@ spring:
 supabase:
   url: ${SUPABASE_URL}
   publishable-key: ${SUPABASE_PUBLISHABLE_KEY}
-  # Optional at boot. Only the system-acting endpoints need it, and they fail
-  # loudly on their own when it is absent.
-  service-role-key: ${SUPABASE_SERVICE_ROLE_KEY:}
+  # New Supabase sb_secret_ key. The legacy variable remains a deployment
+  # fallback so existing environments can be migrated without downtime.
+  secret-key: ${SUPABASE_SECRET_KEY:${SUPABASE_SERVICE_ROLE_KEY:}}
 
 server:
   # Render supplies PORT; do not override it in the environment.
@@ -32,7 +32,7 @@ springdoc:
   api-docs:
     path: /v3/api-docs
 
-# Money. Without SUPABASE_SERVICE_ROLE_KEY these endpoints answer 500; without
+# Money. Without SUPABASE_SECRET_KEY these endpoints answer 500; without
 # a gateway secret that gateway's webhook answers 503.
 payments:
   consultation-price-vnd: ${CONSULTATION_PRICE_VND:30000}

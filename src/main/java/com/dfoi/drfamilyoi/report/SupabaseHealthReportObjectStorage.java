@@ -105,14 +105,16 @@ class SupabaseHealthReportObjectStorage implements HealthReportObjectStorage {
     }
 
     private RestClient admin() {
-        String key = properties.serviceRoleKey();
+        String key = properties.secretKey();
         if (key == null || key.isBlank()) {
-            throw new IllegalStateException("SUPABASE_SERVICE_ROLE_KEY is not set");
+            throw new IllegalStateException("SUPABASE_SECRET_KEY is not set");
         }
-        return builder.clone()
+        RestClient.Builder configured = builder.clone()
                 .baseUrl(properties.url())
-                .defaultHeader("apikey", key)
-                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + key)
-                .build();
+                .defaultHeader("apikey", key);
+        if (!key.startsWith("sb_secret_")) {
+            configured.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + key);
+        }
+        return configured.build();
     }
 }
