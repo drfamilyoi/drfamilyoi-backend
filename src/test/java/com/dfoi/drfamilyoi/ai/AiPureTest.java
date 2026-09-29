@@ -81,7 +81,7 @@ class AiPureTest {
     @Test
     void systemPromptCarriesTheMedicalDataThrough() {
         String prompt = SystemPrompt.build(
-                new HealthProfile(null, "FEMALE", null, null, Map.of("allergies", List.of("Penicillin"))), JSON);
+                new HealthProfile(null, "FEMALE", null, null, Map.of("allergies", List.of("Penicillin"))), List.of(), JSON);
         assertTrue(prompt.contains("Penicillin"));
         assertTrue(prompt.contains("FEMALE"));
         assertTrue(prompt.contains("Hồ sơ sức khoẻ của người dùng"));
@@ -89,8 +89,23 @@ class AiPureTest {
 
     @Test
     void systemPromptSaysSoWhenThereIsNoProfile() {
-        String prompt = SystemPrompt.build(null, JSON);
+        String prompt = SystemPrompt.build(null, List.of(), JSON);
         assertTrue(prompt.contains("chưa có hồ sơ"));
         assertFalse(prompt.contains("Hồ sơ sức khoẻ của người dùng"));
+    }
+
+    @Test
+    void systemPromptListsCurrentMedsOrSaysItCannotSeeThem() {
+        assertTrue(SystemPrompt.build(null, List.of("Metformin 500mg"), JSON)
+                .contains("Thuốc đang dùng (theo app): Metformin 500mg"));
+        // Empty is "unknown", never "takes nothing": medication_plans has no policy yet.
+        assertTrue(SystemPrompt.build(null, List.of(), JSON).contains("App chưa có danh sách thuốc đang dùng"));
+    }
+
+    @Test
+    void systemPromptKeepsDrugFactsToTheLookup() {
+        String prompt = SystemPrompt.build(null, List.of(), JSON);
+        assertTrue(prompt.contains("chỉ lấy từ kết quả find_drugs"));
+        assertTrue(prompt.contains("gọi 115"));
     }
 }

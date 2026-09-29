@@ -66,7 +66,7 @@ public class AiService {
         HealthProfile profile = rows == null || rows.isEmpty() ? null : rows.get(0);
 
         try {
-            return gemini.ask(SystemPrompt.build(profile, json), messages);
+            return gemini.ask(SystemPrompt.build(profile, List.of(), json), messages);
         } catch (RuntimeException e) {
             // The provider body can carry quota and key details — log it, never ship it.
             log.error("[ai/chat] {}", e.getMessage());
