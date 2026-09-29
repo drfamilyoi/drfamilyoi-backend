@@ -14,10 +14,10 @@ URL, or a job that runs when the app is closed.
 1. **Anything acting on behalf of a user forwards that user's JWT to PostgREST.**
    Use `SupabaseClients.asUser(jwt)`. Never reach for `service_role` because a
    query came back empty — an empty result is usually RLS telling the truth.
-2. **`service_role` is only for endpoints that act as the system**: payment
-   webhooks, the reminder cron, the pharmacist-role flip. It is
-   `SupabaseClients.asAdmin()`, and only `payment/`, `pharmacist/` and `jobs/`
-   call it.
+2. **`service_role` is only for operations that act as the system**: payment
+   webhooks, the reminder cron, the pharmacist-role flip, and the private
+   temporary-report store/cleanup. It is `SupabaseClients.asAdmin()`; never
+   return this credential or place it in a client application.
 
 There is deliberately no JPA, no JDBC driver and no datasource. A direct
 Postgres connection from here would bypass RLS on every query.
@@ -46,7 +46,7 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 | `POST /pharmacist/apply` | bearer | **Broken** — writes the pre-013 columns, see `CLAUDE.md`. |
 | `POST /pharmacist/applications/{id}/review` | bearer | Admin approve/reject. The only thing that can change `users.role`; the ADMIN check is in the SQL function. |
 | `POST /jobs/reminders` | `X-Cron-Secret` | Claims due doses via `claim_due_reminders` and pushes them over FCM v1. Fails closed when `CRON_SECRET` is unset. |
-| `POST /health-reports/temporary` | bearer | Holds one validated PDF per user in memory for exactly 10 minutes and returns a public, unguessable download URL. |
+| `POST /health-reports/temporary` | bearer | Stores one validated PDF per user in a private Supabase Storage bucket for 10 minutes and returns a public, unguessable backend download URL. |
 | `GET /health-reports/download/{token}` | none | Downloads the temporary PDF with attachment and no-store headers until it expires. |
 
 No balance arithmetic happens in Java. Every money move is a Postgres function
@@ -84,7 +84,7 @@ Environment, in the order things break without them:
 | | |
 |---|---|
 | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Required to boot at all. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Payments, pharmacist review, reminders. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Temporary health-report Storage, payments, pharmacist review, reminders. |
 | `GEMINI_API_KEY` | `/ai/chat`, else it answers 503. |
 | `CRON_SECRET` | `/jobs/reminders`, else it answers 401 to everyone. |
 | `FCM_SERVICE_ACCOUNT_JSON` | Sending the reminders it claims. Whole JSON, one line. |

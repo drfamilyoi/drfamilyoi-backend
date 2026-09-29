@@ -11,8 +11,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *                       credential — it is in the APK too.
  * @param serviceRoleKey bypasses RLS entirely. Optional at boot on purpose: the
  *                       service must still answer /health without it, and only
- *                       the system-acting endpoints (payment webhooks, reminder
- *                       cron, pharmacist review) may touch it.
+ *                       system-acting operations (payment webhooks, reminder
+ *                       cron, pharmacist review, temporary-report storage and
+ *                       cleanup) may touch it.
  */
 @ConfigurationProperties(prefix = "supabase")
 public record SupabaseProperties(String url, String publishableKey, String serviceRoleKey) {

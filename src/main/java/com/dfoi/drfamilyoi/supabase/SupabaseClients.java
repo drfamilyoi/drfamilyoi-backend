@@ -22,8 +22,9 @@ import java.nio.charset.StandardCharsets;
  *       the same RLS policies the Flutter app gets — the server has no extra
  *       reach, which is exactly what we want for user-facing endpoints.</li>
  *   <li>{@link #asAdmin()} is {@code service_role} and bypasses RLS completely.
- *       It is only for endpoints that act as the system: payment webhooks, the
- *       reminder cron, the pharmacist-role flip. If you are reaching for it
+ *       It is only for operations that act as the system: payment webhooks, the
+ *       reminder cron, the pharmacist-role flip, and private temporary-report
+ *       storage/cleanup. If you are reaching for it
  *       because a user query came back empty, stop — an empty result is usually
  *       RLS telling the truth (or one of the tables that still has RLS on with
  *       zero policies; check {@code pg_policies} first).</li>
@@ -56,8 +57,8 @@ public class SupabaseClients {
 
     /**
      * The {@code service_role} client. Read lazily, not at boot: the service must
-     * still come up and answer /health when the key is absent, so the money
-     * endpoints can fail loudly on their own.
+     * still come up and answer /health when the key is absent, so dependent
+     * operations can fail loudly on their own.
      */
     public RestClient asAdmin() {
         String key = props.serviceRoleKey();

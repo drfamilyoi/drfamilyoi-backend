@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.report;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -23,8 +24,15 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -47,6 +55,42 @@ class HealthReportControllerTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @MockitoBean JwtDecoder jwtDecoder;
+    @MockitoBean TemporaryHealthReportRepository reports;
+    @MockitoBean HealthReportObjectStorage storage;
+
+    private final Map<String, TemporaryHealthReportRepository.ReportMetadata> metadata = new HashMap<>();
+    private final Map<String, byte[]> objects = new HashMap<>();
+
+    @BeforeEach
+    void fakeSharedStorage() {
+        metadata.clear();
+        objects.clear();
+        reset(reports, storage);
+        doAnswer(invocation -> {
+            objects.put(invocation.getArgument(0), ((byte[]) invocation.getArgument(1)).clone());
+            return null;
+        }).when(storage).upload(anyString(), any(byte[].class));
+        when(reports.replace(anyString(), anyString(), anyString(), any(Instant.class)))
+                .thenAnswer(invocation -> {
+                    String tokenHash = invocation.getArgument(1);
+                    String objectPath = invocation.getArgument(2);
+                    Instant expiresAt = invocation.getArgument(3);
+                    metadata.put(tokenHash,
+                            new TemporaryHealthReportRepository.ReportMetadata(objectPath, expiresAt));
+                    return null;
+                });
+        when(reports.findByTokenHash(anyString()))
+                .thenAnswer(invocation -> Optional.ofNullable(metadata.get(invocation.getArgument(0))));
+        when(reports.findExpired(any(Instant.class), anyInt())).thenReturn(java.util.List.of());
+        when(storage.download(anyString())).thenAnswer(invocation -> {
+            byte[] bytes = objects.get(invocation.getArgument(0));
+            return bytes == null ? Optional.empty() : Optional.of(bytes.clone());
+        });
+        doAnswer(invocation -> {
+            objects.remove(invocation.getArgument(0));
+            return null;
+        }).when(storage).delete(anyString());
+    }
 
     @Test
     void authenticatedUploadReturnsPublicUrlAndExactLifetime() throws Exception {
