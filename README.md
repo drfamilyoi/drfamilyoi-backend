@@ -46,6 +46,8 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 | `POST /pharmacist/apply` | bearer | **Broken** — writes the pre-013 columns, see `CLAUDE.md`. |
 | `POST /pharmacist/applications/{id}/review` | bearer | Admin approve/reject. The only thing that can change `users.role`; the ADMIN check is in the SQL function. |
 | `POST /jobs/reminders` | `X-Cron-Secret` | Claims due doses via `claim_due_reminders` and pushes them over FCM v1. Fails closed when `CRON_SECRET` is unset. |
+| `POST /health-reports/temporary` | bearer | Holds one validated PDF per user in memory for exactly 10 minutes and returns a public, unguessable download URL. |
+| `GET /health-reports/download/{token}` | none | Downloads the temporary PDF with attachment and no-store headers until it expires. |
 
 No balance arithmetic happens in Java. Every money move is a Postgres function
 (`settle_payment`, `request_withdrawal`) in the Flutter repo's `migrations/`,

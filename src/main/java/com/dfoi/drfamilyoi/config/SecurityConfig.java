@@ -24,6 +24,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.http.HttpMethod;
 
 import java.io.IOException;
 import java.util.List;
@@ -53,6 +54,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // Render's ping. No auth, no database.
                         .requestMatchers("/health").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/health-reports/download/**").permitAll()
                         .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
                         // Not user endpoints: the gateway webhook is authenticated by
                         // its HMAC, the cron by X-Cron-Secret. Each handler checks

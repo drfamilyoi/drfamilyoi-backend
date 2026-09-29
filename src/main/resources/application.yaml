@@ -1,6 +1,10 @@
 spring:
   application:
     name: drfamilyoi-backend
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
 
 # No datasource on purpose. This service talks to Supabase over PostgREST with
 # the caller's JWT so RLS stays the security boundary; a direct Postgres
@@ -15,6 +19,8 @@ supabase:
 server:
   # Render supplies PORT; do not override it in the environment.
   port: ${PORT:8080}
+  # Reconstruct public HTTPS links from Render's Forwarded/X-Forwarded headers.
+  forward-headers-strategy: framework
 
 springdoc:
   swagger-ui:
