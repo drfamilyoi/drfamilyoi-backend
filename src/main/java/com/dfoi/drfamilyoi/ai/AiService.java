@@ -65,27 +65,28 @@ public class AiService {
         List<ChatMessage> messages = ChatMessage.parse(body);
         if (cap.overQuota(jwt.getSubject())) throw new HttpError(HttpStatus.TOO_MANY_REQUESTS, "too many requests");
 
-        RestClient db = supabase.asUser(jwt);
-        // No row is normal (the user has not filled S09 in yet) and the prompt
-        // handles it. An actual error is not: answering a medication question
-        // while silently blind to the user's allergies is the one failure worth
-        // refusing — a PostgrestException here surfaces as a 502.
-        List<HealthProfile> rows = db.get()
-                .uri(u -> u.path("/rest/v1/health_profiles")
-                        .queryParam("select", "date_of_birth,gender,weight_kg,height_cm,medical_data")
-                        .queryParam("user_id", "eq." + jwt.getSubject())
-                        .build())
-                .retrieve().body(PROFILES);
-        HealthProfile profile = rows == null || rows.isEmpty() ? null : rows.get(0);
-        List<String> meds = currentMeds(db, jwt);
-        List<String> known = monographNames(db);
-
         try {
+            RestClient db = supabase.asUser(jwt);
+            // No row is normal (the user has not filled S09 in yet) and the prompt
+            // handles it. An actual error is not: answering a medication question
+            // while silently blind to the user's allergies is the one failure worth
+            // refusing — it is the same 502 as a provider failure, below.
+            List<HealthProfile> rows = db.get()
+                    .uri(u -> u.path("/rest/v1/health_profiles")
+                            .queryParam("select", "date_of_birth,gender,weight_kg,height_cm,medical_data")
+                            .queryParam("user_id", "eq." + jwt.getSubject())
+                            .build())
+                    .retrieve().body(PROFILES);
+            HealthProfile profile = rows == null || rows.isEmpty() ? null : rows.get(0);
+            List<String> meds = currentMeds(db, jwt);
+            List<String> known = monographNames(db);
+
             AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, json), messages, meds,
                     names -> findDrugs(db, names));
             return Verifier.verify(r.text(), r.risk(), r.lookups(), Verifier.allergies(profile), known, r.trace());
         } catch (RuntimeException e) {
-            // The provider body can carry quota and key details — log it, never ship it.
+            // The provider body can carry quota and key details, and PostgREST's
+            // message names columns and policies — log it, never ship it.
             log.error("[ai/chat] {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "assistant unavailable");
         }
@@ -133,6 +134,9 @@ public class AiService {
                     .retrieve().body(JsonNode.class);
             List<String> names = new ArrayList<>();
             if (all != null) all.forEach(n -> names.add(n.asString("")));
+            // Empty means the monographs are not loaded or not readable — ask again next time
+            // instead of scanning against nothing for an hour.
+            if (names.isEmpty()) return List.of();
             knownNames = List.copyOf(names);
             knownAt = now;
         }
