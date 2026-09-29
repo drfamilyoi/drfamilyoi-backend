@@ -38,12 +38,26 @@ public final class Verifier {
                                  List<String> knownNames, List<String> trace) {
         Map<String, JsonNode> monographs = new LinkedHashMap<>();
         Map<String, JsonNode> products = new LinkedHashMap<>();
-        List<String> unmatched = new ArrayList<>();
+        // product id -> ids of the monographs its lookup came back with
+        Map<String, Set<String>> productMonographs = new LinkedHashMap<>();
+        Set<String> unmatched = new LinkedHashSet<>();
         for (JsonNode item : lookups) {
-            if ("none".equals(str(item, "match"))) unmatched.add(str(item, "query"));
+            // A product with no monograph is a registration, not drug information:
+            // nothing the answer says about it was checked against anything.
+            String match = str(item, "match");
+            if ("none".equals(match) || ("product".equals(match) && item.path("monographs").isEmpty())) {
+                if (!str(item, "query").isBlank()) unmatched.add(str(item, "query"));
+            }
+            Set<String> ids = new LinkedHashSet<>();
+            for (JsonNode m : item.path("monographs")) {
+                monographs.putIfAbsent(str(m, "id"), m);
+                ids.add(str(m, "id"));
+            }
             JsonNode product = item.path("product");
-            if (product.isObject()) products.putIfAbsent(str(product, "id"), product);
-            for (JsonNode m : item.path("monographs")) monographs.putIfAbsent(str(m, "id"), m);
+            if (product.isObject()) {
+                products.putIfAbsent(str(product, "id"), product);
+                productMonographs.computeIfAbsent(str(product, "id"), k -> new LinkedHashSet<>()).addAll(ids);
+            }
         }
 
         List<String> notes = new ArrayList<>();
@@ -56,6 +70,7 @@ public final class Verifier {
             // ponytail: entries under 4 letters (sữa, cua) are skipped — they hit ordinary
             // words in contraindication text. The model still sees them in the prompt.
             if (a.length() < 4) continue;
+            Set<String> hitMonographs = new LinkedHashSet<>();
             for (JsonNode m : monographs.values()) {
                 String name = str(m, "active_ingredient_name");
                 String n = key(name);
@@ -63,11 +78,24 @@ public final class Verifier {
                         || key(str(m, "pharmacological_class")).contains(a)
                         || key(str(m, "contraindications")).contains(a);
                 if (hit) {
+                    hitMonographs.add(str(m, "id"));
                     notes.add("⚠ Hồ sơ của bạn ghi dị ứng " + allergy + "; chuyên luận " + name
                             + " có nhắc tới " + allergy + ". Hãy hỏi dược sĩ trước khi dùng.");
                     steps.add("check_allergy " + allergy + " ↔ " + name + " → HIGH");
                     finalRisk = max(finalRisk, "HIGH");
                 }
+            }
+            // The product's own ingredient list, for when its monographs came back
+            // partial (Augmentin → Acid clavulanic only). Skipped when one of the
+            // product's monographs already warned about this allergy.
+            for (JsonNode p : products.values()) {
+                String name = str(p, "ten_thuoc");
+                if (!key(str(p, "hoat_chat_chinh")).contains(a)) continue;
+                if (productMonographs.get(str(p, "id")).stream().anyMatch(hitMonographs::contains)) continue;
+                notes.add("⚠ Hồ sơ của bạn ghi dị ứng " + allergy + "; thành phần của " + name
+                        + " có nhắc tới " + allergy + ". Hãy hỏi dược sĩ trước khi dùng.");
+                steps.add("check_allergy " + allergy + " ↔ " + name + " → HIGH");
+                finalRisk = max(finalRisk, "HIGH");
             }
         }
 
@@ -103,19 +131,34 @@ public final class Verifier {
         for (JsonNode p : products.values()) lookedUp.add(key(str(p, "ten_thuoc")));
 
         String answer = key(text);
-        Set<String> unverified = new LinkedHashSet<>();
+        // Everything that found nothing is unverified whether or not the answer
+        // repeats the name: the model may have retyped it, or talked about it
+        // without naming it. Named ones get their own line, the rest one shared line.
+        Set<String> unverified = new LinkedHashSet<>(unmatched);
+        Set<String> named = new LinkedHashSet<>();
+        String plainAnswer = fold(text);
         for (String q : unmatched) {
-            if (!key(q).isBlank() && answer.contains(key(q))) unverified.add(q);
+            String f = fold(q);
+            // "Hapacol 250mg" is named when the answer says "Hapacol".
+            String brand = f.split("\\s+")[0];
+            if (containsWord(plainAnswer, f) || (brand.length() >= 4 && containsWord(plainAnswer, brand))) named.add(q);
         }
         for (String name : knownNames) {
             String n = key(name);
             // ponytail: names under 5 letters (Sắt, Kẽm) are skipped — they collide
             // with everyday Vietnamese words.
             if (n.length() < 5 || lookedUp.contains(n) || retrieved.indexOf(n) >= 0) continue;
-            if (containsWord(answer, n)) unverified.add(name);
+            if (containsWord(answer, n)) {
+                unverified.add(name);
+                named.add(name);
+            }
         }
-        for (String u : unverified) {
+        for (String u : named) {
             notes.add("Thông tin về " + u + " chưa được đối chiếu với dữ liệu thuốc của DrFamilyOi.");
+        }
+        if (!named.containsAll(unmatched)) {
+            notes.add("Một số thuốc bạn hỏi chưa được đối chiếu với dữ liệu thuốc của DrFamilyOi"
+                    + " — hãy hỏi dược sĩ trước khi dùng.");
         }
 
         String reply = notes.isEmpty() ? text : text + "\n\n" + String.join("\n", notes);
@@ -167,6 +210,18 @@ public final class Verifier {
         if (s == null) return "";
         return Normalizer.normalize(s, Normalizer.Form.NFC).toLowerCase(Locale.ROOT)
                 .replace("ph", "f").replaceAll("(\\p{L})\\1+", "$1");
+    }
+
+    /**
+     * {@link #key} without diacritics, for matching a name the model may have
+     * retyped ("Bao Thanh" for "Bảo Thanh"). Names only, never allergy or
+     * monograph text — see {@link #key} for why.
+     */
+    static String fold(String s) {
+        if (s == null) return "";
+        String plain = Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("\\p{M}+", "")
+                .replace('đ', 'd').replace('Đ', 'D');
+        return key(plain);
     }
 
     static String max(String a, String b) {

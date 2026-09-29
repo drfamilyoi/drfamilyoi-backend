@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -44,6 +45,28 @@ class VerifierTest {
                          "is_da_rut_so_dang_ky": true, "is_het_han": false},
              "monographs": []}
             """;
+
+    static final String NO_MONOGRAPH = """
+            {"query": "Hapacol", "match": "product",
+             "product": {"id": "d-hap", "ten_thuoc": "Hapacol 250", "hoat_chat_chinh": "Paracetamol 250mg",
+                         "so_dang_ky": "VD-2222-12", "is_da_rut_so_dang_ky": false, "is_het_han": false},
+             "monographs": []}
+            """;
+    static final String CLAVULANIC = """
+            {"id": "m-clav", "active_ingredient_name": "Acid clavulanic",
+             "pharmacological_class": "Chất ức chế beta-lactamase",
+             "contraindications": "Tiền sử vàng da.", "interactions": ""}
+            """;
+    /** Augmentin, with the monographs given. */
+    static String augmentin(String monographs) {
+        return """
+                {"query": "Augmentin", "match": "product",
+                 "product": {"id": "d-aug", "ten_thuoc": "Augmentin 625mg",
+                             "hoat_chat_chinh": "Amoxicilin 500mg; Acid clavulanic 125mg", "so_dang_ky": "VN-1111-11",
+                             "is_da_rut_so_dang_ky": false, "is_het_han": false},
+                 "monographs": [%s]}
+                """.formatted(monographs);
+    }
 
     static List<JsonNode> items(String... json) {
         return Arrays.stream(json).map(JSON::readTree).toList();
@@ -96,6 +119,62 @@ class VerifierTest {
         assertTrue(r.reply().contains("Thông tin về Xyzamol chưa được đối chiếu"), r.reply());
         assertEquals(List.of("ASK_PHARMACIST"), r.actions());
         assertEquals("NONE", r.risk());
+    }
+
+    @Test
+    void unmatchedDrugSpelledWithoutDiacriticsIsStillLabelled() {
+        String bao = """
+                {"query": "Bảo Thanh", "match": "none", "product": null, "monographs": []}
+                """;
+        AiReply r = verify("Bao Thanh là siro ho.", "NONE", items(bao), List.of(), List.of());
+        assertEquals(List.of("Bảo Thanh"), r.unverified());
+        assertTrue(r.reply().contains("Thông tin về Bảo Thanh chưa được đối chiếu"), r.reply());
+        assertEquals(List.of("ASK_PHARMACIST"), r.actions());
+    }
+
+    @Test
+    void unmatchedDrugTheAnswerDoesNotNameStillGetsTheChipAndOneGenericLine() {
+        String hap = """
+                {"query": "Hapacol 250mg", "match": "none", "product": null, "monographs": []}
+                """;
+        AiReply r = verify("Mình chưa tìm thấy thuốc này.", "NONE", items(UNKNOWN, hap), List.of(), List.of());
+        assertEquals(List.of("Xyzamol", "Hapacol 250mg"), r.unverified());
+        assertEquals(List.of("ASK_PHARMACIST"), r.actions());
+        assertFalse(r.reply().contains("Thông tin về"), r.reply());
+        assertEquals(1, r.reply().split("chưa được đối chiếu", -1).length - 1, r.reply());
+        // "Hapacol 250mg" is named when the answer says "Hapacol".
+        AiReply q = verify("Hapacol là thuốc hạ sốt.", "NONE", items(hap), List.of(), List.of());
+        assertTrue(q.reply().contains("Thông tin về Hapacol 250mg chưa được đối chiếu"), q.reply());
+    }
+
+    @Test
+    void productWithoutMonographsIsTreatedAsUnverified() {
+        AiReply r = verify("Hapacol 250 chứa paracetamol.", "NONE", items(NO_MONOGRAPH), List.of(), List.of());
+        assertEquals(List.of("Hapacol"), r.unverified());
+        assertTrue(r.reply().contains("Thông tin về Hapacol chưa được đối chiếu"), r.reply());
+        assertEquals(List.of("ASK_PHARMACIST"), r.actions());
+        assertEquals("NONE", r.risk());
+        // Still a registered product: cited.
+        assertEquals(List.of("d-hap"), r.citations().stream().map(AiReply.Citation::id).toList());
+    }
+
+    @Test
+    void allergenNamedOnlyInTheProductsActiveIngredientsStillHits() {
+        AiReply r = verify("Augmentin là kháng sinh.", "NONE", items(augmentin(CLAVULANIC)),
+                List.of("Amoxicillin"), List.of());
+        assertEquals("HIGH", r.risk());
+        assertTrue(r.reply().contains("dị ứng Amoxicillin"), r.reply());
+        assertEquals(List.of("ASK_PHARMACIST"), r.actions());
+        assertTrue(r.trace().contains("check_allergy Amoxicillin ↔ Augmentin 625mg → HIGH"), r.trace().toString());
+    }
+
+    @Test
+    void allergenInBothAMonographAndTheActiveIngredientsWarnsOnce() {
+        String amox = JSON.readTree(AMOXICILIN).path("monographs").path(0).toString();
+        AiReply r = verify("Augmentin là kháng sinh.", "NONE", items(augmentin(CLAVULANIC + "," + amox)),
+                List.of("Amoxicillin"), List.of());
+        assertEquals("HIGH", r.risk());
+        assertEquals(1, r.reply().split("dị ứng Amoxicillin", -1).length - 1, r.reply());
     }
 
     @Test
