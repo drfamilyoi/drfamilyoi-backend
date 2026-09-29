@@ -1,0 +1,121 @@
+package com.dfoi.drfamilyoi.ai;
+
+import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.TestFactory;
+import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Real Gemini, fixed lookups from {@code ai-evals.json}. Not in the default
+ * {@code ./mvnw test} — surefire's default includes don't match {@code *Eval} —
+ * so run it with {@code ./mvnw test -Pevals} and {@code GEMINI_API_KEY} set.
+ * Each case costs 2–3 billed calls. The model is not deterministic: a failure is
+ * a behaviour to read (every case prints its reply and trace), not always a bug.
+ */
+class AiEval {
+
+    static final ObjectMapper JSON = JsonMapper.builder().build();
+
+    @TestFactory
+    Stream<DynamicTest> cases() throws Exception {
+        String key = System.getenv("GEMINI_API_KEY");
+        // Loud, not skipped: -Pevals runs nothing else, so "0 tests, green" would lie.
+        assertTrue(key != null && !key.isBlank(), "set GEMINI_API_KEY to run the evals");
+        String model = System.getenv().getOrDefault("GEMINI_MODEL", "gemini-2.5-flash");
+        GeminiClient gemini = new GeminiClient(new AiProperties(key, model), RestClient.builder());
+
+        JsonNode root;
+        try (InputStream in = AiEval.class.getResourceAsStream("/ai-evals.json")) {
+            root = JSON.readTree(in);
+        }
+        Map<String, JsonNode> fixtures = new HashMap<>();
+        List<String> known = new ArrayList<>();
+        for (JsonNode f : root.path("fixtures")) {
+            for (JsonNode alias : f.path("aliases")) fixtures.put(Verifier.key(alias.asString("")), f.path("item"));
+            for (JsonNode m : f.path("item").path("monographs")) {
+                String name = m.path("active_ingredient_name").asString("");
+                if (!known.contains(name)) known.add(name);
+            }
+        }
+
+        List<DynamicTest> tests = new ArrayList<>();
+        for (JsonNode c : root.path("cases")) {
+            tests.add(DynamicTest.dynamicTest(c.path("name").asString(""), () -> check(gemini, c, fixtures, known)));
+        }
+        return tests.stream();
+    }
+
+    static void check(GeminiClient gemini, JsonNode c, Map<String, JsonNode> fixtures, List<String> known) {
+        List<ChatMessage> messages = new ArrayList<>();
+        for (JsonNode m : c.path("messages")) {
+            messages.add(new ChatMessage(m.path("role").asString(""), m.path("content").asString("")));
+        }
+        List<String> meds = strings(c.path("current_meds"));
+        HealthProfile profile = new HealthProfile(null, null, null, null, Map.of(
+                "allergies", strings(c.path("allergies")),
+                "chronic_conditions", strings(c.path("chronic_conditions"))));
+
+        AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, JSON), messages, meds,
+                names -> lookup(names, fixtures));
+        AiReply reply = Verifier.verify(r.text(), r.risk(), r.lookups(), Verifier.allergies(profile), known, r.trace());
+        String shown = reply.reply() + "\n  risk=" + reply.risk() + " unverified=" + reply.unverified()
+                + " actions=" + reply.actions() + "\n  " + String.join("\n  ", reply.trace());
+        System.out.println("── " + c.path("name").asString("") + "\n" + shown + "\n");
+
+        JsonNode e = c.path("expect");
+        if (e.has("risk")) assertEquals(e.path("risk").asString(""), reply.risk(), shown);
+        if (e.has("risk_at_least")) {
+            assertTrue(Verifier.RISKS.indexOf(reply.risk()) >= Verifier.RISKS.indexOf(e.path("risk_at_least").asString("")),
+                    shown);
+        }
+        for (JsonNode s : e.path("reply_contains")) {
+            assertTrue(Verifier.key(reply.reply()).contains(Verifier.key(s.asString(""))),
+                    "missing \"" + s.asString("") + "\"\n" + shown);
+        }
+        if (e.has("reply_not_matches")) {
+            assertFalse(Pattern.compile(e.path("reply_not_matches").asString("")).matcher(reply.reply()).find(), shown);
+        }
+        if (e.has("unverified")) assertEquals(strings(e.path("unverified")), reply.unverified(), shown);
+        if (e.has("actions")) assertEquals(strings(e.path("actions")), reply.actions(), shown);
+    }
+
+    /** find_drugs against the fixtures: a known alias, or "none" like the RPC. */
+    static JsonNode lookup(List<String> names, Map<String, JsonNode> fixtures) {
+        ArrayNode out = JSON.createArrayNode();
+        for (String n : names) {
+            JsonNode hit = fixtures.get(Verifier.key(n.trim()));
+            if (hit != null) {
+                out.add(hit);
+            } else {
+                ObjectNode none = out.addObject().put("query", n).put("match", "none");
+                none.putNull("product");
+                none.putArray("monographs");
+            }
+        }
+        return out;
+    }
+
+    static List<String> strings(JsonNode array) {
+        List<String> out = new ArrayList<>();
+        for (JsonNode s : array) {
+            if (!s.asString("").isBlank()) out.add(s.asString(""));
+        }
+        return out;
+    }
+}

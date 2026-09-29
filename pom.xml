@@ -130,4 +130,28 @@
         </plugins>
     </build>
 
+    <profiles>
+        <!--
+            Real-Gemini evals for /ai/chat: ./mvnw test -Pevals, with GEMINI_API_KEY set.
+            They spend billed calls, so the default run never includes them (surefire's
+            default includes don't match *Eval).
+        -->
+        <profile>
+            <id>evals</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <includes>
+                                <include>**/*Eval.java</include>
+                            </includes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+
 </project>
