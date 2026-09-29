@@ -50,11 +50,10 @@ changes, that job's URL and secret must change with it (`cron.job` table).
 plus `database/schema.sql`. Its `CLAUDE.md` is the most current account of
 which migrations ran. There is no schema here and there should not be one.
 
-Ran on the live project: 001–004, 006–013, 015–020. Not run: 005 (draft
+Ran on the live project: 001–004, 006–013, 015–020, 025. Not run: 005 (draft
 policies, unreviewed), 014 (on purpose, see below), 021 (Zalo ZNS tokens),
 023 (monthly active users), 024 (temporary health-report Storage; required by
-the DFOI-59 Storage-backed implementation before deployment), 025 (the
-assistant's `find_drugs` — **must run before `/ai/chat` deploys**).
+the DFOI-59 Storage-backed implementation before deployment).
 
 What changed after this code was written (13/09), and what it means here:
 
