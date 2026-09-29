@@ -1,0 +1,23 @@
+package com.dfoi.drfamilyoi.ai;
+
+import java.util.List;
+
+/**
+ * What {@code POST /ai/chat} answers. Only the text in {@code reply} and the
+ * starting {@code risk} come from Gemini; everything else is worked out by
+ * {@link Verifier} from what was actually looked up this turn.
+ *
+ * @param reply      the model's text plus the fixed lines the verifier appends — complete on its own
+ * @param risk       {@code NONE}, {@code CAUTION} or {@code HIGH}; code can raise the model's value, never lower it
+ * @param citations  looked-up monographs and registered drugs that the reply names
+ * @param unverified drug names in the reply with nothing looked up behind them
+ * @param actions    {@code ASK_PHARMACIST} when the client should offer the pharmacist chip
+ * @param trace      one line per step — S30's "Nhật ký agent"
+ */
+public record AiReply(String reply, String risk, List<Citation> citations, List<String> unverified,
+                      List<String> actions, List<String> trace) {
+
+    /** @param type {@code monograph} or {@code drug} */
+    public record Citation(String type, String id, String label) {
+    }
+}

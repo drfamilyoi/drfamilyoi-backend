@@ -1,0 +1,191 @@
+package com.dfoi.drfamilyoi.ai;
+
+import tools.jackson.databind.JsonNode;
+
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * The half of the harness that does not trust the model. It gets the model's
+ * {@code {text, risk}} and every {@code find_drugs} result from this turn, and
+ * decides citations, unverified names, the final risk and the pharmacist chip.
+ * Nothing here touches the network, so every rule is a unit test.
+ */
+public final class Verifier {
+
+    static final List<String> RISKS = List.of("NONE", "CAUTION", "HIGH");
+    static final String ASK_PHARMACIST = "ASK_PHARMACIST";
+    private static final List<String> MONOGRAPH_TEXT =
+            List.of("pharmacological_class", "indications", "contraindications", "side_effects", "interactions");
+
+    private Verifier() {
+    }
+
+    /**
+     * @param lookups    every item {@code find_drugs} returned this turn
+     * @param allergies  from the health profile, see {@link #allergies}
+     * @param knownNames every monograph name ({@code monograph_names()})
+     * @param trace      the loop's trace; the verifier's own lines go on a copy
+     */
+    public static AiReply verify(String text, String risk, List<JsonNode> lookups, List<String> allergies,
+                                 List<String> knownNames, List<String> trace) {
+        Map<String, JsonNode> monographs = new LinkedHashMap<>();
+        Map<String, JsonNode> products = new LinkedHashMap<>();
+        List<String> unmatched = new ArrayList<>();
+        for (JsonNode item : lookups) {
+            if ("none".equals(str(item, "match"))) unmatched.add(str(item, "query"));
+            JsonNode product = item.path("product");
+            if (product.isObject()) products.putIfAbsent(str(product, "id"), product);
+            for (JsonNode m : item.path("monographs")) monographs.putIfAbsent(str(m, "id"), m);
+        }
+
+        List<String> notes = new ArrayList<>();
+        List<String> steps = new ArrayList<>(trace);
+        String finalRisk = risk;
+
+        // Substring, not whole-word: "penicilin" has to hit "aminopenicilin".
+        for (String allergy : allergies) {
+            String a = key(allergy);
+            // ponytail: entries under 4 letters (sữa, cua) are skipped — they hit ordinary
+            // words in contraindication text. The model still sees them in the prompt.
+            if (a.length() < 4) continue;
+            for (JsonNode m : monographs.values()) {
+                String name = str(m, "active_ingredient_name");
+                String n = key(name);
+                boolean hit = (n.length() >= 4 && (n.contains(a) || a.contains(n)))
+                        || key(str(m, "pharmacological_class")).contains(a)
+                        || key(str(m, "contraindications")).contains(a);
+                if (hit) {
+                    notes.add("⚠ Hồ sơ của bạn ghi dị ứng " + allergy + "; chuyên luận " + name
+                            + " có nhắc tới " + allergy + ". Hãy hỏi dược sĩ trước khi dùng.");
+                    steps.add("check_allergy " + allergy + " ↔ " + name + " → HIGH");
+                    finalRisk = max(finalRisk, "HIGH");
+                }
+            }
+        }
+
+        List<JsonNode> found = new ArrayList<>(monographs.values());
+        for (int i = 0; i < found.size(); i++) {
+            for (int j = i + 1; j < found.size(); j++) {
+                String a = str(found.get(i), "active_ingredient_name");
+                String b = str(found.get(j), "active_ingredient_name");
+                if (interactionNames(found.get(i), b) || interactionNames(found.get(j), a)) {
+                    notes.add("⚠ Chuyên luận " + a + " và " + b
+                            + " có nhắc tương tác với nhau. Hãy hỏi dược sĩ trước khi dùng chung.");
+                    steps.add("check_interaction " + a + " ↔ " + b + " → CAUTION");
+                    finalRisk = max(finalRisk, "CAUTION");
+                }
+            }
+        }
+
+        for (JsonNode p : products.values()) {
+            String reg = str(p, "so_dang_ky");
+            String label = str(p, "ten_thuoc") + (reg.isEmpty() ? "" : " (SĐK " + reg + ")");
+            if (p.path("is_da_rut_so_dang_ky").asBoolean(false)) notes.add("ⓘ " + label + " đã bị rút số đăng ký.");
+            else if (p.path("is_het_han").asBoolean(false)) notes.add("ⓘ " + label + " đã hết hạn số đăng ký.");
+        }
+
+        // A drug named in the answer is grounded if it was looked up, or if the
+        // retrieved monograph text names it (an interaction the model is quoting).
+        Set<String> lookedUp = new LinkedHashSet<>();
+        StringBuilder retrieved = new StringBuilder();
+        for (JsonNode m : monographs.values()) {
+            lookedUp.add(key(str(m, "active_ingredient_name")));
+            for (String field : MONOGRAPH_TEXT) retrieved.append(key(str(m, field))).append('\n');
+        }
+        for (JsonNode p : products.values()) lookedUp.add(key(str(p, "ten_thuoc")));
+
+        String answer = key(text);
+        Set<String> unverified = new LinkedHashSet<>();
+        for (String q : unmatched) {
+            if (!key(q).isBlank() && answer.contains(key(q))) unverified.add(q);
+        }
+        for (String name : knownNames) {
+            String n = key(name);
+            // ponytail: names under 5 letters (Sắt, Kẽm) are skipped — they collide
+            // with everyday Vietnamese words.
+            if (n.length() < 5 || lookedUp.contains(n) || retrieved.indexOf(n) >= 0) continue;
+            if (containsWord(answer, n)) unverified.add(name);
+        }
+        for (String u : unverified) {
+            notes.add("Thông tin về " + u + " chưa được đối chiếu với dữ liệu thuốc của DrFamilyOi.");
+        }
+
+        String reply = notes.isEmpty() ? text : text + "\n\n" + String.join("\n", notes);
+        String shown = key(reply);
+        List<AiReply.Citation> citations = new ArrayList<>();
+        for (JsonNode m : monographs.values()) {
+            String name = str(m, "active_ingredient_name");
+            if (!key(name).isBlank() && shown.contains(key(name))) {
+                citations.add(new AiReply.Citation("monograph", str(m, "id"), "Chuyên luận " + name));
+            }
+        }
+        for (JsonNode p : products.values()) {
+            String name = str(p, "ten_thuoc");
+            String reg = str(p, "so_dang_ky");
+            // "Augmentin 625mg" is cited when the reply says "Augmentin".
+            String brand = key(name).split("\\s+")[0];
+            if (brand.length() >= 4 && shown.contains(brand)) {
+                citations.add(new AiReply.Citation("drug", str(p, "id"), reg.isEmpty() ? name : name + " · SĐK " + reg));
+            }
+        }
+
+        List<String> actions = "NONE".equals(finalRisk) && unverified.isEmpty() ? List.of() : List.of(ASK_PHARMACIST);
+        steps.add("answer risk=" + finalRisk);
+        return new AiReply(reply, finalRisk, citations, List.copyOf(unverified), actions, steps);
+    }
+
+    /**
+     * Allergy names from {@code medical_data.allergies}: plain strings or
+     * {@code {name | agent, severity}} objects — the same shapes S09 reads.
+     */
+    public static List<String> allergies(HealthProfile profile) {
+        if (profile == null || !(profile.medicalData() instanceof Map<?, ?> data)) return List.of();
+        if (!(data.get("allergies") instanceof List<?> entries)) return List.of();
+        List<String> out = new ArrayList<>();
+        for (Object entry : entries) {
+            Object name = entry instanceof Map<?, ?> m ? (m.get("name") != null ? m.get("name") : m.get("agent")) : entry;
+            if (name != null && !name.toString().isBlank()) out.add(name.toString().trim());
+        }
+        return out;
+    }
+
+    /**
+     * Folds Vietnamese INN spelling onto how people type drug names: lower case,
+     * "ph" → "f", repeated letters collapsed — so "Penicillin" and "Cephalexin"
+     * match "penicilin" and "cefalexin". Diacritics are kept on purpose: without
+     * them "trứng" becomes "trung" and hits "trung bình".
+     */
+    static String key(String s) {
+        if (s == null) return "";
+        return Normalizer.normalize(s, Normalizer.Form.NFC).toLowerCase(Locale.ROOT)
+                .replace("ph", "f").replaceAll("(\\p{L})\\1+", "$1");
+    }
+
+    static String max(String a, String b) {
+        return RISKS.indexOf(a) >= RISKS.indexOf(b) ? a : b;
+    }
+
+    /** The field as text; "" when missing or JSON null (Jackson 3's asString() throws on a missing node). */
+    private static String str(JsonNode node, String field) {
+        return node.path(field).asString("");
+    }
+
+    /** Does monograph {@code m}'s interactions section name {@code other}? */
+    private static boolean interactionNames(JsonNode m, String other) {
+        String o = key(other);
+        return o.length() >= 5 && key(str(m, "interactions")).contains(o);
+    }
+
+    private static boolean containsWord(String haystack, String word) {
+        return haystack.contains(word)
+                && Pattern.compile("(?<!\\p{L})" + Pattern.quote(word) + "(?!\\p{L})").matcher(haystack).find();
+    }
+}
