@@ -168,9 +168,19 @@ class AgentLoopTest {
         JsonNode bad = call("find_drugs", "{\"names\": \"Amoxicillin\"}");
         assertThrows(IllegalStateException.class,
                 () -> AgentLoop.run(new ScriptedGemini(bad, ANSWER), "sys", ASK, List.of(), new FakeLookup()));
-        JsonNode missing = call("find_drugs", "{}");
+        JsonNode nul = call("find_drugs", "{\"names\": null}");
         assertThrows(IllegalStateException.class,
-                () -> AgentLoop.run(new ScriptedGemini(missing, ANSWER), "sys", ASK, List.of(), new FakeLookup()));
+                () -> AgentLoop.run(new ScriptedGemini(nul, ANSWER), "sys", ASK, List.of(), new FakeLookup()));
+    }
+
+    @Test
+    void missingNamesIsAnEmptyLookup() {
+        // A greeting ("cảm ơn") can come back without the argument at all.
+        FakeLookup lookup = new FakeLookup();
+        AgentLoop.Result r = AgentLoop.run(new ScriptedGemini(call("find_drugs", "{}"), ANSWER),
+                "sys", List.of(new ChatMessage("user", "Cảm ơn em")), List.of(), lookup);
+        assertTrue(lookup.asked.isEmpty());
+        assertEquals(List.of("find_drugs [] → ∅"), r.trace());
     }
 
     @Test

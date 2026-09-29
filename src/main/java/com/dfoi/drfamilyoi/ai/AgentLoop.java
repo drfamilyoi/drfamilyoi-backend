@@ -98,6 +98,8 @@ public final class AgentLoop {
                 String name = fc.path("name").asString("");
                 if (!"find_drugs".equals(name)) throw new IllegalStateException("unexpected function " + name);
                 JsonNode asked = fc.path("args").path("names");
+                // A greeting ("cảm ơn") can come back without the argument at all: nothing to look up.
+                if (asked.isMissingNode()) asked = JSON.createArrayNode();
                 if (!asked.isArray()) throw new IllegalStateException("find_drugs names is not a list: " + asked);
                 Set<String> names = new LinkedHashSet<>();
                 for (JsonNode n : asked) {
