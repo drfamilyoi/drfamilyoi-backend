@@ -52,6 +52,10 @@ public class GeminiClient {
                 "systemInstruction", Map.of("parts", List.of(Map.of("text", system))),
                 "contents", contents,
                 "tools", tools,
+                // ponytail: fixed "low". Gemini 3's default "high" pushed an interaction
+                // question past TIMEOUT in the evals; the Verifier, not the model's
+                // thinking, is the safety net. Make it a property if it ever needs tuning.
+                "generationConfig", Map.of("thinkingConfig", Map.of("thinkingLevel", "low")),
                 "toolConfig", Map.of("functionCallingConfig", Map.of(
                         "mode", "ANY",
                         "allowedFunctionNames", allowed)));
