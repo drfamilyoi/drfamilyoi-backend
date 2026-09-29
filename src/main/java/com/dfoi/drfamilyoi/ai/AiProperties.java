@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param geminiModel  the model name in the generateContent URL.
  */
 @ConfigurationProperties(prefix = "ai")
-public record AiProperties(String geminiApiKey, @DefaultValue("gemini-2.5-flash") String geminiModel) {
+public record AiProperties(String geminiApiKey, @DefaultValue("gemini-3.8-flash") String geminiModel) {
 
     public boolean configured() {
         return geminiApiKey != null && !geminiApiKey.isBlank();

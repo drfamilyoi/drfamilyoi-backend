@@ -1,5 +1,7 @@
 package com.dfoi.drfamilyoi.ai;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -22,6 +24,8 @@ public class GeminiClient {
 
     /** Without this a hung provider holds a worker until the platform gives up. */
     static final Duration TIMEOUT = Duration.ofSeconds(30);
+
+    private static final Logger log = LoggerFactory.getLogger(GeminiClient.class);
 
     private final AiProperties props;
     private final RestClient http;
@@ -63,6 +67,9 @@ public class GeminiClient {
                             + new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8));
                 })
                 .body(JsonNode.class);
+
+        // Token counts per call, so the real cost shows up in the Render logs.
+        if (body != null) log.info("gemini {} usage {}", props.geminiModel(), body.path("usageMetadata"));
 
         JsonNode content = body == null ? null : body.path("candidates").path(0).path("content");
         // No parts means a safety block or a finish reason we did not ask about.
