@@ -7,6 +7,7 @@ import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -19,10 +20,15 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -34,6 +40,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Everything /ai/chat refuses before it costs money or touches Supabase, and how it fails once it does. */
@@ -59,6 +66,14 @@ class AiControllerTest {
     SupabaseClients supabase;
     @MockitoBean
     GeminiClient gemini;
+    @Autowired
+    AiService ai;
+
+    /** The monograph-name cache lives in the shared context; a test that fills it must not leak it. */
+    @BeforeEach
+    void forgetMonographNames() {
+        ReflectionTestUtils.setField(ai, "knownNames", null);
+    }
 
     private String signedIn(String uid) {
         when(jwtDecoder.decode(anyString())).thenReturn(
@@ -81,8 +96,12 @@ class AiControllerTest {
     }
 
     private void readsBeforeTheLoop(MockRestServiceServer server, String monographNames) {
+        readsBeforeTheLoop(server, "[]", monographNames);
+    }
+
+    private void readsBeforeTheLoop(MockRestServiceServer server, String profiles, String monographNames) {
         server.expect(once(), requestTo(startsWith("https://example.supabase.co/rest/v1/health_profiles")))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess(profiles, MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith("https://example.supabase.co/rest/v1/medication_plans")))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/monograph_names"))
@@ -115,6 +134,90 @@ class AiControllerTest {
                     .andExpect(status().isBadGateway());
         }
         server.verify();   // monograph_names asked twice
+    }
+
+    static final String PENICILLIN_ALLERGY = "[{\"medical_data\": {\"allergies\": [\"Penicillin\"]}}]";
+    static final String KNOWN = "[\"Amoxicilin\", \"Ibuprofen\"]";
+    static final String PARACETAMOL = """
+            [{"query": "Paracetamol", "match": "ingredient", "product": null, "monographs": [
+              {"id": "m-para", "active_ingredient_name": "Paracetamol", "pharmacological_class": "Giảm đau, hạ sốt",
+               "contraindications": "Suy gan nặng.", "interactions": "Rượu làm tăng độc tính trên gan."}]}]
+            """;
+    static final String AMOXICILIN = """
+            [{"query": "Amoxicilin", "match": "ingredient", "product": null, "monographs": [
+              {"id": "m-amox", "active_ingredient_name": "Amoxicilin",
+               "pharmacological_class": "Kháng sinh nhóm beta-lactam, aminopenicilin",
+               "contraindications": "Người có tiền sử dị ứng với bất kỳ loại penicilin nào.",
+               "interactions": "Dùng cùng warfarin có thể làm tăng INR."}]}]
+            """;
+
+    /** Gemini looks {@code looksUp} up, then answers {@code text} with risk NONE. */
+    private void geminiSays(String looksUp, String text) {
+        JsonMapper json = JsonMapper.builder().build();
+        JsonNode find = json.readTree("""
+                {"role": "model", "parts": [{"functionCall": {"name": "find_drugs", "args": {"names": ["%s"]}}}]}
+                """.formatted(looksUp));
+        JsonNode answer = json.readTree("""
+                {"role": "model", "parts": [{"functionCall": {"name": "answer", "args": {"text": "%s", "risk": "NONE"}}}]}
+                """.formatted(text));
+        when(gemini.generate(any(), any(), any(), any())).thenReturn(find, answer);
+    }
+
+    private void findDrugs(MockRestServiceServer server, String names, String result) {
+        server.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/find_drugs"))
+                .andExpect(MockRestRequestMatchers.content().json("{\"names\": " + names + "}", true))
+                .andRespond(withSuccess(result, MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void aDrugTheAnswerNamesButTheModelNeverLookedUpIsLookedUpByCode() throws Exception {
+        MockRestServiceServer server = postgrest();
+        readsBeforeTheLoop(server, PENICILLIN_ALLERGY, KNOWN);
+        findDrugs(server, "[\"Paracetamol\"]", PARACETAMOL);
+        findDrugs(server, "[\"Amoxicilin\"]", AMOXICILIN);
+        geminiSays("Paracetamol", "Paracetamol hạ sốt; Amoxicilin là kháng sinh.");
+
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("recheck-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("HIGH"))
+                .andExpect(jsonPath("$.reply").value(containsString(
+                        "⚠ Hồ sơ của bạn ghi dị ứng Penicillin; chuyên luận Amoxicilin")))
+                .andExpect(jsonPath("$.actions").value(hasItem("ASK_PHARMACIST")))
+                .andExpect(jsonPath("$.unverified").isEmpty())
+                .andExpect(jsonPath("$.trace").value(hasItem("find_drugs (kiểm lại) [\"Amoxicilin\"] → Amoxicilin")));
+        server.verify();
+    }
+
+    @Test
+    void noExtraLookupWhenTheAnswerNamesOnlyWhatWasLookedUp() throws Exception {
+        MockRestServiceServer server = postgrest();
+        readsBeforeTheLoop(server, PENICILLIN_ALLERGY, KNOWN);
+        findDrugs(server, "[\"Paracetamol\"]", PARACETAMOL);
+        geminiSays("Paracetamol", "Paracetamol là thuốc hạ sốt.");
+
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("norecheck-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("NONE"));
+        server.verify();   // one find_drugs, nothing after it
+    }
+
+    @Test
+    void aFailedRecheckIsTheGeneric502() throws Exception {
+        MockRestServiceServer server = postgrest();
+        readsBeforeTheLoop(server, PENICILLIN_ALLERGY, KNOWN);
+        findDrugs(server, "[\"Paracetamol\"]", PARACETAMOL);
+        server.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/find_drugs"))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"XX000\",\"message\":\"find_drugs internals\"}"));
+        geminiSays("Paracetamol", "Paracetamol hạ sốt; Amoxicilin là kháng sinh.");
+
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("recheck502-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isBadGateway())
+                .andExpect(content().json("{\"error\":\"assistant unavailable\"}", true));
+        server.verify();
     }
 
     @Test

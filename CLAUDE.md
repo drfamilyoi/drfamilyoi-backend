@@ -112,6 +112,11 @@ and the final risk come from what was actually looked up. Design:
   `GEMINI_API_KEY`). Change the prompt, run them again.
 - No `service_role` anywhere in the chat path. An empty lookup means check the
   025 policies, not reach for `asAdmin()`.
+- After the loop, `AiService.verify` runs one more `find_drugs` (code, not the
+  model; trace line `find_drugs (kiểm lại) …`) on monograph names the answer
+  mentions but nothing looked up, so the allergy / interaction net covers them.
+- Known gap: a brand name the model never looked up is not checked —
+  `monograph_names()` only has active ingredients.
 
 ## Rules that outlive the port
 

@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * {@code POST /ai/chat} — the assistant behind S28, and the endpoint that holds
@@ -83,13 +84,33 @@ public class AiService {
 
             AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, json), messages, meds,
                     names -> findDrugs(db, names));
-            return Verifier.verify(r.text(), r.risk(), r.lookups(), Verifier.allergies(profile), known, r.trace(), r.addedMeds());
+            return verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
         } catch (RuntimeException e) {
             // The provider body can carry quota and key details, and PostgREST's
             // message names columns and policies — log it, never ship it.
             log.error("[ai/chat] {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "assistant unavailable");
         }
+    }
+
+    /**
+     * Verifies the loop's answer — after code, not the model, looks up once more
+     * every monograph name the answer mentions that the loop never looked up.
+     * The conflict net then covers what the model talked about, not only what it
+     * chose to ask. One RPC, no Gemini call; a failure is the caller's 502.
+     */
+    static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
+                          Function<List<String>, JsonNode> findDrugs) {
+        List<JsonNode> lookups = new ArrayList<>(r.lookups());
+        List<String> trace = new ArrayList<>(r.trace());
+        List<String> missed = Verifier.notLookedUp(r.text(), lookups, known);
+        if (!missed.isEmpty()) {
+            List<String> names = missed.subList(0, Math.min(missed.size(), AgentLoop.MAX_NAMES));
+            JsonNode found = findDrugs.apply(names);
+            found.forEach(lookups::add);
+            trace.add(AgentLoop.traceLine("find_drugs (kiểm lại)", names, found));
+        }
+        return Verifier.verify(r.text(), r.risk(), lookups, allergies, known, trace, r.addedMeds());
     }
 
     /**

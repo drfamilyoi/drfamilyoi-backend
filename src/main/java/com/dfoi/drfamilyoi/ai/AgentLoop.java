@@ -7,6 +7,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -117,7 +118,7 @@ public final class AgentLoop {
 
                 JsonNode found = names.isEmpty() ? JSON.createArrayNode() : findDrugs.apply(List.copyOf(names));
                 found.forEach(lookups::add);
-                trace.add(traceLine(names, found));
+                trace.add(traceLine("find_drugs", names, found));
 
                 ObjectNode response = parts.addObject().putObject("functionResponse");
                 if (fc.has("id")) response.set("id", fc.get("id"));
@@ -145,7 +146,7 @@ public final class AgentLoop {
     }
 
     /** {@code find_drugs ["Augmentin"] → Augmentin 625mg (Acid clavulanic, Amoxicilin)} */
-    static String traceLine(Set<String> names, JsonNode found) {
+    static String traceLine(String label, Collection<String> names, JsonNode found) {
         List<String> out = new ArrayList<>();
         for (JsonNode item : found) {
             List<String> monographs = new ArrayList<>();
@@ -157,7 +158,7 @@ public final class AgentLoop {
                 default -> out.add("∅ " + item.path("query").asString(""));
             }
         }
-        return "find_drugs " + names.stream().map(n -> "\"" + n + "\"").toList()
+        return label + " " + names.stream().map(n -> "\"" + n + "\"").toList()
                 + " → " + (out.isEmpty() ? "∅" : String.join("; ", out));
     }
 }

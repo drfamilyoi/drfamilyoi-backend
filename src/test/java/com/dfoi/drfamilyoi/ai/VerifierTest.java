@@ -188,6 +188,14 @@ class VerifierTest {
     }
 
     @Test
+    void notLookedUpIsTheKnownNameScanOnItsOwn() {
+        List<String> known = List.of("Amoxicilin", "Ibuprofen", "Allopurinol");
+        assertEquals(List.of("Ibuprofen"),
+                Verifier.notLookedUp("Amoxicilin, Allopurinol, còn Ibuprofen thì...", items(AMOXICILIN), known));
+        assertEquals(List.of(), Verifier.notLookedUp("Amoxicilin là kháng sinh.", items(AMOXICILIN), known));
+    }
+
+    @Test
     void aCurrentMedMissingFromTheDbIsNotFlagged() {
         // Code added these to the lookup, the model never asked: a miss means the
         // DB lacks them, not that the answer claims anything unchecked.

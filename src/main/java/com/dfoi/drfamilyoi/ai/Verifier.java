@@ -4,6 +4,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -123,17 +124,6 @@ public final class Verifier {
             else if (p.path("is_het_han").asBoolean(false)) notes.add("ⓘ " + label + " đã hết hạn số đăng ký.");
         }
 
-        // A drug named in the answer is grounded if it was looked up, or if the
-        // retrieved monograph text names it (an interaction the model is quoting).
-        Set<String> lookedUp = new LinkedHashSet<>();
-        StringBuilder retrieved = new StringBuilder();
-        for (JsonNode m : monographs.values()) {
-            lookedUp.add(key(str(m, "active_ingredient_name")));
-            for (String field : MONOGRAPH_TEXT) retrieved.append(key(str(m, field))).append('\n');
-        }
-        for (JsonNode p : products.values()) lookedUp.add(key(str(p, "ten_thuoc")));
-
-        String answer = key(text);
         // Everything that found nothing is unverified whether or not the answer
         // repeats the name: the model may have retyped it, or talked about it
         // without naming it. Named ones get their own line, the rest one shared line.
@@ -146,15 +136,9 @@ public final class Verifier {
             String brand = f.split("\\s+")[0];
             if (containsWord(plainAnswer, f) || (brand.length() >= 4 && containsWord(plainAnswer, brand))) named.add(q);
         }
-        for (String name : knownNames) {
-            String n = key(name);
-            // ponytail: names under 5 letters (Sắt, Kẽm) are skipped — they collide
-            // with everyday Vietnamese words.
-            if (n.length() < 5 || lookedUp.contains(n) || retrieved.indexOf(n) >= 0) continue;
-            if (containsWord(answer, n)) {
-                unverified.add(name);
-                named.add(name);
-            }
+        for (String name : notLookedUp(text, lookups, knownNames)) {
+            unverified.add(name);
+            named.add(name);
         }
         for (String u : named) {
             notes.add("Thông tin về " + u + " chưa được đối chiếu với dữ liệu thuốc của DrFamilyOi.");
@@ -186,6 +170,34 @@ public final class Verifier {
         List<String> actions = "NONE".equals(finalRisk) && unverified.isEmpty() ? List.of() : List.of(ASK_PHARMACIST);
         steps.add("answer risk=" + finalRisk);
         return new AiReply(reply, finalRisk, citations, List.copyOf(unverified), actions, steps);
+    }
+
+    /**
+     * Monograph names the answer mentions with nothing behind them. A name is
+     * grounded if it was looked up, or if retrieved monograph text names it (an
+     * interaction the model is quoting). {@link AiService} looks these up once
+     * more before verifying; whatever still finds nothing stays unverified.
+     */
+    public static List<String> notLookedUp(String text, List<JsonNode> lookups, List<String> knownNames) {
+        Set<String> lookedUp = new HashSet<>();
+        StringBuilder retrieved = new StringBuilder();
+        for (JsonNode item : lookups) {
+            for (JsonNode m : item.path("monographs")) {
+                lookedUp.add(key(str(m, "active_ingredient_name")));
+                for (String field : MONOGRAPH_TEXT) retrieved.append(key(str(m, field))).append('\n');
+            }
+            if (item.path("product").isObject()) lookedUp.add(key(str(item.path("product"), "ten_thuoc")));
+        }
+        String answer = key(text);
+        List<String> out = new ArrayList<>();
+        for (String name : knownNames) {
+            String n = key(name);
+            // ponytail: names under 5 letters (Sắt, Kẽm) are skipped — they collide
+            // with everyday Vietnamese words.
+            if (n.length() < 5 || lookedUp.contains(n) || retrieved.indexOf(n) >= 0) continue;
+            if (containsWord(answer, n)) out.add(name);
+        }
+        return out;
     }
 
     /**
