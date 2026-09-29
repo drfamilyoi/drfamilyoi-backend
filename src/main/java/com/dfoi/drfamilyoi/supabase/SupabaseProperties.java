@@ -9,13 +9,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *                       Flutter app ships with.
  * @param publishableKey the {@code sb_publishable_…} key. An identifier, not a
  *                       credential — it is in the APK too.
- * @param serviceRoleKey bypasses RLS entirely. Optional at boot on purpose: the
- *                       service must still answer /health without it, and only
- *                       the system-acting endpoints (payment webhooks, reminder
- *                       cron, pharmacist review) may touch it.
+ * @param secretKey Supabase {@code sb_secret_...} server key. It authorizes the
+ *                  database {@code service_role} and bypasses RLS entirely.
+ *                  Optional at boot so /health still works without it; only
+ *                  system-acting operations may use it.
  */
 @ConfigurationProperties(prefix = "supabase")
-public record SupabaseProperties(String url, String publishableKey, String serviceRoleKey) {
+public record SupabaseProperties(String url, String publishableKey, String secretKey) {
 
     public String jwksUri() {
         return url + "/auth/v1/.well-known/jwks.json";

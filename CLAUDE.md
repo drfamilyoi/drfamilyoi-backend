@@ -13,6 +13,21 @@ trust Node-era docs over this file.
 
 Work on a branch off `dev`, PR back to `dev`. Don't force-push shared branches.
 
+## Package placement convention
+
+Keep the backend's layer folders consistent:
+
+- HTTP controllers belong in `controller/`.
+- Application and business services belong in `service/`.
+- Spring configuration and `@Bean` definitions belong in `config/`.
+- Feature packages such as `report/` hold feature-specific domain ports,
+  persistence adapters, and external clients—not controllers, services, or
+  configuration classes.
+- Tests mirror the production package of the class under test.
+
+Follow this placement for every new feature unless the team explicitly adopts
+a different repository-wide architecture.
+
 ## Deploy
 
 Render web service, runtime Docker, from the `Dockerfile` at the root. Render
@@ -20,10 +35,10 @@ has no native Java runtime, so the README's old "JDK 21 build command" setup
 never worked. Free tier: 512 MB, sleeps after ~15 min idle, and the JVM adds a
 few seconds on top of Render's cold start.
 
-Secrets live in the Render dashboard only. The one config trap from the Node
-deploy: the legacy Supabase anon key and the service_role key both start
-`eyJ` — the wrong one gives a PostgREST 401 plus Postgres `42501 permission
-denied for function`, not an error that names the problem.
+Secrets live in the Render dashboard only. New deployments use
+`SUPABASE_SECRET_KEY=sb_secret_...`; it authorizes the database `service_role`.
+The old `SUPABASE_SERVICE_ROLE_KEY` environment variable is accepted only as a
+temporary compatibility fallback for deployments still using the legacy key.
 
 **The reminder cron lives in Supabase**, not here: a `pg_cron` + `pg_net` job
 POSTs `/jobs/reminders` every 10 minutes with `X-Cron-Secret`. When the host
@@ -36,7 +51,9 @@ plus `database/schema.sql`. Its `CLAUDE.md` is the most current account of
 which migrations ran. There is no schema here and there should not be one.
 
 Ran on the live project: 001–004, 006–013, 015–020. Not run: 005 (draft
-policies, unreviewed), 014 (on purpose, see below), 021 (Zalo ZNS tokens).
+policies, unreviewed), 014 (on purpose, see below), 021 (Zalo ZNS tokens),
+023 (monthly active users), 024 (temporary health-report Storage; required by
+the DFOI-59 Storage-backed implementation before deployment).
 
 What changed after this code was written (13/09), and what it means here:
 
