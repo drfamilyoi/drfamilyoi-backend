@@ -1,6 +1,10 @@
 spring:
   application:
     name: drfamilyoi-backend
+  config:
+    # Let local IDE runs consume the ignored .env file. Render supplies real
+    # environment variables and does not include .env in the Docker image.
+    import: optional:file:.env[.properties]
   servlet:
     multipart:
       max-file-size: 5MB
