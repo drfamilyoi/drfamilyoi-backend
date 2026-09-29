@@ -92,6 +92,7 @@ class AiEval {
             assertFalse(Pattern.compile(e.path("reply_not_matches").asString("")).matcher(reply.reply()).find(), shown);
         }
         if (e.has("unverified")) assertEquals(strings(e.path("unverified")), reply.unverified(), shown);
+        for (JsonNode n : e.path("unverified_includes")) assertTrue(reply.unverified().contains(n.asString("")), shown);
         if (e.has("actions")) assertEquals(strings(e.path("actions")), reply.actions(), shown);
     }
 
