@@ -184,6 +184,13 @@ class AgentLoopTest {
     }
 
     @Test
+    void reportsTheCurrentMedsTheModelDidNotAskFor() {
+        AgentLoop.Result r = AgentLoop.run(new ScriptedGemini(FIND, ANSWER), "sys", ASK,
+                List.of("Warfarin", "Amoxicillin"), new FakeLookup());
+        assertEquals(List.of("Warfarin"), r.addedMeds());
+    }
+
+    @Test
     void riskIsReadCaseInsensitively() {
         JsonNode lower = call("answer", "{\"text\": \"x\", \"risk\": \"high\"}");
         assertEquals("HIGH",

@@ -33,9 +33,11 @@ public final class Verifier {
      * @param allergies  from the health profile, see {@link #allergies}
      * @param knownNames every monograph name ({@code monograph_names()})
      * @param trace      the loop's trace; the verifier's own lines go on a copy
+     * @param addedMeds  current meds code added to the lookup unasked; one that finds
+     *                   nothing is simply not in the DB, not a claim to flag
      */
     public static AiReply verify(String text, String risk, List<JsonNode> lookups, List<String> allergies,
-                                 List<String> knownNames, List<String> trace) {
+                                 List<String> knownNames, List<String> trace, List<String> addedMeds) {
         Map<String, JsonNode> monographs = new LinkedHashMap<>();
         Map<String, JsonNode> products = new LinkedHashMap<>();
         // product id -> ids of the monographs its lookup came back with
@@ -46,7 +48,8 @@ public final class Verifier {
             // nothing the answer says about it was checked against anything.
             String match = str(item, "match");
             if ("none".equals(match) || ("product".equals(match) && item.path("monographs").isEmpty())) {
-                if (!str(item, "query").isBlank()) unmatched.add(str(item, "query"));
+                String query = str(item, "query");
+                if (!query.isBlank() && !addedMeds.contains(query)) unmatched.add(query);
             }
             Set<String> ids = new LinkedHashSet<>();
             for (JsonNode m : item.path("monographs")) {

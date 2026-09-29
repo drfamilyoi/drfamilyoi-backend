@@ -73,7 +73,7 @@ class AiEval {
 
         AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, JSON), messages, meds,
                 names -> lookup(names, fixtures));
-        AiReply reply = Verifier.verify(r.text(), r.risk(), r.lookups(), Verifier.allergies(profile), known, r.trace());
+        AiReply reply = Verifier.verify(r.text(), r.risk(), r.lookups(), Verifier.allergies(profile), known, r.trace(), r.addedMeds());
         String shown = reply.reply() + "\n  risk=" + reply.risk() + " unverified=" + reply.unverified()
                 + " actions=" + reply.actions() + "\n  " + String.join("\n  ", reply.trace());
         System.out.println("── " + c.path("name").asString("") + "\n" + shown + "\n");

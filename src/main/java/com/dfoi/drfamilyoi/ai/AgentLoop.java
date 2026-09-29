@@ -7,6 +7,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -46,8 +47,11 @@ public final class AgentLoop {
             ]}]
             """);
 
-    /** @param lookups every item find_drugs returned this turn, in order */
-    public record Result(String text, String risk, List<JsonNode> lookups, List<String> trace) {
+    /**
+     * @param lookups   every item find_drugs returned this turn, in order
+     * @param addedMeds the current meds code added to the first lookup that the model never asked for
+     */
+    public record Result(String text, String risk, List<JsonNode> lookups, List<String> trace, List<String> addedMeds) {
     }
 
     private AgentLoop() {
@@ -70,6 +74,7 @@ public final class AgentLoop {
         }
         List<JsonNode> lookups = new ArrayList<>();
         List<String> trace = new ArrayList<>();
+        Set<String> modelAsked = new HashSet<>();
 
         for (int call = 1; call <= MAX_CALLS; call++) {
             JsonNode content = gemini.generate(system, contents, TOOLS, allowed(call));
@@ -88,7 +93,8 @@ public final class AgentLoop {
                 if (!allowed(call).contains(name)) throw new IllegalStateException("call " + call + " may not call " + name);
             }
             for (JsonNode fc : calls) {
-                if ("answer".equals(fc.path("name").asString(""))) return answer(fc.path("args"), lookups, trace);
+                if ("answer".equals(fc.path("name").asString(""))) return answer(fc.path("args"), lookups, trace,
+                        currentMeds.stream().filter(m -> !modelAsked.contains(m)).toList());
             }
 
             ObjectNode results = JSON.createObjectNode().put("role", "user");
@@ -106,6 +112,7 @@ public final class AgentLoop {
                     String s = n.asString("").trim();
                     if (!s.isEmpty() && names.size() < MAX_NAMES) names.add(s);
                 }
+                modelAsked.addAll(names);
                 if (call == 1 && i == 0) names.addAll(currentMeds);
 
                 JsonNode found = names.isEmpty() ? JSON.createArrayNode() : findDrugs.apply(List.copyOf(names));
@@ -129,12 +136,12 @@ public final class AgentLoop {
         return List.of("find_drugs", "answer");
     }
 
-    private static Result answer(JsonNode args, List<JsonNode> lookups, List<String> trace) {
+    private static Result answer(JsonNode args, List<JsonNode> lookups, List<String> trace, List<String> addedMeds) {
         String text = args.path("text").asString("").trim();
         if (text.isEmpty()) throw new IllegalStateException("answer without text");
         String risk = args.path("risk").asString("").trim().toUpperCase(Locale.ROOT);
         // An unknown risk reads as "ask a pharmacist", never as "no risk".
-        return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace);
+        return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace, addedMeds);
     }
 
     /** {@code find_drugs ["Augmentin"] → Augmentin 625mg (Acid clavulanic, Amoxicilin)} */

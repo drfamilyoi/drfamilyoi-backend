@@ -83,7 +83,7 @@ public class AiService {
 
             AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, json), messages, meds,
                     names -> findDrugs(db, names));
-            return Verifier.verify(r.text(), r.risk(), r.lookups(), Verifier.allergies(profile), known, r.trace());
+            return Verifier.verify(r.text(), r.risk(), r.lookups(), Verifier.allergies(profile), known, r.trace(), r.addedMeds());
         } catch (RuntimeException e) {
             // The provider body can carry quota and key details, and PostgREST's
             // message names columns and policies — log it, never ship it.
