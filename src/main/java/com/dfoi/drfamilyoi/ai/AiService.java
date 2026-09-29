@@ -6,22 +6,27 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * {@code POST /ai/chat} — the assistant behind S28, and the endpoint that holds
  * a real secret.
  *
  * Why it is on the server: the LLM provider key is metered money and cannot
- * ship in an APK. That is the whole justification. The health-profile lookup
- * could happen on the client — it happens here only because the prompt is
- * built here, and it goes through the caller's own token, so RLS still decides
- * what this endpoint can see.
+ * ship in an APK. That is the whole justification. Every read below — profile,
+ * current meds, the drug lookups (migration 025) — goes through the caller's
+ * own token, so RLS still decides what this endpoint can see.
  *
  * Stateless: the client sends the transcript. There is no table for AI chats.
  */
@@ -30,12 +35,19 @@ public class AiService {
 
     private static final Logger log = LoggerFactory.getLogger(AiService.class);
     private static final ParameterizedTypeReference<List<HealthProfile>> PROFILES = new ParameterizedTypeReference<>() {};
+    static final long KNOWN_TTL_MS = 60L * 60 * 1000;
 
     private final AiProperties props;
     private final SupabaseClients supabase;
     private final SpendCap cap;
     private final GeminiClient gemini;
     private final ObjectMapper json;
+
+    // ponytail: per-instance cache, refreshed hourly — a new monograph reaches the
+    // verifier's name scan within the hour. Two requests racing a refresh both fetch;
+    // harmless.
+    private volatile List<String> knownNames;
+    private volatile long knownAt;
 
     public AiService(AiProperties props, SupabaseClients supabase, SpendCap cap, GeminiClient gemini, ObjectMapper json) {
         this.props = props;
@@ -45,7 +57,7 @@ public class AiService {
         this.json = json;
     }
 
-    public String chat(Jwt jwt, JsonNode body) {
+    public AiReply chat(Jwt jwt, JsonNode body) {
         // Checked per request, not at boot: a missing LLM key must not stop the
         // service from coming up and answering /health.
         if (!props.configured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "ai is not configured");
@@ -53,24 +65,77 @@ public class AiService {
         List<ChatMessage> messages = ChatMessage.parse(body);
         if (cap.overQuota(jwt.getSubject())) throw new HttpError(HttpStatus.TOO_MANY_REQUESTS, "too many requests");
 
+        RestClient db = supabase.asUser(jwt);
         // No row is normal (the user has not filled S09 in yet) and the prompt
         // handles it. An actual error is not: answering a medication question
         // while silently blind to the user's allergies is the one failure worth
         // refusing — a PostgrestException here surfaces as a 502.
-        List<HealthProfile> rows = supabase.asUser(jwt).get()
+        List<HealthProfile> rows = db.get()
                 .uri(u -> u.path("/rest/v1/health_profiles")
                         .queryParam("select", "date_of_birth,gender,weight_kg,height_cm,medical_data")
                         .queryParam("user_id", "eq." + jwt.getSubject())
                         .build())
                 .retrieve().body(PROFILES);
         HealthProfile profile = rows == null || rows.isEmpty() ? null : rows.get(0);
+        List<String> meds = currentMeds(db, jwt);
+        List<String> known = monographNames(db);
 
         try {
-            return gemini.ask(SystemPrompt.build(profile, List.of(), json), messages);
+            AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, json), messages, meds,
+                    names -> findDrugs(db, names));
+            return Verifier.verify(r.text(), r.risk(), r.lookups(), Verifier.allergies(profile), known, r.trace());
         } catch (RuntimeException e) {
             // The provider body can carry quota and key details — log it, never ship it.
             log.error("[ai/chat] {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "assistant unavailable");
         }
+    }
+
+    /**
+     * Names of the caller's active medication plans. Nothing writes
+     * medication_plans yet and it has no policy, so today this is always empty —
+     * which the prompt reads as "unknown", never as "takes nothing".
+     */
+    private List<String> currentMeds(RestClient db, Jwt jwt) {
+        JsonNode rows = db.get()
+                .uri(u -> u.path("/rest/v1/medication_plans")
+                        .queryParam("select", "custom_medicine_name,commercial_drugs(ten_thuoc)")
+                        .queryParam("patient_id", "eq." + jwt.getSubject())
+                        .queryParam("status", "eq.ACTIVE")
+                        .build())
+                .retrieve().body(JsonNode.class);
+        Set<String> names = new LinkedHashSet<>();
+        if (rows != null) {
+            for (JsonNode row : rows) {
+                String name = row.path("commercial_drugs").path("ten_thuoc").asString("");
+                if (name.isBlank()) name = row.path("custom_medicine_name").asString("");
+                if (!name.isBlank()) names.add(name.trim());
+            }
+        }
+        return List.copyOf(names);
+    }
+
+    private JsonNode findDrugs(RestClient db, List<String> names) {
+        return db.post()
+                .uri("/rest/v1/rpc/find_drugs")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("names", names))
+                .retrieve().body(JsonNode.class);
+    }
+
+    private List<String> monographNames(RestClient db) {
+        long now = System.currentTimeMillis();
+        if (knownNames == null || now - knownAt > KNOWN_TTL_MS) {
+            JsonNode all = db.post()
+                    .uri("/rest/v1/rpc/monograph_names")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of())
+                    .retrieve().body(JsonNode.class);
+            List<String> names = new ArrayList<>();
+            if (all != null) all.forEach(n -> names.add(n.asString("")));
+            knownNames = List.copyOf(names);
+            knownAt = now;
+        }
+        return knownNames;
     }
 }

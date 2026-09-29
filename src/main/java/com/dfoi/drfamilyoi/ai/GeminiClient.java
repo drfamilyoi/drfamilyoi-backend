@@ -36,35 +36,6 @@ public class GeminiClient {
                 .build();
     }
 
-    /** @throws RuntimeException on any provider failure — the caller logs it and answers a generic 502 */
-    public String ask(String system, List<ChatMessage> messages) {
-        Map<String, Object> request = Map.of(
-                "system_instruction", Map.of("parts", List.of(Map.of("text", system))),
-                "contents", messages.stream().map(m -> Map.of(
-                        "role", m.role().equals("assistant") ? "model" : "user",
-                        "parts", List.of(Map.of("text", m.content())))).toList());
-
-        JsonNode body = http.post()
-                .uri("/v1beta/models/{model}:generateContent", props.geminiModel())
-                .header("x-goog-api-key", props.geminiApiKey())
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(request)
-                .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    throw new IllegalStateException("gemini " + res.getStatusCode().value() + ": "
-                            + new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8));
-                })
-                .body(JsonNode.class);
-
-        JsonNode text = body == null ? null : body.path("candidates").path(0).path("content").path("parts").path(0).path("text");
-        // Empty means a safety block or a finish reason we did not ask about. Treat
-        // it as a failure rather than showing the user an empty bubble.
-        if (text == null || !text.isString() || text.asString().isEmpty()) {
-            throw new IllegalStateException("gemini returned no text: " + body);
-        }
-        return text.asString();
-    }
-
     /**
      * One generateContent call with function calling forced: {@code mode ANY}
      * means the model must reply with a call to one of {@code allowed}.

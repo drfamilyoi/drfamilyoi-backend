@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.ai.AiReply;
 import com.dfoi.drfamilyoi.ai.AiService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -8,9 +9,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 
-import java.util.Map;
-
-/** The assistant (S28). Needs GEMINI_API_KEY; without it this answers 503 and the rest of the service still works. */
+/**
+ * The assistant (S28). Needs GEMINI_API_KEY — without it this answers 503 and the
+ * rest of the service still works — and migration 025's find_drugs in Supabase.
+ */
 @RestController
 public class AiController {
 
@@ -21,7 +23,7 @@ public class AiController {
     }
 
     @PostMapping("/ai/chat")
-    public Map<String, String> chat(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) JsonNode body) {
-        return Map.of("reply", ai.chat(jwt, body));
+    public AiReply chat(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) JsonNode body) {
+        return ai.chat(jwt, body);
     }
 }
