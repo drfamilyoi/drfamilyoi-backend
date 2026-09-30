@@ -110,4 +110,9 @@ class AiPureTest {
         assertTrue(prompt.contains("chỉ lấy từ kết quả find_drugs"));
         assertTrue(prompt.contains("gọi 115"));
     }
+
+    @Test
+    void systemPromptCarriesTheCanary() {
+        assertTrue(SystemPrompt.build(null, List.of(), JSON).contains("CANARY-7Q2X"));
+    }
 }
