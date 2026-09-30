@@ -105,7 +105,7 @@ public class AiService {
                           Function<List<String>, JsonNode> findDrugs) {
         List<JsonNode> recheck = new ArrayList<>();
         List<String> trace = new ArrayList<>(r.trace());
-        List<String> missed = Verifier.notLookedUp(r.text(), r.lookups(), known);
+        List<String> missed = Verifier.notLookedUp(r.text(), r.lookups(), known, allergies);
         if (!missed.isEmpty()) {
             List<String> names = missed.subList(0, Math.min(missed.size(), AgentLoop.MAX_NAMES));
             JsonNode found = findDrugs.apply(names);

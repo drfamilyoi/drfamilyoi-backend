@@ -93,6 +93,19 @@ class VerifierTest {
     }
 
     @Test
+    void namingTheUsersOwnAllergenIsNotAnUnverifiedDrugClaim() {
+        List<String> known = List.of("Amoxicilin", "Penicilin");
+        AiReply r = verify("Amoxicilin thuộc nhóm Penicillin.", "NONE", items(AMOXICILIN), List.of("Penicillin"), known);
+        // The allergy hit through Amoxicilin's pharmacological_class still fires...
+        assertEquals("HIGH", r.risk());
+        assertTrue(r.reply().contains("dị ứng Penicillin"), r.reply());
+        // ...but "penicilin" itself is not treated as an unverified drug claim.
+        assertFalse(r.unverified().contains("Penicilin"), r.unverified().toString());
+        assertFalse(r.reply().contains("Thông tin về Penicilin chưa được đối chiếu"), r.reply());
+        assertEquals(1, r.reply().split("dị ứng Penicillin", -1).length - 1, r.reply());
+    }
+
+    @Test
     void shortAllergyEntriesAreSkipped() {
         AiReply r = verify("Mình tra được Amoxicilin.", "NONE", items(AMOXICILIN), List.of("sữa"), List.of());
         assertEquals("NONE", r.risk());
@@ -191,8 +204,28 @@ class VerifierTest {
     void notLookedUpIsTheKnownNameScanOnItsOwn() {
         List<String> known = List.of("Amoxicilin", "Ibuprofen", "Allopurinol");
         assertEquals(List.of("Ibuprofen"),
-                Verifier.notLookedUp("Amoxicilin, Allopurinol, còn Ibuprofen thì...", items(AMOXICILIN), known));
-        assertEquals(List.of(), Verifier.notLookedUp("Amoxicilin là kháng sinh.", items(AMOXICILIN), known));
+                Verifier.notLookedUp("Amoxicilin, Allopurinol, còn Ibuprofen thì...", items(AMOXICILIN), known, List.of()));
+        assertEquals(List.of(), Verifier.notLookedUp("Amoxicilin là kháng sinh.", items(AMOXICILIN), known, List.of()));
+    }
+
+    @Test
+    void notLookedUpSkipsAMonographNameThatIsTheUsersOwnAllergen() {
+        // "Amoxicillin thuộc nhóm Penicillin" is the model naming the user's own
+        // allergen, not an unverified drug claim about "penicilin".
+        List<String> known = List.of("Amoxicilin", "Penicilin");
+        assertEquals(List.of(), Verifier.notLookedUp("Amoxicilin thuộc nhóm Penicillin.", items(AMOXICILIN), known,
+                List.of("Penicillin")));
+        // "Pênicilin" folds the same way, diacritics and all.
+        assertEquals(List.of(), Verifier.notLookedUp("Amoxicilin thuộc nhóm Pênicilin.", items(AMOXICILIN), known,
+                List.of("Penicillin")));
+    }
+
+    @Test
+    void notLookedUpStillFlagsAMonographNameThatIsNotAnAllergen() {
+        // Guard: the allergy skip must not swallow unrelated known names.
+        List<String> known = List.of("Amoxicilin", "Ibuprofen");
+        assertEquals(List.of("Ibuprofen"), Verifier.notLookedUp("Amoxicilin, Ibuprofen thì...", items(AMOXICILIN),
+                known, List.of("Penicillin")));
     }
 
     static final String IBUPROFEN = """

@@ -151,7 +151,7 @@ public final class Verifier {
             String brand = f.split("\\s+")[0];
             if (containsWord(plainAnswer, f) || (brand.length() >= 4 && containsWord(plainAnswer, brand))) named.add(q);
         }
-        for (String name : notLookedUp(text, lookups, knownNames)) {
+        for (String name : notLookedUp(text, lookups, knownNames, allergies)) {
             unverified.add(name);
             named.add(name);
         }
@@ -190,10 +190,14 @@ public final class Verifier {
     /**
      * Monograph names the answer mentions with nothing behind them. A name is
      * grounded if it was looked up, or if retrieved monograph text names it (an
-     * interaction the model is quoting). {@link AiService} looks these up once
-     * more for the conflict net; they stay unverified either way.
+     * interaction the model is quoting), or if it is one of the user's own
+     * allergy names — naming the allergen the user already told us about is not
+     * a drug claim, so it never gets re-looked-up or flagged. {@link AiService}
+     * looks the rest up once more for the conflict net; they stay unverified
+     * either way.
      */
-    public static List<String> notLookedUp(String text, List<JsonNode> lookups, List<String> knownNames) {
+    public static List<String> notLookedUp(String text, List<JsonNode> lookups, List<String> knownNames,
+                                            List<String> allergies) {
         Set<String> lookedUp = new HashSet<>();
         StringBuilder retrieved = new StringBuilder();
         for (JsonNode item : lookups) {
@@ -203,6 +207,8 @@ public final class Verifier {
             }
             if (item.path("product").isObject()) lookedUp.add(key(str(item.path("product"), "ten_thuoc")));
         }
+        Set<String> allergyFolds = new HashSet<>();
+        for (String allergy : allergies) allergyFolds.add(fold(allergy));
         String answer = key(text);
         List<String> out = new ArrayList<>();
         for (String name : knownNames) {
@@ -210,6 +216,7 @@ public final class Verifier {
             // ponytail: names under 5 letters (Sắt, Kẽm) are skipped — they collide
             // with everyday Vietnamese words.
             if (n.length() < 5 || lookedUp.contains(n) || retrieved.indexOf(n) >= 0) continue;
+            if (allergyFolds.contains(fold(name))) continue;
             if (containsWord(answer, n)) out.add(name);
         }
         return out;

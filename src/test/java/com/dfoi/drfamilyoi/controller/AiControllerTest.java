@@ -193,6 +193,29 @@ class AiControllerTest {
         server.verify();
     }
 
+    static final String KNOWN_WITH_PENICILIN = "[\"Amoxicilin\", \"Penicilin\"]";
+
+    @Test
+    void namingTheUsersOwnAllergenDoesNotTriggerARecheckOrGoUnverified() throws Exception {
+        // Live bug: user allergic to Penicillin asks about Amoxicilin, the model
+        // correctly answers "Amoxicilin thuộc nhóm Penicillin" — naming the user's
+        // own allergen must not be treated as an unverified drug claim, and must
+        // not trigger a second find_drugs lookup for "Penicilin".
+        MockRestServiceServer server = postgrest();
+        readsBeforeTheLoop(server, PENICILLIN_ALLERGY, KNOWN_WITH_PENICILIN);
+        findDrugs(server, "[\"Amoxicilin\"]", AMOXICILIN);
+        geminiSays("Amoxicilin", "Amoxicilin thuộc nhóm Penicillin.");
+
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("allergen-name-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("HIGH"))
+                .andExpect(jsonPath("$.reply").value(containsString("dị ứng Penicillin")))
+                .andExpect(jsonPath("$.reply").value(not(containsString("Thông tin về Penicilin chưa được đối chiếu"))))
+                .andExpect(jsonPath("$.unverified").value(not(hasItem("Penicilin"))));
+        server.verify();   // no "find_drugs (kiểm lại)" call for "Penicilin"
+    }
+
     @Test
     void noExtraLookupWhenTheAnswerNamesOnlyWhatWasLookedUp() throws Exception {
         MockRestServiceServer server = postgrest();
