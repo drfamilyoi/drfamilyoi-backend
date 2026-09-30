@@ -1,5 +1,8 @@
 package com.dfoi.drfamilyoi.ai;
 
+import com.dfoi.drfamilyoi.dto.request.ChatMessage;
+import com.dfoi.drfamilyoi.dto.response.AiReply;
+import com.dfoi.drfamilyoi.service.AiService;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 import org.springframework.web.client.RestClient;

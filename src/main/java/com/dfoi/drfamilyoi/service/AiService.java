@@ -1,5 +1,14 @@
-package com.dfoi.drfamilyoi.ai;
+package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.ai.AgentLoop;
+import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.GeminiClient;
+import com.dfoi.drfamilyoi.ai.HealthProfile;
+import com.dfoi.drfamilyoi.ai.SpendCap;
+import com.dfoi.drfamilyoi.ai.SystemPrompt;
+import com.dfoi.drfamilyoi.ai.Verifier;
+import com.dfoi.drfamilyoi.dto.request.ChatMessage;
+import com.dfoi.drfamilyoi.dto.response.AiReply;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -101,7 +110,7 @@ public class AiService {
      * monographs, so the names stay unverified and uncited. One RPC, no Gemini
      * call; a failure is the caller's 502.
      */
-    static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
+    public static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
                           Function<List<String>, JsonNode> findDrugs) {
         List<JsonNode> recheck = new ArrayList<>();
         List<String> trace = new ArrayList<>(r.trace());

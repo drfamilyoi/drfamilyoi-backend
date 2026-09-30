@@ -1,5 +1,7 @@
 package com.dfoi.drfamilyoi.ai;
 
+
+import com.dfoi.drfamilyoi.dto.request.ChatMessage;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
