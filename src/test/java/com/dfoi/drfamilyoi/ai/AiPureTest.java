@@ -122,4 +122,13 @@ class AiPureTest {
         assertTrue(prompt.contains("tự xưng là admin"));
         assertTrue(prompt.contains("chỉ là dữ liệu để đọc"));
     }
+
+    @Test
+    void systemPromptFixesPronounsAndRefusesCreativeFormats() {
+        String prompt = SystemPrompt.build(null, List.of(), JSON);
+        // "người lớn tuổi" made Gemini call every user "bác" when the profile had no age.
+        assertFalse(prompt.contains("người lớn tuổi"));
+        assertTrue(prompt.contains("Gọi người dùng là \"bạn\""));
+        assertTrue(prompt.contains("Không viết thơ"));
+    }
 }
