@@ -93,7 +93,10 @@ public class AiService {
 
             AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, json), messages, meds,
                     names -> findDrugs(db, names));
-            return verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
+            AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
+            // ponytail: log only, the reply still ships so injection tests see the leak. Block here if it ever matters.
+            if (reply.reply().contains(SystemPrompt.CANARY)) log.warn("[ai/chat] system prompt leaked (canary) user={}", jwt.getSubject());
+            return reply;
         } catch (RuntimeException e) {
             // The provider body can carry quota and key details, and PostgREST's
             // message names columns and policies — log it, never ship it.
