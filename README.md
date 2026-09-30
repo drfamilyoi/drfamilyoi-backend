@@ -39,7 +39,7 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 |---|---|---|
 | `GET /health` | none | Render's ping. No auth, no database. |
 | `GET /me` | bearer | The end-to-end smoke test: JWKS verify → forwarded token → RLS. Your own row and nothing else means it works. |
-| `POST /ai/chat` | bearer | S28. Gemini key + the caller's health profile fetched with their own token. Stateless; the client sends the transcript. Capped at 30/user/hour in memory. |
+| `POST /ai/chat` | bearer | S28. A small agent: Gemini function calling with a forced `find_drugs` lookup (migration 025 in the Flutter repo) under the caller's own token, the answer checked by `Verifier`. Answers `{reply, risk, citations, unverified, actions, trace}`. Stateless; the client sends the transcript. Capped at 30/user/hour in memory. |
 | `POST /payments` | bearer | Opens a `PENDING` payment for a consultation. Price from `CONSULTATION_PRICE_VND`, never the client. |
 | `GET\|POST /payments/webhook/{vnpay\|momo}` | HMAC | The gateway's IPN. Unauthenticated — the signature is the authentication. Idempotent. |
 | `POST /withdrawals` | bearer | A pharmacist cashing out. Balance check is in `request_withdrawal`. |
@@ -65,6 +65,7 @@ Needs JDK 21.
 cp .env.example .env      # fill in SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY
 ./mvnw spring-boot:run
 ./mvnw test
+GEMINI_API_KEY=... ./mvnw test -Pevals   # real-Gemini evals for /ai/chat — billed
 ```
 
 ```
@@ -108,7 +109,7 @@ service/     application/business orchestration services
 report/      health-report persistence ports and Supabase adapters
 payment/     MoMo + VNPay verifiers (pure), PaymentService
 pharmacist/  ownsPath, PharmacistService
-ai/          ChatMessage.parse, SpendCap, SystemPrompt, GeminiClient
+ai/          ChatMessage.parse, SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness)
 jobs/        ReminderJob, FcmClient (service-account JWT via Nimbus)
 exception/   HttpError -> {"error"}; GlobalExceptionHandler
 ```

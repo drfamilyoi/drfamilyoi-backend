@@ -50,7 +50,7 @@ changes, that job's URL and secret must change with it (`cron.job` table).
 plus `database/schema.sql`. Its `CLAUDE.md` is the most current account of
 which migrations ran. There is no schema here and there should not be one.
 
-Ran on the live project: 001–004, 006–013, 015–020. Not run: 005 (draft
+Ran on the live project: 001–004, 006–013, 015–020, 025. Not run: 005 (draft
 policies, unreviewed), 014 (on purpose, see below), 021 (Zalo ZNS tokens),
 023 (monthly active users), 024 (temporary health-report Storage; required by
 the DFOI-59 Storage-backed implementation before deployment).
@@ -95,6 +95,29 @@ select policyname, cmd from pg_policies where tablename = '<table>';
 
 Zero rows means the fix is a policy (a new migration in the Flutter repo), not
 a switch to `asAdmin()`.
+
+## The assistant (`/ai/chat`)
+
+Two halves of a harness around Gemini, in `ai/`. `AgentLoop` controls the
+model: at most 3 calls, `mode ANY` so it can only call functions, the first
+call may only run `find_drugs` and the last may only `answer`. `Verifier` does
+not trust the model: citations, unverified names, the allergy / interaction net
+and the final risk come from what was actually looked up. Design:
+`docs/superpowers/specs/2026-09-28-ai-rag-agent-design.md` in the Flutter repo.
+
+- Needs migration 025 (`find_drugs`, `monograph_names`) on the live project;
+  without it every question is a 502.
+- `./mvnw test -Pevals` runs 12 real-Gemini cases (billed, needs
+  `GEMINI_API_KEY`). Change the prompt, run them again.
+- No `service_role` anywhere in the chat path. An empty lookup means check the
+  025 policies, not reach for `asAdmin()`.
+- After the loop, `AiService.verify` runs one more `find_drugs` (code, not the
+  model; trace line `find_drugs (kiểm lại) …`) on monograph names the answer
+  mentions but nothing looked up. It only strengthens the allergy / interaction
+  net: the model never saw those monographs, so the names stay unverified
+  ("chưa được đối chiếu"), uncited, and ground nothing.
+- Known gap: a brand name the model never looked up is not checked —
+  `monograph_names()` only has active ingredients.
 
 ## Rules that outlive the port
 

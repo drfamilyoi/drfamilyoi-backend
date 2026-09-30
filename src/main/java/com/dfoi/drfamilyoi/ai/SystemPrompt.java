@@ -8,14 +8,16 @@ import java.util.List;
 /**
  * The profile is the only reason this assistant beats a generic chatbot: it is
  * what lets it answer "Amoxicillin có dùng được với tôi không?" with the user's
- * own penicillin allergy in hand.
+ * own penicillin allergy in hand. The working rules are the prompt's half of
+ * the harness; {@link AgentLoop} and {@link Verifier} enforce the parts that
+ * matter without trusting the model to follow them.
  */
 public final class SystemPrompt {
 
     private SystemPrompt() {
     }
 
-    public static String build(HealthProfile profile, ObjectMapper json) {
+    public static String build(HealthProfile profile, List<String> currentMeds, ObjectMapper json) {
         String facts = "";
         if (profile != null) {
             List<String> lines = new ArrayList<>();
@@ -35,8 +37,21 @@ public final class SystemPrompt {
                 "Trả lời bằng tiếng Việt, ngắn gọn, dễ hiểu với người lớn tuổi.",
                 "Luôn đối chiếu câu hỏi với hồ sơ sức khoẻ bên dưới, đặc biệt là dị ứng và thuốc đang dùng.",
                 "Bạn KHÔNG chẩn đoán bệnh và KHÔNG kê đơn. Khi có nguy cơ tương tác, dị ứng, hoặc triệu chứng nặng, nói rõ nguy cơ và khuyên người dùng hỏi dược sĩ hoặc bác sĩ.",
+                "",
+                "Cách làm việc:",
+                "- Tra mọi thuốc được nhắc tới bằng find_drugs trước khi trả lời, kể cả thuốc người dùng kể là đang dùng. Mỗi phần tử của names là đúng một tên thuốc.",
+                "- Mọi nhận định về một thuốc (công dụng, chống chỉ định, tác dụng phụ, tương tác, dùng được hay không) chỉ lấy từ kết quả find_drugs.",
+                "- Luôn nói rõ thuốc đã tra được (tên thuốc và hoạt chất) để người dùng kiểm tra có đúng thuốc họ hỏi không.",
+                "- Thuốc không tra được (match = none): chỉ nói thông tin chung là thuốc thường dùng để làm gì. Không nói dùng được hay không, không nêu liều, không nói về tương tác.",
+                "- Kết quả tra không có liều dùng: không tự nêu liều, hàm lượng hay số viên (kể cả \"thường là 500 mg\"), khuyên xem tờ hướng dẫn sử dụng hoặc hỏi dược sĩ.",
+                "- Không gợi ý thuốc thay thế.",
+                "- Dấu hiệu cấp cứu (khó thở, sưng mặt hoặc môi, co giật, ngất, uống quá liều): bảo người dùng gọi 115 ngay, risk = HIGH.",
+                "- Kết thúc bằng answer. risk = HIGH nếu người dùng không nên dùng, CAUTION nếu nên hỏi dược sĩ trước, NONE nếu không thấy nguy cơ.",
                 facts.isEmpty()
                         ? "\nNgười dùng chưa có hồ sơ sức khoẻ. Nói rõ rằng bạn chưa biết dị ứng hay thuốc đang dùng của họ trước khi đưa ra lời khuyên về thuốc."
-                        : "\nHồ sơ sức khoẻ của người dùng:\n" + facts);
+                        : "\nHồ sơ sức khoẻ của người dùng:\n" + facts,
+                currentMeds.isEmpty()
+                        ? "\nApp chưa có danh sách thuốc đang dùng của người dùng. Khi cần đối chiếu tương tác, nói rõ điều này và hỏi họ đang dùng thuốc gì."
+                        : "\nThuốc đang dùng (theo app): " + String.join(", ", currentMeds));
     }
 }

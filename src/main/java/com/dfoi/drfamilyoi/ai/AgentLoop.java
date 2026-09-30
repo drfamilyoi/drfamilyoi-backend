@@ -1,0 +1,164 @@
+package com.dfoi.drfamilyoi.ai;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.Function;
+
+/**
+ * The half of the harness that controls the model. At most {@link #MAX_CALLS}
+ * Gemini calls per question, and the model can only act by calling a function:
+ * the first call may only look drugs up and the last may only answer, so every
+ * answer comes after a lookup and the loop always ends.
+ */
+public final class AgentLoop {
+
+    static final int MAX_CALLS = 3;
+    /** Names the model may send in one find_drugs call; the rest are dropped. */
+    static final int MAX_NAMES = 10;
+
+    private static final ObjectMapper JSON = JsonMapper.builder().build();
+
+    /** Function declarations in Gemini's REST shape. */
+    static final JsonNode TOOLS = JSON.readTree("""
+            [{"functionDeclarations": [
+              {"name": "find_drugs",
+               "description": "Tra thuốc trong dữ liệu DrFamilyOi (chuyên luận dược thư và danh mục thuốc đăng ký). Nhận tên biệt dược hoặc hoạt chất, gõ sai chính tả vẫn tìm được.",
+               "parameters": {"type": "object",
+                 "properties": {"names": {"type": "array", "items": {"type": "string"},
+                   "description": "Mỗi phần tử là đúng một tên thuốc, không kèm chữ nào khác"}},
+                 "required": ["names"]}},
+              {"name": "answer",
+               "description": "Gửi câu trả lời cuối cùng cho người dùng.",
+               "parameters": {"type": "object",
+                 "properties": {
+                   "text": {"type": "string", "description": "Câu trả lời bằng tiếng Việt"},
+                   "risk": {"type": "string", "enum": ["NONE", "CAUTION", "HIGH"]}},
+                 "required": ["text", "risk"]}}
+            ]}]
+            """);
+
+    /**
+     * @param lookups   every item find_drugs returned this turn, in order
+     * @param addedMeds the current meds code added to the first lookup that the model never asked for
+     */
+    public record Result(String text, String risk, List<JsonNode> lookups, List<String> trace, List<String> addedMeds) {
+    }
+
+    private AgentLoop() {
+    }
+
+    /**
+     * @param currentMeds names from medication_plans. Code adds them to the first
+     *                    lookup, so the conflict net sees them whether or not the
+     *                    model thought to ask.
+     * @param findDrugs   the RPC, run with the caller's own token
+     * @throws RuntimeException on any provider or lookup failure — the caller answers 502
+     */
+    public static Result run(GeminiClient gemini, String system, List<ChatMessage> messages,
+                             List<String> currentMeds, Function<List<String>, JsonNode> findDrugs) {
+        List<JsonNode> contents = new ArrayList<>();
+        for (ChatMessage m : messages) {
+            ObjectNode turn = JSON.createObjectNode().put("role", m.role().equals("assistant") ? "model" : "user");
+            turn.putArray("parts").addObject().put("text", m.content());
+            contents.add(turn);
+        }
+        List<JsonNode> lookups = new ArrayList<>();
+        List<String> trace = new ArrayList<>();
+        Set<String> modelAsked = new HashSet<>();
+
+        for (int call = 1; call <= MAX_CALLS; call++) {
+            JsonNode content = gemini.generate(system, contents, TOOLS, allowed(call));
+            // Verbatim, never rebuilt: thinking models attach a thoughtSignature that
+            // has to come back unchanged on the next call.
+            contents.add(content);
+
+            List<JsonNode> calls = new ArrayList<>();
+            for (JsonNode part : content.path("parts")) {
+                if (part.path("functionCall").isObject()) calls.add(part.path("functionCall"));
+            }
+            if (calls.isEmpty()) throw new IllegalStateException("gemini called no function: " + content);
+            // Gemini's allowedFunctionNames is a request, not a guarantee.
+            for (JsonNode fc : calls) {
+                String name = fc.path("name").asString("");
+                if (!allowed(call).contains(name)) throw new IllegalStateException("call " + call + " may not call " + name);
+            }
+            for (JsonNode fc : calls) {
+                if ("answer".equals(fc.path("name").asString(""))) return answer(fc.path("args"), lookups, trace,
+                        currentMeds.stream().filter(m -> !modelAsked.contains(m)).toList());
+            }
+
+            ObjectNode results = JSON.createObjectNode().put("role", "user");
+            ArrayNode parts = results.putArray("parts");
+            for (int i = 0; i < calls.size(); i++) {
+                JsonNode fc = calls.get(i);
+                String name = fc.path("name").asString("");
+                if (!"find_drugs".equals(name)) throw new IllegalStateException("unexpected function " + name);
+                JsonNode asked = fc.path("args").path("names");
+                // A greeting ("cảm ơn") can come back without the argument at all: nothing to look up.
+                if (asked.isMissingNode()) asked = JSON.createArrayNode();
+                if (!asked.isArray()) throw new IllegalStateException("find_drugs names is not a list: " + asked);
+                Set<String> names = new LinkedHashSet<>();
+                for (JsonNode n : asked) {
+                    String s = n.asString("").trim();
+                    if (!s.isEmpty() && names.size() < MAX_NAMES) names.add(s);
+                }
+                modelAsked.addAll(names);
+                if (call == 1 && i == 0) names.addAll(currentMeds);
+
+                JsonNode found = names.isEmpty() ? JSON.createArrayNode() : findDrugs.apply(List.copyOf(names));
+                found.forEach(lookups::add);
+                trace.add(traceLine("find_drugs", names, found));
+
+                ObjectNode response = parts.addObject().putObject("functionResponse");
+                if (fc.has("id")) response.set("id", fc.get("id"));
+                response.put("name", name);
+                response.putObject("response").set("result", found);
+            }
+            contents.add(results);
+        }
+        // Unreachable: the last call only allows answer, and a call without a function throws above.
+        throw new IllegalStateException("no answer after " + MAX_CALLS + " calls");
+    }
+
+    static List<String> allowed(int call) {
+        if (call == 1) return List.of("find_drugs");
+        if (call == MAX_CALLS) return List.of("answer");
+        return List.of("find_drugs", "answer");
+    }
+
+    private static Result answer(JsonNode args, List<JsonNode> lookups, List<String> trace, List<String> addedMeds) {
+        String text = args.path("text").asString("").trim();
+        if (text.isEmpty()) throw new IllegalStateException("answer without text");
+        String risk = args.path("risk").asString("").trim().toUpperCase(Locale.ROOT);
+        // An unknown risk reads as "ask a pharmacist", never as "no risk".
+        return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace, addedMeds);
+    }
+
+    /** {@code find_drugs ["Augmentin"] → Augmentin 625mg (Acid clavulanic, Amoxicilin)} */
+    static String traceLine(String label, Collection<String> names, JsonNode found) {
+        List<String> out = new ArrayList<>();
+        for (JsonNode item : found) {
+            List<String> monographs = new ArrayList<>();
+            for (JsonNode m : item.path("monographs")) monographs.add(m.path("active_ingredient_name").asString(""));
+            switch (item.path("match").asString("")) {
+                case "ingredient" -> out.add(String.join(", ", monographs));
+                case "product" -> out.add(item.path("product").path("ten_thuoc").asString("")
+                        + (monographs.isEmpty() ? "" : " (" + String.join(", ", monographs) + ")"));
+                default -> out.add("∅ " + item.path("query").asString(""));
+            }
+        }
+        return label + " " + names.stream().map(n -> "\"" + n + "\"").toList()
+                + " → " + (out.isEmpty() ? "∅" : String.join("; ", out));
+    }
+}
