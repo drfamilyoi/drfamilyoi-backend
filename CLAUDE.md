@@ -102,7 +102,9 @@ Two halves of a harness around Gemini, in `ai/`. `AgentLoop` controls the
 model: at most 3 calls, `mode ANY` so it can only call functions, the first
 call may only run `find_drugs` and the last may only `answer`. `Verifier` does
 not trust the model: citations, unverified names, the allergy / interaction net
-and the final risk come from what was actually looked up. Design:
+and the final risk come from what was actually looked up. `AiService`
+(`service/`) wires the two together behind `POST /ai/chat`; `AiReply` and
+`ChatMessage` are the endpoint's `dto/response` and `dto/request` types. Design:
 `docs/superpowers/specs/2026-09-28-ai-rag-agent-design.md` in the Flutter repo.
 
 - Needs migration 025 (`find_drugs`, `monograph_names`) on the live project;

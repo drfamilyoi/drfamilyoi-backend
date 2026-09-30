@@ -1,5 +1,7 @@
 package com.dfoi.drfamilyoi.ai;
 
+
+import com.dfoi.drfamilyoi.dto.response.AiReply;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;

@@ -1,7 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
-import com.dfoi.drfamilyoi.ai.AiReply;
-import com.dfoi.drfamilyoi.ai.AiService;
+import com.dfoi.drfamilyoi.dto.response.AiReply;
+import com.dfoi.drfamilyoi.service.AiService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;

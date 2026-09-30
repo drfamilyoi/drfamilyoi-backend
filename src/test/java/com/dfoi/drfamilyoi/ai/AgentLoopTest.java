@@ -1,5 +1,7 @@
 package com.dfoi.drfamilyoi.ai;
 
+
+import com.dfoi.drfamilyoi.dto.request.ChatMessage;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;

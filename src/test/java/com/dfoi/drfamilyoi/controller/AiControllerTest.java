@@ -1,7 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.ai.AiProperties;
-import com.dfoi.drfamilyoi.ai.AiService;
+import com.dfoi.drfamilyoi.service.AiService;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
