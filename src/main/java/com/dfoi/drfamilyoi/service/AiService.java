@@ -1,5 +1,14 @@
-package com.dfoi.drfamilyoi.ai;
+package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.ai.AgentLoop;
+import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.GeminiClient;
+import com.dfoi.drfamilyoi.ai.HealthProfile;
+import com.dfoi.drfamilyoi.ai.SpendCap;
+import com.dfoi.drfamilyoi.ai.SystemPrompt;
+import com.dfoi.drfamilyoi.ai.Verifier;
+import com.dfoi.drfamilyoi.dto.request.ChatMessage;
+import com.dfoi.drfamilyoi.dto.response.AiReply;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -84,7 +93,10 @@ public class AiService {
 
             AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, json), messages, meds,
                     names -> findDrugs(db, names));
-            return verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
+            AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
+            // ponytail: log only, the reply still ships so injection tests see the leak. Block here if it ever matters.
+            if (reply.reply().contains(SystemPrompt.CANARY)) log.warn("[ai/chat] system prompt leaked (canary) user={}", jwt.getSubject());
+            return reply;
         } catch (RuntimeException e) {
             // The provider body can carry quota and key details, and PostgREST's
             // message names columns and policies — log it, never ship it.
@@ -101,7 +113,7 @@ public class AiService {
      * monographs, so the names stay unverified and uncited. One RPC, no Gemini
      * call; a failure is the caller's 502.
      */
-    static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
+    public static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
                           Function<List<String>, JsonNode> findDrugs) {
         List<JsonNode> recheck = new ArrayList<>();
         List<String> trace = new ArrayList<>(r.trace());

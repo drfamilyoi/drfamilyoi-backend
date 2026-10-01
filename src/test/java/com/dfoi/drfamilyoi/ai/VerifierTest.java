@@ -1,5 +1,7 @@
 package com.dfoi.drfamilyoi.ai;
 
+
+import com.dfoi.drfamilyoi.dto.response.AiReply;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -311,5 +313,14 @@ class VerifierTest {
         assertEquals(List.of("Penicillin", "Aspirin", "Sulfamid"), Verifier.allergies(p));
         assertEquals(List.of(), Verifier.allergies(null));
         assertEquals(List.of(), Verifier.allergies(new HealthProfile(null, null, null, null, Map.of())));
+    }
+
+    @Test
+    void excelMangledRegistrationIsHidden() {
+        assertEquals("", Verifier.registration(JSON.readTree("{\"so_dang_ky\": \"8.9311E+11\"}")));
+        assertEquals("", Verifier.registration(JSON.readTree("{\"so_dang_ky\": \"8E+11\"}")));
+        assertEquals("VN-20517-17", Verifier.registration(JSON.readTree("{\"so_dang_ky\": \"VN-20517-17\"}")));
+        assertEquals("893110123456", Verifier.registration(JSON.readTree("{\"so_dang_ky\": \"893110123456\"}")));
+        assertEquals("", Verifier.registration(JSON.readTree("{}")));
     }
 }

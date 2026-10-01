@@ -1,4 +1,4 @@
-package com.dfoi.drfamilyoi.ai;
+package com.dfoi.drfamilyoi.dto.request;
 
 import com.dfoi.drfamilyoi.exception.HttpError;
 import tools.jackson.databind.JsonNode;

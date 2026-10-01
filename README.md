@@ -105,11 +105,11 @@ own spin-up). Fine for the cron and the gateways, which retry; not ideal for
 config/      Spring configuration and shared beans
 supabase/    SupabaseClients — asUser / asAdmin, PostgrestException
 controller/  one thin class per endpoint group
-service/     application/business orchestration services
+service/     application/business orchestration services, incl. AiService
 report/      health-report persistence ports and Supabase adapters
 payment/     MoMo + VNPay verifiers (pure), PaymentService
 pharmacist/  ownsPath, PharmacistService
-ai/          ChatMessage.parse, SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness)
+ai/          SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness)
 jobs/        ReminderJob, FcmClient (service-account JWT via Nimbus)
 exception/   HttpError -> {"error"}; GlobalExceptionHandler
 ```

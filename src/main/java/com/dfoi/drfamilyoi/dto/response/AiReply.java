@@ -1,11 +1,11 @@
-package com.dfoi.drfamilyoi.ai;
+package com.dfoi.drfamilyoi.dto.response;
 
 import java.util.List;
 
 /**
  * What {@code POST /ai/chat} answers. Only the text in {@code reply} and the
  * starting {@code risk} come from Gemini; everything else is worked out by
- * {@link Verifier} from what was actually looked up this turn.
+ * {@link com.dfoi.drfamilyoi.ai.Verifier} from what was actually looked up this turn.
  *
  * @param reply      the model's text plus the fixed lines the verifier appends — complete on its own
  * @param risk       {@code NONE}, {@code CAUTION} or {@code HIGH}; code can raise the model's value, never lower it

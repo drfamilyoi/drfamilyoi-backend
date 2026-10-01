@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.ai;
 
+import com.dfoi.drfamilyoi.dto.response.AiReply;
 import tools.jackson.databind.JsonNode;
 
 import java.text.Normalizer;
@@ -31,7 +32,7 @@ public final class Verifier {
 
     /**
      * @param lookups    every item {@code find_drugs} returned this turn
-     * @param recheck    what code looked up after the answer ({@link AiService}); feeds
+     * @param recheck    what code looked up after the answer ({@link com.dfoi.drfamilyoi.service.AiService}); feeds
      *                   the allergy / interaction net only — never cited, never grounds a name
      * @param allergies  from the health profile, see {@link #allergies}
      * @param knownNames every monograph name ({@code monograph_names()})
@@ -133,7 +134,7 @@ public final class Verifier {
         }
 
         for (JsonNode p : products.values()) {
-            String reg = str(p, "so_dang_ky");
+            String reg = registration(p);
             String label = str(p, "ten_thuoc") + (reg.isEmpty() ? "" : " (SĐK " + reg + ")");
             if (p.path("is_da_rut_so_dang_ky").asBoolean(false)) notes.add("ⓘ " + label + " đã bị rút số đăng ký.");
             else if (p.path("is_het_han").asBoolean(false)) notes.add("ⓘ " + label + " đã hết hạn số đăng ký.");
@@ -174,7 +175,7 @@ public final class Verifier {
         }
         for (JsonNode p : products.values()) {
             String name = str(p, "ten_thuoc");
-            String reg = str(p, "so_dang_ky");
+            String reg = registration(p);
             // "Augmentin 625mg" is cited when the reply says "Augmentin".
             String brand = key(name).split("\\s+")[0];
             if (brand.length() >= 4 && shown.contains(brand)) {
@@ -192,7 +193,7 @@ public final class Verifier {
      * grounded if it was looked up, or if retrieved monograph text names it (an
      * interaction the model is quoting), or if it is one of the user's own
      * allergy names — naming the allergen the user already told us about is not
-     * a drug claim, so it never gets re-looked-up or flagged. {@link AiService}
+     * a drug claim, so it never gets re-looked-up or flagged. {@link com.dfoi.drfamilyoi.service.AiService}
      * looks the rest up once more for the conflict net; they stay unverified
      * either way.
      */
@@ -268,6 +269,15 @@ public final class Verifier {
     /** The field as text; "" when missing or JSON null (Jackson 3's asString() throws on a missing node). */
     private static String str(JsonNode node, String field) {
         return node.path(field).asString("");
+    }
+
+    /** Excel turned ~45% of so_dang_ky into "8.9311E+11"; the digits are gone, so show none. */
+    private static final Pattern MANGLED_REG = Pattern.compile("\\d(\\.\\d+)?[eE]\\+\\d+");
+
+    // ponytail: hides the damage until commercial_drugs is re-imported with so_dang_ky as text.
+    static String registration(JsonNode product) {
+        String reg = str(product, "so_dang_ky").trim();
+        return MANGLED_REG.matcher(reg).matches() ? "" : reg;
     }
 
     /** Does monograph {@code m}'s interactions section name {@code other}? */

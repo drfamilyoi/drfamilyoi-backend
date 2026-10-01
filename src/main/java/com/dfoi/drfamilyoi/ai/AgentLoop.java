@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.ai;
 
+import com.dfoi.drfamilyoi.dto.request.ChatMessage;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -25,7 +26,7 @@ public final class AgentLoop {
 
     static final int MAX_CALLS = 3;
     /** Names the model may send in one find_drugs call; the rest are dropped. */
-    static final int MAX_NAMES = 10;
+    public static final int MAX_NAMES = 10;
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
@@ -146,7 +147,7 @@ public final class AgentLoop {
     }
 
     /** {@code find_drugs ["Augmentin"] → Augmentin 625mg (Acid clavulanic, Amoxicilin)} */
-    static String traceLine(String label, Collection<String> names, JsonNode found) {
+    public static String traceLine(String label, Collection<String> names, JsonNode found) {
         List<String> out = new ArrayList<>();
         for (JsonNode item : found) {
             List<String> monographs = new ArrayList<>();
