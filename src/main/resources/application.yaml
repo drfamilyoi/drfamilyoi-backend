@@ -8,7 +8,8 @@ spring:
   servlet:
     multipart:
       max-file-size: 5MB
-      max-request-size: 6MB
+      # A pharmacist application carries ~6 photos (DFOI-170); each is still 5MB max.
+      max-request-size: 40MB
 
 # No datasource on purpose. This service talks to Supabase over PostgREST with
 # the caller's JWT so RLS stays the security boundary; a direct Postgres

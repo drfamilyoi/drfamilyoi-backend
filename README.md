@@ -43,7 +43,8 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 | `POST /payments` | bearer | Opens a `PENDING` payment for a consultation. Price from `CONSULTATION_PRICE_VND`, never the client. |
 | `GET\|POST /payments/webhook/{vnpay\|momo}` | HMAC | The gateway's IPN. Unauthenticated — the signature is the authentication. Idempotent. |
 | `POST /withdrawals` | bearer | A pharmacist cashing out. Balance check is in `request_withdrawal`. |
-| `POST /pharmacist/apply` | bearer | **Broken** — writes the pre-013 columns, see `CLAUDE.md`. |
+| `GET /api/v1/auth/pharmacist/session` | bearer | DFOI-169. Where a signed-in pharmacist stands: `{user: {id, role, pharmacistStatus: NONE\|PENDING\|REJECTED\|APPROVED\|SUSPENDED, fullName, email, avatarUrl, reason}}`. Always 200 for a valid token; the 403 gate (`PharmacistService.requireApproved`) is for consultation endpoints. |
+| `POST /api/v1/pharmacist-applications` | bearer | DFOI-170. Multipart application (013/019 fields + CCHN, CCCD, portrait, extra certificates). Every check, BR-14 included, runs before any upload; files go to `pharmacist-docs/<uid>/` under the caller's token and are removed again if the insert fails. 201 `{applicationId, status}`, 409 if one is already active, 413 over 5 MB a file. |
 | `POST /pharmacist/applications/{id}/review` | bearer | Admin approve/reject. The only thing that can change `users.role`; the ADMIN check is in the SQL function. |
 | `POST /jobs/reminders` | `X-Cron-Secret` | Claims due doses via `claim_due_reminders` and pushes them over FCM v1. Fails closed when `CRON_SECRET` is unset. |
 | `POST /health-reports/temporary` | bearer | Stores one validated PDF per user in a private Supabase Storage bucket for 10 minutes and returns a public, unguessable backend download URL. |
@@ -105,10 +106,9 @@ own spin-up). Fine for the cron and the gateways, which retry; not ideal for
 config/      Spring configuration and shared beans
 supabase/    SupabaseClients — asUser / asAdmin, PostgrestException
 controller/  one thin class per endpoint group
-service/     application/business orchestration services, incl. AiService
+service/     application/business orchestration services, incl. AiService, PharmacistService
 report/      health-report persistence ports and Supabase adapters
 payment/     MoMo + VNPay verifiers (pure), PaymentService
-pharmacist/  ownsPath, PharmacistService
 ai/          SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness)
 jobs/        ReminderJob, FcmClient (service-account JWT via Nimbus)
 exception/   HttpError -> {"error"}; GlobalExceptionHandler

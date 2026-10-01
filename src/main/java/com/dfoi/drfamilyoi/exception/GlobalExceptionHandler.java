@@ -35,7 +35,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Map<String, String>> handleMaxUploadSize() {
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
-                .body(Map.of("error", "PDF file exceeds 5 MB"));
+                .body(Map.of("error", "File exceeds 5 MB"));
     }
 
     // PostgREST refused or failed: the database said no, not the caller. 502 so
