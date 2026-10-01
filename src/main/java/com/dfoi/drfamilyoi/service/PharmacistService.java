@@ -1,34 +1,46 @@
 package com.dfoi.drfamilyoi.service;
 
-import com.dfoi.drfamilyoi.dto.request.PharmacistApplyRequest;
+import com.dfoi.drfamilyoi.dto.request.PharmacistApplicationForm;
 import com.dfoi.drfamilyoi.dto.request.ReviewApplicationRequest;
+import com.dfoi.drfamilyoi.dto.response.PharmacistSession;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 
+import java.io.IOException;
+import java.text.Normalizer;
+import java.time.Instant;
+import java.time.Year;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * UC-15 — becoming a pharmacist.
+ * UC-15 — becoming a pharmacist, and knowing where one stands.
  *
- * This exists because of a security fix. migrations/004 revoked the client's
- * ability to write {@code users.role}, which closed an escalation where anyone
- * could promote themselves to PHARMACIST. That also means a role can now
- * change in exactly one place: {@code review_pharmacist_application()}, called
- * from here with {@code service_role}. Guard it accordingly — everything in
- * this class is either an ownership check or an admin check.
+ * SDD 3.1.2 (17/09): everything except identity goes through here. Supabase Auth
+ * signs people in; this resolves the pharmacist status (DFOI-169) and takes the
+ * application (DFOI-170). Both act as the caller ({@link SupabaseClients#asUser}),
+ * so the 013 RLS policies stay in force underneath as a second layer.
+ *
+ * The role itself still changes in exactly one place:
+ * {@code review_pharmacist_application()}, called from {@link #review} with
+ * {@code service_role} (migrations/004 took {@code users.role} away from clients).
  */
 @Service
 public class PharmacistService {
@@ -36,10 +48,24 @@ public class PharmacistService {
     private static final Logger log = LoggerFactory.getLogger(PharmacistService.class);
     private static final Pattern UUID = Pattern.compile(
             "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", Pattern.CASE_INSENSITIVE);
+    /** Same pattern as {@code isValidLicenceNumber} in the app's rules.dart. Loose on purpose: Admin reads the scan. */
+    private static final Pattern LICENCE = Pattern.compile(
+            "^[0-9]{2,5}\\s*-\\s*[0-9]{3,6}\\s*/\\s*[A-Za-zÀ-ỹ]{2,10}(-CCHN)?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern BANK_BIN = Pattern.compile("^[0-9]{6}$");
+    private static final Pattern ACCOUNT = Pattern.compile("^[0-9A-Za-z]{4,19}$");
     private static final ParameterizedTypeReference<List<Map<String, Object>>> ROWS = new ParameterizedTypeReference<>() {};
     private static final ParameterizedTypeReference<Map<String, Object>> ROW = new ParameterizedTypeReference<>() {};
-    /** Postgres SQLSTATE for a unique violation — the one-PENDING-per-user index in migrations/007. */
+    /** Postgres SQLSTATE for a unique violation — {@code one_active_application_per_user} in 013. */
     private static final String UNIQUE_VIOLATION = "23505";
+    static final String DOCS_BUCKET = "pharmacist-docs";
+    static final String ALREADY_APPLIED = "An application already exists for this account";
+
+    /** Vietnamese letters to ASCII, as {@code _fold} in rules.dart. */
+    private static final String[][] FOLD = {
+            {"àáạảãâầấậẩẫăằắặẳẵ", "a"}, {"èéẹẻẽêềếệểễ", "e"}, {"ìíịỉĩ", "i"},
+            {"òóọỏõôồốộổỗơờớợởỡ", "o"}, {"ùúụủũưừứựửữ", "u"}, {"ỳýỵỷỹ", "y"}, {"đ", "d"},
+    };
 
     private final SupabaseClients supabase;
 
@@ -47,90 +73,302 @@ public class PharmacistService {
         this.supabase = supabase;
     }
 
+    // -------------------------------------------------------------------------
+    // DFOI-169 · session and status gate
+
     /**
-     * Storage paths arrive from the client, so they are checked, not trusted.
-     * The {@code certificates} bucket keys on the owner's uuid as the first path
-     * segment (migrations/004), and RLS enforces that on upload — but nothing
-     * stops a caller from <em>claiming</em> someone else's path in this row,
-     * which would hand a reviewer another person's licence. Hence the same rule
-     * again here.
-     *
-     * Also rejects traversal and absolute paths, which storage would treat as
-     * different keys than this check assumes.
+     * {@code GET /api/v1/auth/pharmacist/session}. Always answers for a valid
+     * token — pending and suspended pharmacists are signed in and routed to
+     * p05/p49 (SDD 3.1.5.2), so refusing them here would hide the reason they
+     * need to see. Refusing is {@link #requireApproved}'s job.
      */
-    public static boolean ownsPath(Object path, String userId) {
-        if (!(path instanceof String p) || p.isEmpty()) return false;
-        if (p.contains("..") || p.startsWith("/")) return false;
-        return p.startsWith(userId + "/");
+    public PharmacistSession session(Jwt jwt) {
+        RestClient db = supabase.asUser(jwt);
+        List<Map<String, Object>> rows = db.get()
+                .uri(u -> u.path("/rest/v1/users")
+                        // Two FKs from pharmacist_applications to users (user_id, reviewed_by):
+                        // without the hint PostgREST refuses the embed (PGRST201).
+                        .queryParam("select", "full_name,email,avatar_url,role,"
+                                + "pharmacist_applications!pharmacist_applications_user_id_fkey(status,rejection_reason),"
+                                + "pharmacist_profiles(suspended)")
+                        .queryParam("id", "eq." + jwt.getSubject())
+                        // A rejected applicant may apply again: the newest application decides.
+                        .queryParam("pharmacist_applications.order", "created_at.desc")
+                        .queryParam("pharmacist_applications.limit", "1")
+                        .build())
+                .retrieve().body(ROWS);
+        Map<String, Object> user = rows == null || rows.isEmpty() ? Map.of() : rows.get(0);
+        Map<String, Object> application = first(user.get("pharmacist_applications"));
+        Map<String, Object> profile = first(user.get("pharmacist_profiles"));
+
+        String role = text(user.get("role"));
+        String status = status(role, Boolean.TRUE.equals(profile.get("suspended")), text(application.get("status")));
+        String reason = switch (status) {
+            case "REJECTED" -> text(application.get("rejection_reason"));
+            // 020 hides suspension_reason from column reads; the owner gets it through this function.
+            case "SUSPENDED" -> {
+                JsonNode r = db.post().uri("/rest/v1/rpc/my_suspension_reason")
+                        .contentType(MediaType.APPLICATION_JSON).body(Map.of())
+                        .retrieve().body(JsonNode.class);
+                yield r == null || r.isNull() ? null : r.asString();
+            }
+            default -> null;
+        };
+        String email = text(user.get("email"));
+        return new PharmacistSession(jwt.getSubject(), role, status, text(user.get("full_name")),
+                email != null ? email : jwt.getClaimAsString("email"), text(user.get("avatar_url")), reason);
+    }
+
+    /** The status gate (BR-07): consultation endpoints call this before doing anything. */
+    public void requireApproved(Jwt jwt) {
+        gate(session(jwt).pharmacistStatus());
+    }
+
+    /** SDD 3.1.6 precedence — the same as {@code Auth.resolve()} in the app. */
+    static String status(String role, boolean suspended, String applicationStatus) {
+        if ("PHARMACIST".equals(role)) return suspended ? "SUSPENDED" : "APPROVED";
+        if ("PENDING".equals(applicationStatus)) return "PENDING";
+        if ("REJECTED".equals(applicationStatus)) return "REJECTED";
+        return "NONE";
+    }
+
+    static void gate(String status) {
+        switch (status) {
+            case "APPROVED" -> { }
+            case "PENDING" -> throw new HttpError(HttpStatus.FORBIDDEN, "Pending approval");
+            case "SUSPENDED" -> throw new HttpError(HttpStatus.FORBIDDEN, "Suspended");
+            default -> throw new HttpError(HttpStatus.FORBIDDEN, "Not a pharmacist");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // DFOI-170 · application submission
+
+    /** A validated upload: its sniffed extension and the bytes to store. */
+    private record Doc(String slug, String ext, byte[] bytes) {
+        String contentType() {
+            return switch (ext) {
+                case "png" -> "image/png";
+                case "webp" -> "image/webp";
+                case "pdf" -> "application/pdf";
+                default -> "image/jpeg";
+            };
+        }
     }
 
     /**
-     * {@code POST /pharmacist/apply} — submit S54. The applicant stays a PATIENT;
-     * this only files the application.
+     * {@code POST /api/v1/pharmacist-applications}. Every check runs before the
+     * first byte reaches Storage, so a refused application leaves nothing behind;
+     * if storing fails half way, what was uploaded is removed again (the SDD
+     * 3.1.5.1 "known gap"). The applicant stays a PATIENT (BR-09).
      *
-     * @return the new row: {@code id, status, created_at}
+     * @return {@code applicationId, status}
      */
-    public Map<String, Object> apply(String userId, PharmacistApplyRequest body) {
-        if (body == null) body = new PharmacistApplyRequest(null, null, null, null, null, null, null, null);
+    public Map<String, String> submit(Jwt jwt, PharmacistApplicationForm f) {
+        if (f == null) throw HttpError.badRequest("certificateName is required");
+        String uid = jwt.getSubject();
 
-        if (isBlank(body.bankName())) throw HttpError.badRequest("bank_name is required");
-        if (isBlank(body.bankAccountNumber())) throw HttpError.badRequest("bank_account_number is required");
-        if (isBlank(body.bankAccountName())) throw HttpError.badRequest("bank_account_name is required");
-        if (!ownsPath(body.licensePath(), userId)) {
-            throw HttpError.badRequest("license_path must be a file you uploaded");
+        // Step 1 · practice details
+        if (isBlank(f.certificateName())) throw HttpError.badRequest("certificateName is required");
+        if (!isValidLicenceNumber(f.licenceNumber())) {
+            throw HttpError.badRequest("licenceNumber is not a valid licence number");
         }
-        // Optional in S54, but if present each is held to the same rule.
-        if (body.diplomaPath() != null && !ownsPath(body.diplomaPath(), userId)) {
-            throw HttpError.badRequest("diploma_path must be a file you uploaded");
+        List<String> specialties = f.specialties() == null ? List.of()
+                : f.specialties().stream().filter(s -> !isBlank(s)).map(String::trim).toList();
+        if (specialties.isEmpty()) throw HttpError.badRequest("at least one specialty is required");
+        Integer licenceYear = wholeNumber(f.licenceYear(), 1950, Year.now().getValue() + 1,
+                "licenceYear must be a year");
+        Integer years = wholeNumber(f.yearsExperience(), 0, 80, "yearsExperience must be a whole number of years");
+        if (isBlank(f.termsVersion())) throw HttpError.badRequest("termsVersion is required");
+
+        // Step 3 · payout, raw since 019 (the QR is rebuilt from bank_bin, never uploaded)
+        if (f.bankBin() == null || !BANK_BIN.matcher(f.bankBin().trim()).matches()) {
+            throw HttpError.badRequest("bankBin must be a 6-digit NAPAS BIN");
         }
-        if (body.payoutQrPath() != null && !ownsPath(body.payoutQrPath(), userId)) {
-            throw HttpError.badRequest("payout_qr_path must be a file you uploaded");
+        if (isBlank(f.bankName())) throw HttpError.badRequest("bankName is required");
+        String account = f.accountNumber() == null ? "" : f.accountNumber().replaceAll("[\\s.-]", "");
+        if (!ACCOUNT.matcher(account).matches()) {
+            throw HttpError.badRequest("accountNumber must be 4-19 letters or digits");
+        }
+        if (isBlank(f.accountHolderName())) throw HttpError.badRequest("accountHolderName is required");
+        // BR-14, before any file is stored.
+        if (!namesMatch(f.accountHolderName(), f.certificateName())) {
+            throw HttpError.badRequest("Account holder name does not match certificate name");
         }
 
-        Number years = body.yearsExperience();
-        if (years != null && !isWholeYears(years)) {
-            throw HttpError.badRequest("years_experience must be a whole number of years");
+        // Step 2 · documents. Size is Spring's (5 MB a file, 413); type is ours.
+        if (isEmpty(f.certificateFile())) throw HttpError.badRequest("certificateFile is required");
+        List<MultipartFile> ids = present(f.idDocumentFiles());
+        if (ids.isEmpty()) throw HttpError.badRequest("at least one idDocumentFiles is required");
+        if (isEmpty(f.portraitPhoto())) throw HttpError.badRequest("portraitPhoto is required");
+        Doc certificate = doc("certificateFile", "cchn", f.certificateFile());
+        List<Doc> idDocs = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i++) idDocs.add(doc("idDocumentFiles", "cccd-" + i, ids.get(i)));
+        Doc portrait = doc("portraitPhoto", "chan-dung", f.portraitPhoto());
+        List<Doc> extras = new ArrayList<>();
+        List<MultipartFile> extraFiles = present(f.extraCertificateFiles());
+        for (int i = 0; i < extraFiles.size(); i++) {
+            extras.add(doc("extraCertificateFiles", "chung-chi-" + i, extraFiles.get(i)));
         }
 
-        RestClient db = supabase.asAdmin();
-
-        List<Map<String, Object>> users = db.get()
-                .uri(u -> u.path("/rest/v1/users").queryParam("select", "role").queryParam("id", "eq." + userId).build())
+        RestClient db = supabase.asUser(jwt);
+        // The unique index would catch this too, but only after the uploads.
+        List<Map<String, Object>> active = db.get()
+                .uri(u -> u.path("/rest/v1/pharmacist_applications")
+                        .queryParam("select", "id")
+                        .queryParam("user_id", "eq." + uid)
+                        .queryParam("status", "neq.REJECTED")
+                        .build())
                 .retrieve().body(ROWS);
-        if (users != null && !users.isEmpty() && "PHARMACIST".equals(users.get(0).get("role"))) {
-            throw new HttpError(HttpStatus.CONFLICT, "already a pharmacist");
-        }
+        if (active != null && !active.isEmpty()) throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
 
-        // The files are not checked for existence. A reviewer opens them anyway,
-        // and a missing file is a human-visible problem rather than a security
-        // one. Add a storage HEAD here if reviewers start complaining.
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("user_id", userId);
-        row.put("specialty", body.specialty());
-        row.put("years_experience", years == null ? null : years.longValue());
-        row.put("license_path", body.licensePath());
-        row.put("diploma_path", body.diplomaPath());
-        row.put("payout_qr_path", body.payoutQrPath());
-        row.put("bank_name", body.bankName());
-        row.put("bank_account_number", body.bankAccountNumber());
-        row.put("bank_account_name", body.bankAccountName());
-
+        List<String> uploaded = new ArrayList<>();
         try {
-            return db.post()
-                    .uri(u -> u.path("/rest/v1/pharmacist_applications").queryParam("select", "id,status,created_at").build())
+            String certificatePath = upload(db, uid, certificate, uploaded);
+            List<String> idPaths = new ArrayList<>();
+            for (Doc d : idDocs) idPaths.add(upload(db, uid, d, uploaded));
+            String portraitPath = upload(db, uid, portrait, uploaded);
+            List<String> extraPaths = new ArrayList<>();
+            for (Doc d : extras) extraPaths.add(upload(db, uid, d, uploaded));
+
+            // Not Map.of: the optional columns are sent as null.
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("user_id", uid);
+            row.put("status", "PENDING");
+            row.put("certificate_name", f.certificateName().trim());
+            row.put("licence_number", f.licenceNumber().trim());
+            row.put("licence_issuer", trimOrNull(f.licenceIssuer()));
+            row.put("licence_year", licenceYear);
+            row.put("specialties", specialties);
+            row.put("workplace", trimOrNull(f.workplace()));
+            row.put("years_experience", years);
+            row.put("certificate_path", certificatePath);
+            row.put("id_document_paths", idPaths);
+            row.put("portrait_path", portraitPath);
+            row.put("extra_certificate_paths", extraPaths);
+            row.put("terms_version", f.termsVersion().trim());
+            row.put("terms_accepted_at", Instant.now().toString());
+            row.put("bank_bin", f.bankBin().trim());
+            row.put("bank_name", f.bankName().trim());
+            row.put("account_number", account);
+            row.put("account_holder_name", f.accountHolderName().trim());
+
+            Map<String, Object> created = db.post()
+                    .uri(u -> u.path("/rest/v1/pharmacist_applications").queryParam("select", "id,status").build())
                     .contentType(MediaType.APPLICATION_JSON)
                     .accept(SupabaseClients.SINGLE_OBJECT)
                     .header("Prefer", "return=representation")
                     .body(row)
                     .retrieve().body(ROW);
-        } catch (PostgrestException e) {
-            // The partial unique index in 007 allows one PENDING application per user.
-            if (UNIQUE_VIOLATION.equals(e.getCode())) {
-                throw new HttpError(HttpStatus.CONFLICT, "you already have an application under review");
+            Map<String, String> out = new LinkedHashMap<>();
+            out.put("applicationId", created == null ? null : text(created.get("id")));
+            out.put("status", created == null ? null : text(created.get("status")));
+            return out;
+        } catch (RuntimeException e) {
+            removeQuietly(uploaded);
+            if (e instanceof PostgrestException p && UNIQUE_VIOLATION.equals(p.getCode())) {
+                throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
             }
             throw e;
         }
     }
+
+    /** Uploads under {@code <uid>/} — the first path segment is what docs_own_upload (013) checks. */
+    private static String upload(RestClient db, String uid, Doc doc, List<String> uploaded) {
+        String name = doc.slug() + "-" + System.currentTimeMillis() + "." + doc.ext();
+        db.post()
+                .uri(u -> u.pathSegment("storage", "v1", "object", DOCS_BUCKET, uid, name).build())
+                .contentType(MediaType.parseMediaType(doc.contentType()))
+                .body(doc.bytes())
+                .retrieve().toBodilessEntity();
+        String path = uid + "/" + name;
+        uploaded.add(path);
+        return path;
+    }
+
+    /**
+     * The applicant may upload but not delete (BR-13), so cleanup is the
+     * service role's. ponytail: best effort — if this fails too the files stay
+     * orphaned, logged; a sweep of pharmacist-docs is the upgrade if it happens.
+     */
+    private void removeQuietly(List<String> paths) {
+        if (paths.isEmpty()) return;
+        try {
+            supabase.asAdmin().method(HttpMethod.DELETE)
+                    .uri(u -> u.pathSegment("storage", "v1", "object", DOCS_BUCKET).build())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("prefixes", paths))
+                    .retrieve().toBodilessEntity();
+        } catch (RuntimeException e) {
+            log.warn("[pharmacist-applications] could not remove {} uploaded file(s): {}", paths.size(), e.getMessage());
+        }
+    }
+
+    private static Doc doc(String field, String slug, MultipartFile file) {
+        byte[] bytes;
+        try {
+            bytes = file.getBytes();
+        } catch (IOException e) {
+            throw HttpError.badRequest(field + " could not be read");
+        }
+        String ext = sniff(bytes);
+        if (ext == null) throw HttpError.badRequest(field + " must be a JPG, PNG, WEBP or PDF");
+        return new Doc(slug, ext, bytes);
+    }
+
+    /** By content, as {@code PickedDoc._sniffed} in the app: phones rename HEIC-turned-JPEG files freely. */
+    static String sniff(byte[] b) {
+        if (b == null) return null;
+        if (starts(b, 0, 0xFF, 0xD8, 0xFF)) return "jpg";
+        if (starts(b, 0, 0x89, 0x50, 0x4E, 0x47)) return "png";
+        if (starts(b, 0, 'R', 'I', 'F', 'F') && starts(b, 8, 'W', 'E', 'B', 'P')) return "webp";
+        if (starts(b, 0, '%', 'P', 'D', 'F')) return "pdf";
+        return null;
+    }
+
+    private static boolean starts(byte[] b, int at, int... sig) {
+        if (b.length < at + sig.length) return false;
+        for (int i = 0; i < sig.length; i++) {
+            if ((b[at + i] & 0xFF) != sig[i]) return false;
+        }
+        return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // BR-14 — mirrors normalizeName / payoutNameMatchesCertificate in rules.dart
+
+    /** {@code Trần Minh Khoa} → {@code TRAN MINH KHOA}: drops the DS./Dr./BS. title, folds diacritics. */
+    static String normalizeName(String raw) {
+        if (raw == null) return "";
+        // NFC first: a decomposed "ầ" would otherwise slip past the fold table.
+        String s = Normalizer.normalize(raw, Normalizer.Form.NFC).toLowerCase(Locale.ROOT).trim();
+        s = s.replaceFirst("^(ds|dr|bs)[.\\s]+", "");
+        StringBuilder out = new StringBuilder(s.length());
+        for (char c : s.toCharArray()) {
+            String folded = null;
+            for (String[] f : FOLD) {
+                if (f[0].indexOf(c) >= 0) {
+                    folded = f[1];
+                    break;
+                }
+            }
+            out.append(folded != null ? folded : String.valueOf(c));
+        }
+        s = out.toString().replaceAll("[^a-z0-9 ]", " ").trim();
+        return s.isEmpty() ? "" : String.join(" ", s.split("\\s+")).toUpperCase(Locale.ROOT);
+    }
+
+    static boolean namesMatch(String accountHolder, String certificateName) {
+        String a = normalizeName(accountHolder);
+        return !a.isEmpty() && a.equals(normalizeName(certificateName));
+    }
+
+    static boolean isValidLicenceNumber(String raw) {
+        return raw != null && LICENCE.matcher(raw.trim()).matches();
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin review
 
     /**
      * {@code POST /pharmacist/applications/{id}/review} — the admin decision,
@@ -180,11 +418,44 @@ public class PharmacistService {
         return HttpStatus.BAD_GATEWAY;
     }
 
-    /** A JSON integer between 0 and 80. Floats (6.5) and strings are refused upstream or here. */
-    private static boolean isWholeYears(Number n) {
-        if (!(n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte)) return false;
-        long v = n.longValue();
-        return v >= 0 && v <= 80;
+    // -------------------------------------------------------------------------
+
+    /** Optional whole number in [min, max]; blank means absent. */
+    private static Integer wholeNumber(String raw, int min, int max, String message) {
+        if (isBlank(raw)) return null;
+        try {
+            int v = Integer.parseInt(raw.trim());
+            if (v < min || v > max) throw HttpError.badRequest(message);
+            return v;
+        } catch (NumberFormatException e) {
+            throw HttpError.badRequest(message);
+        }
+    }
+
+    /** PostgREST embeds a to-one as an object and a to-many as an array; take either. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> first(Object embedded) {
+        if (embedded instanceof Map<?, ?> m) return (Map<String, Object>) m;
+        if (embedded instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof Map<?, ?> m) {
+            return (Map<String, Object>) m;
+        }
+        return Map.of();
+    }
+
+    private static List<MultipartFile> present(List<MultipartFile> files) {
+        return files == null ? List.of() : files.stream().filter(f -> !isEmpty(f)).toList();
+    }
+
+    private static boolean isEmpty(MultipartFile f) {
+        return f == null || f.isEmpty();
+    }
+
+    private static String text(Object v) {
+        return v instanceof String s ? s : null;
+    }
+
+    private static String trimOrNull(String s) {
+        return isBlank(s) ? null : s.trim();
     }
 
     private static boolean isBlank(String s) {

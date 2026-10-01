@@ -62,9 +62,12 @@ What changed after this code was written (13/09), and what it means here:
   `certificate_path`, `portrait_path`, …), plus `pharmacist_profiles`,
   `pharmacist_credentials`, `payout_accounts`, `availability_periods`,
   `account_requests`, and a private `pharmacist-docs` bucket.
-  **`POST /pharmacist/apply` still inserts the old columns and fails.**
-  Nothing calls it: the app's wizard (p50 → p03) inserts the application
-  directly under RLS. Delete it or port it; don't debug it.
+  The old `POST /pharmacist/apply` (pre-013 columns) is gone; its
+  replacement is `POST /api/v1/pharmacist-applications` (DFOI-170), next to
+  `GET /api/v1/auth/pharmacist/session` (DFOI-169). Both act as the caller,
+  so the 013 policies still apply underneath. The app's wizard still inserts
+  directly until DFOI-197 switches it over. Design:
+  `docs/superpowers/specs/2026-10-01-pharmacist-session-application-design.md`.
 - **013 also auto-approves every application on insert** (a dev-only trigger
   that grants PHARMACIST to the applicant). 014 removes it; it stays until the
   team wants to test the real review flow. Never ship to production with it.

@@ -1,11 +1,15 @@
 package com.dfoi.drfamilyoi.controller;
 
-import com.dfoi.drfamilyoi.dto.request.PharmacistApplyRequest;
+import com.dfoi.drfamilyoi.dto.request.PharmacistApplicationForm;
 import com.dfoi.drfamilyoi.dto.request.ReviewApplicationRequest;
+import com.dfoi.drfamilyoi.dto.response.PharmacistSession;
 import com.dfoi.drfamilyoi.service.PharmacistService;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -16,10 +20,10 @@ import java.util.Collections;
 import java.util.Map;
 
 /**
- * UC-15. The review endpoint is the only thing in the system that can change a
- * user's role; the ADMIN check for it lives in the SQL function, next to the
- * power it guards. Applicants read their own application status straight from
- * Postgres under RLS, so there is no GET here.
+ * UC-15 and the pharmacist session (SDD 3.1.2: everything but identity goes
+ * through Spring Boot). Supabase Auth signs the pharmacist in; these endpoints
+ * take it from there. The review endpoint is the only thing in the system that
+ * can change a user's role; its ADMIN check lives in the SQL function.
  */
 @RestController
 public class PharmacistController {
@@ -30,11 +34,18 @@ public class PharmacistController {
         this.pharmacists = pharmacists;
     }
 
-    @PostMapping("/pharmacist/apply")
+    /** DFOI-169. Where a signed-in pharmacist stands; always 200 for a valid token. */
+    @GetMapping("/api/v1/auth/pharmacist/session")
+    public PharmacistSession.Response session(@AuthenticationPrincipal Jwt jwt) {
+        return new PharmacistSession.Response(pharmacists.session(jwt));
+    }
+
+    /** DFOI-170. The application wizard's submit (p03 → p04 → p44), files included. */
+    @PostMapping(path = "/api/v1/pharmacist-applications", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    public Map<String, Object> apply(@AuthenticationPrincipal Jwt jwt,
-                                     @RequestBody(required = false) PharmacistApplyRequest body) {
-        return pharmacists.apply(jwt.getSubject(), body);
+    public Map<String, String> submit(@AuthenticationPrincipal Jwt jwt,
+                                      @ModelAttribute PharmacistApplicationForm form) {
+        return pharmacists.submit(jwt, form);
     }
 
     @PostMapping("/pharmacist/applications/{id}/review")
