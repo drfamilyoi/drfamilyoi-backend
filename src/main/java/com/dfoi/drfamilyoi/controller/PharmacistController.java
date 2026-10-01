@@ -83,4 +83,34 @@ public class PharmacistController {
 
         return  pharmacists.getApplications(status);
     }
+
+    // phan lay ra list pharmacist va suspend + activate
+    @GetMapping("/admin/pharmacists")
+    public Map<String, Object> getPharmacists(@AuthenticationPrincipal Jwt jwt) {
+        checkAdminRole(jwt); // Tách đoạn check quyền ADMIN lúc nãy ra thành 1 hàm nhỏ cho code gọn
+        return pharmacists.getPharmacistProfiles();
+    }
+
+
+    @PostMapping("/admin/pharmacists/{id}/suspend")
+    public Map<String, String> suspendPharmacist(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        checkAdminRole(jwt);
+        return pharmacists.toggleSuspension(id, true);
+    }
+
+
+    @PostMapping("/admin/pharmacists/{id}/activate")
+    public Map<String, String> activatePharmacist(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        checkAdminRole(jwt);
+        return pharmacists.toggleSuspension(id, false);
+    }
+
+
+    private void checkAdminRole(Jwt jwt) {
+        Map<String, Object> appMetadata = jwt.getClaim("app_metadata");
+        String role = appMetadata != null ? (String) appMetadata.get("role") : null;
+        if (!"ADMIN".equals(role)) {
+            throw new HttpError(HttpStatus.FORBIDDEN, "Admin role only");
+        }
+    }
 }

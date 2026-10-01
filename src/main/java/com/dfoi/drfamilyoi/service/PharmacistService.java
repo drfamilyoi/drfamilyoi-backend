@@ -22,12 +22,7 @@ import java.io.IOException;
 import java.text.Normalizer;
 import java.time.Instant;
 import java.time.Year;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 import java.util.regex.Pattern;
 
 /**
@@ -429,6 +424,86 @@ public class PharmacistService {
         catch(PostgrestException e){
             log.error("[pharmacist/getApplications] Lỗi gọi DB: {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "không thể lấy được danh sách đơn đăng ký");
+        }
+    }
+
+    public Map<String, Object> getPharmacistProfiles() {
+        try {
+            List<Map<String, Object>> list = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                            // Lấy trạng thái suspend và join lấy thông tin từ users
+                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,specialties,workplace,years_experience,created_at,users(full_name,email,phone,avatar_url)")
+                            .queryParam("order", "created_at.desc")
+                            .build())
+                    .accept(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+
+            if (list == null) list = java.util.Collections.emptyList();
+
+            int total = list.size();
+            int online = 0;
+            int suspended = 0;
+            double totalExp = 0;
+
+            for (Map<String, Object> row : list) {
+                if (Boolean.TRUE.equals(row.get("on_duty"))) online++;
+                if (Boolean.TRUE.equals(row.get("suspended"))) suspended++;
+                
+                Object expObj = row.get("years_experience");
+                if (expObj instanceof Number n) {
+                    totalExp += n.doubleValue();
+                } else if (expObj instanceof String s) {
+                    try { totalExp += Double.parseDouble(s); } catch (NumberFormatException ignored) {}
+                }
+            }
+
+            Map<String, Object> stats = new HashMap<>();
+            stats.put("total_verified", total);
+            stats.put("total_online", online);
+            // Tính %, làm tròn 1 chữ số thập phân
+            stats.put("online_percentage", total > 0 ? Math.round((online * 100.0 / total) * 10.0) / 10.0 : 0.0);
+            // Kinh nghiệm trung bình, làm tròn 1 chữ số thập phân
+            stats.put("average_experience", total > 0 ? Math.round((totalExp / total) * 10.0) / 10.0 : 0.0);
+            stats.put("total_suspended", suspended);
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("stats", stats);
+            response.put("data", list);
+
+            return response;
+
+        } catch (PostgrestException e) {
+            log.error("[pharmacist/getProfiles] Lỗi gọi DB: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể lấy danh sách dược sĩ");
+        }
+    }
+
+    /**
+     * Tạm ngưng hoặc Kích hoạt Dược sĩ
+     */
+    public Map<String, String> toggleSuspension(String pharmacistId, boolean suspend) {
+        try {
+            Map<String, Object> updateData = new HashMap<>();
+            updateData.put("suspended", suspend);
+            // Có thể thêm cột "on_duty" = false nếu bị tạm ngưng để họ tự động offline
+            if (suspend) {
+                updateData.put("on_duty", false);
+            }
+
+            supabase.asAdmin().patch()
+                    .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                            .queryParam("user_id", "eq." + pharmacistId)
+                            .build())
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .body(updateData)
+                    .retrieve()
+                    .toBodilessEntity(); // Chỉ cần update thành công, không cần body trả về
+
+            return Collections.singletonMap("status", suspend ? "SUSPENDED" : "ACTIVATED");
+        } catch (PostgrestException e) {
+            log.error("[pharmacist/toggleSuspension] Lỗi: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể cập nhật trạng thái dược sĩ");
         }
     }
 
