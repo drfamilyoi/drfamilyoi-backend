@@ -172,9 +172,30 @@ public class PharmacistService {
         }
     }
 
+    public List<Map<String, Object>> getApplications(String status){
+        try{
+            return supabase.asAdmin().get()
+                    .uri(u -> {
+                        u.path("rest/v1/pharmacist_applications");
+                        u.queryParam("select", "id,status,created_at,years_experience,workplace,specialties,licence_number,licence_issuer,licence_year,certificate_path,id_document_paths,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
+                        if(status != null && !status.isBlank()){
+                            u.queryParam("status", "eq." + status.toUpperCase());
+                        }
+                        u.queryParam("order", "created_at.desc");
+                        return u.build();
+                    })
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+        }
+        catch(PostgrestException e){
+            log.error("[pharmacist/getApplications] Lỗi gọi DB: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "không thể lấy được danh sách đơn đăng ký");
+        }
+    }
+
     /** The SQL function signals refusals by raising. Anything else is ours, and a 502. */
     public static HttpStatus classifyReviewError(String message) {
-        if (message.contains("not an admin")) return HttpStatus.FORBIDDEN;
         if (message.contains("application not found")) return HttpStatus.NOT_FOUND;
         if (message.contains("already reviewed")) return HttpStatus.CONFLICT;
         return HttpStatus.BAD_GATEWAY;
