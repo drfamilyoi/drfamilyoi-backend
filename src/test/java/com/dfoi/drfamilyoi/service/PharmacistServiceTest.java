@@ -87,7 +87,7 @@ class PharmacistServiceTest {
 
     @Test
     void reviewErrorsMapToTheRightStatus() {
-        assertEquals(HttpStatus.FORBIDDEN, PharmacistService.classifyReviewError("not an admin"));
+        // ADMIN is checked in the controller now (app_metadata.role from the access token hook).
         assertEquals(HttpStatus.NOT_FOUND, PharmacistService.classifyReviewError("application not found"));
         assertEquals(HttpStatus.CONFLICT, PharmacistService.classifyReviewError("already reviewed"));
         // Anything the function did not raise on purpose is our problem, not theirs.
