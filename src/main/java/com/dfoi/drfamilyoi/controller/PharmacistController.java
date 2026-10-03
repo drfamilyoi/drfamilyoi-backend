@@ -55,13 +55,8 @@ public class PharmacistController {
     public Map<String, String> review(@AuthenticationPrincipal Jwt jwt,
                                       @PathVariable String id,
                                       @RequestBody(required = false) ReviewApplicationRequest body) {
-        
-        // 1. Kiểm tra quyền trực tiếp từ JWT (Auth Hook)
-        Map<String, Object> appMetadata = jwt.getClaim("app_metadata");
-        String role = appMetadata != null ? (String) appMetadata.get("role") : null;
-        if (!"ADMIN".equals(role)) {
-            throw new HttpError(HttpStatus.FORBIDDEN, "Admin role only");
-        }
+        // 1. Kiểm tra quyền trực tiếp từ DB (Single Source of Truth)
+        checkAdminRole(jwt);
 
         // 2. Lấy adminId để lưu vào cột reviewed_by (Audit Trail)
         String adminId = jwt.getSubject();
@@ -70,27 +65,43 @@ public class PharmacistController {
         return Collections.singletonMap("status", pharmacists.review(adminId, id, body));
     }
 
+    //request update change application cua admin
+
+    @PostMapping("/admin/pharmacist-applications/{id}/request-changes")
+    public Map<String, String> requestChanges(@AuthenticationPrincipal Jwt jwt,
+                                              @PathVariable String id,
+                                              @RequestBody Map<String, String> body) {
+        checkAdminRole(jwt);
+
+        String notes = body.get("notes");
+        String adminId = jwt.getSubject();
+
+        return Collections.singletonMap("status", pharmacists.requestChangeApplication(adminId, id, notes));
+    }
+
+    // lay ra toan bo application cua duoc si
     @GetMapping("/admin/pharmacist-applications")
     public List<Map<String, Object>> getApplications(
             @AuthenticationPrincipal Jwt jwt,
             @RequestParam(required = false, defaultValue = "PENDING") String status
     ) {
-        Map<String, Object> appMetadata = jwt.getClaim("app_metadata");
-        String role = appMetadata != null ? (String) appMetadata.get("role") : null;
-        if (!"ADMIN".equals(role)) {
-            throw new HttpError(HttpStatus.FORBIDDEN, "Admin role only");
-        }
-
-        return  pharmacists.getApplications(status);
+        checkAdminRole(jwt);
+        return pharmacists.getApplications(status);
     }
 
     // phan lay ra list pharmacist va suspend + activate
     @GetMapping("/admin/pharmacists")
     public Map<String, Object> getPharmacists(@AuthenticationPrincipal Jwt jwt) {
-        checkAdminRole(jwt); // Tách đoạn check quyền ADMIN lúc nãy ra thành 1 hàm nhỏ cho code gọn
+        checkAdminRole(jwt);
         return pharmacists.getPharmacistProfiles();
     }
 
+    // xem chi tiet ho so mot duoc si
+    @GetMapping("/admin/pharmacists/{id}")
+    public Map<String, Object> getPharmacistDetail(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        checkAdminRole(jwt);
+        return pharmacists.getPharmacistDetail(id);
+    }
 
     @PostMapping("/admin/pharmacists/{id}/suspend")
     public Map<String, String> suspendPharmacist(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
@@ -98,18 +109,15 @@ public class PharmacistController {
         return pharmacists.toggleSuspension(id, true);
     }
 
-
     @PostMapping("/admin/pharmacists/{id}/activate")
     public Map<String, String> activatePharmacist(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
         checkAdminRole(jwt);
         return pharmacists.toggleSuspension(id, false);
     }
 
-
     private void checkAdminRole(Jwt jwt) {
-        Map<String, Object> appMetadata = jwt.getClaim("app_metadata");
-        String role = appMetadata != null ? (String) appMetadata.get("role") : null;
-        if (!"ADMIN".equals(role)) {
+        String userId = jwt.getSubject();
+        if (!pharmacists.isAdmin(userId)) {
             throw new HttpError(HttpStatus.FORBIDDEN, "Admin role only");
         }
     }
