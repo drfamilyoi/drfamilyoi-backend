@@ -80,6 +80,13 @@ class PharmacistControllerTest {
         return "Bearer good";
     }
 
+    /** The admin endpoints read the role from app_metadata in the token. */
+    private String signedInAsAdmin() {
+        when(jwtDecoder.decode("admin")).thenReturn(Jwt.withTokenValue("admin").header("alg", "ES256")
+                .subject(ME).claim("aud", "authenticated").claim("app_metadata", Map.of("role", "ADMIN")).build());
+        return "Bearer admin";
+    }
+
     /** The real SupabaseClients over a scripted PostgREST + Storage; asAdmin has a key so cleanup can run. */
     private MockRestServiceServer supabaseServer() {
         RestClient.Builder builder = RestClient.builder();
@@ -341,8 +348,17 @@ class PharmacistControllerTest {
     // Admin review
 
     @Test
+    void reviewIsAdminOnly() throws Exception {
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().json("{\"error\":\"Admin role only\"}"));
+        verifyNoInteractions(supabase);
+    }
+
+    @Test
     void reviewRefusesANonUuidId() throws Exception {
-        mvc.perform(post("/pharmacist/applications/123/review").header("Authorization", signedIn())
+        mvc.perform(post("/admin/pharmacist-applications/123/review").header("Authorization", signedInAsAdmin())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().json("{\"error\":\"application id must be a uuid\"}"));
@@ -351,9 +367,9 @@ class PharmacistControllerTest {
 
     @Test
     void reviewRequiresAJsonBooleanNotALookalike() throws Exception {
-        String auth = signedIn();
+        String auth = signedInAsAdmin();
         for (String body : List.of("{}", "{\"approve\":\"true\"}", "{\"approve\":1}")) {
-            mvc.perform(post("/pharmacist/applications/" + ME + "/review").header("Authorization", auth)
+            mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", auth)
                             .contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest())
                     .andExpect(content().json("{\"error\":\"approve must be true or false\"}"));
