@@ -22,9 +22,11 @@ import java.util.Map;
 public class DashboardController {
 
     private final DashboardService service;
+    private final com.dfoi.drfamilyoi.service.PharmacistService pharmacists;
 
-    public DashboardController(DashboardService service) {
+    public DashboardController(DashboardService service, com.dfoi.drfamilyoi.service.PharmacistService pharmacists) {
         this.service = service;
+        this.pharmacists = pharmacists;
     }
 
     @Operation(
@@ -40,11 +42,8 @@ public class DashboardController {
     )
     @GetMapping("/admin/dashboard/stats")
     public DashboardStatsResponse getDashboardStats(@AuthenticationPrincipal Jwt jwt) {
-        // Đọc thẳng quyền từ JWT
-        Map<String, Object> appMetadata = jwt.getClaim("app_metadata");
-        String role = appMetadata != null ? (String) appMetadata.get("role") : null;
-        
-        if (!"ADMIN".equals(role)) {
+        String userId = jwt.getSubject();
+        if (!pharmacists.isAdmin(userId)) {
             throw new HttpError(HttpStatus.FORBIDDEN, "Admin role only");
         }
         

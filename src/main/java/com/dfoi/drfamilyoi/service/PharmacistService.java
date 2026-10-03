@@ -21,13 +21,9 @@ import tools.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.text.Normalizer;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.Year;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 import java.util.regex.Pattern;
 
 /**
@@ -429,6 +425,169 @@ public class PharmacistService {
         catch(PostgrestException e){
             log.error("[pharmacist/getApplications] Lỗi gọi DB: {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "không thể lấy được danh sách đơn đăng ký");
+        }
+    }
+
+    public String requestChangeApplication(String adminId, String applicationId, String notes){
+        if(applicationId == null || !UUID.matcher(applicationId).matches()){
+            throw HttpError.badRequest("application id must be a uuid");
+        }
+        if(notes == null || notes.isEmpty()){
+            throw HttpError.badRequest("Lý do yêu cầu bổ sung không được để trống");
+        }
+
+        Map<String, Object> updateData = new HashMap<>();
+        updateData.put("reviewed_at", OffsetDateTime.now().toString());
+        updateData.put("reviewed_by", adminId);
+        updateData.put("status", "CHANGES_REQUESTED");
+        updateData.put("rejection_reason", notes);
+
+        try{
+            supabase.asAdmin().patch()
+                    .uri(u -> u.path("/rest/v1/pharmacist_applications")
+                            .queryParam("id", "eq." + applicationId)
+                            .queryParam("status", "eq.PENDING")
+                            .build())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(updateData)
+                    .retrieve()
+                    .toBodilessEntity();
+
+            return "CHANGES_REQUESTED";
+        }catch(PostgrestException e){
+            log.error("[pharmacist/requestChanges] Lỗi gọi DB: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể lưu trạng thái Yêu cầu bổ sung");
+        }
+    }
+
+    public Map<String, Object> getPharmacistProfiles() {
+        try {
+            List<Map<String, Object>> list = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                            // Lấy trạng thái suspend và join lấy thông tin từ users
+                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,specialties,workplace,years_experience,created_at,users(full_name,email,phone,avatar_url)")
+                            .queryParam("order", "created_at.desc")
+                            .build())
+                    .accept(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+
+            if (list == null) list = java.util.Collections.emptyList();
+
+            int total = list.size();
+            int online = 0;
+            int suspended = 0;
+            double totalExp = 0;
+
+            for (Map<String, Object> row : list) {
+                if (Boolean.TRUE.equals(row.get("on_duty"))) online++;
+                if (Boolean.TRUE.equals(row.get("suspended"))) suspended++;
+                
+                Object expObj = row.get("years_experience");
+                if (expObj instanceof Number n) {
+                    totalExp += n.doubleValue();
+                } else if (expObj instanceof String s) {
+                    try { totalExp += Double.parseDouble(s); } catch (NumberFormatException ignored) {}
+                }
+            }
+
+            Map<String, Object> stats = new HashMap<>();
+            stats.put("total_verified", total);
+            stats.put("total_online", online);
+            // Tính %, làm tròn 1 chữ số thập phân
+            stats.put("online_percentage", total > 0 ? Math.round((online * 100.0 / total) * 10.0) / 10.0 : 0.0);
+            // Kinh nghiệm trung bình, làm tròn 1 chữ số thập phân
+            stats.put("average_experience", total > 0 ? Math.round((totalExp / total) * 10.0) / 10.0 : 0.0);
+            stats.put("total_suspended", suspended);
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("stats", stats);
+            response.put("data", list);
+
+            return response;
+
+        } catch (PostgrestException e) {
+            log.error("[pharmacist/getProfiles] Lỗi gọi DB: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể lấy danh sách dược sĩ");
+        }
+    }
+
+    /**
+     * Tạm ngưng hoặc Kích hoạt Dược sĩ
+     */
+    public Map<String, String> toggleSuspension(String pharmacistId, boolean suspend) {
+        try {
+            Map<String, Object> updateData = new HashMap<>();
+            updateData.put("suspended", suspend);
+            // Có thể thêm cột "on_duty" = false nếu bị tạm ngưng để họ tự động offline
+            if (suspend) {
+                updateData.put("on_duty", false);
+            }
+
+            supabase.asAdmin().patch()
+                    .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                            .queryParam("user_id", "eq." + pharmacistId)
+                            .build())
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .body(updateData)
+                    .retrieve()
+                    .toBodilessEntity(); // Chỉ cần update thành công, không cần body trả về
+
+            return Collections.singletonMap("status", suspend ? "SUSPENDED" : "ACTIVATED");
+        } catch (PostgrestException e) {
+            log.error("[pharmacist/toggleSuspension] Lỗi: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể cập nhật trạng thái dược sĩ");
+        }
+    }
+
+    /**
+     * Lấy chi tiết hồ sơ Dược sĩ (bao gồm thông tin user và tài liệu từ application)
+     */
+    public Map<String, Object> getPharmacistDetail(String pharmacistId) {
+        if (pharmacistId == null || !UUID.matcher(pharmacistId).matches()) {
+            throw HttpError.badRequest("pharmacist id must be a uuid");
+        }
+
+        try {
+            List<Map<String, Object>> rows = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                            .queryParam("select", "*,users(id,full_name,email,phone,avatar_url),pharmacist_applications(certificate_path,id_document_paths,portrait_path,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path)")
+                            .queryParam("user_id", "eq." + pharmacistId)
+                            .queryParam("limit", "1")
+                            .build())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+
+            if (rows == null || rows.isEmpty()) {
+                throw new HttpError(HttpStatus.NOT_FOUND, "Không tìm thấy thông tin dược sĩ");
+            }
+
+            return rows.get(0);
+        } catch (PostgrestException e) {
+            log.error("[pharmacist/getPharmacistDetail] Lỗi DB: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể lấy chi tiết dược sĩ");
+        }
+    }
+
+    /**
+     * Kiểm tra một user có phải là ADMIN hay không (đọc trực tiếp từ DB)
+     */
+    public boolean isAdmin(String userId) {
+        if (userId == null || userId.isBlank()) return false;
+        try {
+            List<Map<String, Object>> res = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/users")
+                            .queryParam("id", "eq." + userId)
+                            .queryParam("select", "role")
+                            .build())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+            return res != null && !res.isEmpty() && "ADMIN".equals(res.get(0).get("role"));
+        } catch (Exception e) {
+            log.error("[pharmacist/isAdmin] Lỗi check admin cho {}: {}", userId, e.getMessage());
+            return false;
         }
     }
 
