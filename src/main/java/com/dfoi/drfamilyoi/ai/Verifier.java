@@ -241,19 +241,31 @@ public final class Verifier {
             "tiểu đường", "đái tháo đường",
             "cao huyết áp", "tăng huyết áp");
 
+    private static final Set<String> QUALIFIERS =
+            Set.of("type", "típ", "tip", "độ", "mạn", "cấp", "nặng", "nhẹ", "giai");
+
     /**
-     * What to look for in contraindications for a free-text condition, longest first: every
-     * prefix of its words with at least two words ("Suy thận mạn" → "suy thận mạn", "suy thận"),
-     * plus how monographs spell the everyday name. Profiles qualify conditions ("type 2",
-     * "độ 2", "mạn"); monographs name the bare disease. A leading "bệnh" is dropped.
-     * ponytail: two-word prefixes can over-match (e.g. "viêm loét") — only CAUTION; one-word
-     * conditions give no terms (a bare "Thận" hits "thận trọng" everywhere), so they are not checked.
+     * What to look for in contraindications for a free-text condition: the text as written, and
+     * the part before its first qualifier ("type 2", "độ 2", "mạn"... — profiles add them,
+     * monographs name the bare disease), each also without a leading "bệnh"; plus how monographs
+     * spell the everyday name. Candidates under 5 letters give nothing: "thận", "gan", "gút" hit
+     * "thận trọng" and the like. No prefixes — they over-matched ("đái tháo" → "đái tháo nhạt").
+     * ponytail: generic two-word entries like "Huyết áp" can still over-match ("hạ huyết áp");
+     * only CAUTION.
      */
     static List<String> conditionTerms(String condition) {
-        String c = key(condition).trim().replaceFirst("^bệnh\s+", "");
-        String[] words = c.split("\s+");
+        String c = key(condition).trim();
+        List<String> base = new ArrayList<>();
+        for (String w : c.split("\\s+")) {
+            if (w.matches("\\d+") || QUALIFIERS.contains(w)) break;
+            base.add(w);
+        }
         Set<String> terms = new LinkedHashSet<>();
-        for (int n = words.length; n >= 2; n--) terms.add(String.join(" ", List.of(words).subList(0, n)));
+        for (String t : List.of(c, String.join(" ", base))) {
+            terms.add(t);
+            terms.add(t.replaceFirst("^bệnh\\s+", ""));
+        }
+        terms.removeIf(t -> t.length() < 5);
         CONDITION_SYNONYMS.forEach((said, written) -> {
             if (c.contains(key(said)) || c.contains(key(written))) terms.add(key(written));
         });
@@ -265,7 +277,7 @@ public final class Verifier {
      * a window around the term so the evidence still shows what matched.
      */
     static String sentence(String text, String term) {
-        for (String s : text.split("(?<=[.;!?])\s+|\n+")) {
+        for (String s : text.split("(?<=[.;!?])\\s+|\\n+")) {
             if (key(s).contains(term)) {
                 // NFC first so a cut never splits a letter from its combining mark.
                 String t = Normalizer.normalize(s.trim(), Normalizer.Form.NFC);

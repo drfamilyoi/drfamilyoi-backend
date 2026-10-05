@@ -126,4 +126,37 @@ class VerifierConflictsTest {
         assertEquals(List.of("ALLERGY", "CONDITION", "INTERACTION"), c.stream().map(Conflict::type).toList());
         assertEquals("check_condition Suy gan nặng ↔ Clopidogrel → CAUTION", Verifier.step(c.get(1)));
     }
+
+    @Test
+    void conditionTermsTable() {
+        Map<String, List<String>> expected = new java.util.LinkedHashMap<>();
+        expected.put("Suy thận mạn", List.of("suy thận mạn", "suy thận"));
+        expected.put("Đái tháo đường type 2", List.of("đái tháo đường type 2", "đái tháo đường"));
+        expected.put("Tăng huyết áp độ 2", List.of("tăng huyết áp độ 2", "tăng huyết áp"));
+        expected.put("Rối loạn lipid máu", List.of("rối loạn lipid máu"));
+        expected.put("Bệnh gan", List.of("bệnh gan"));
+        expected.put("Bệnh Parkinson", List.of("bệnh parkinson", "parkinson"));
+        expected.put("Glôcôm", List.of("glôcôm"));
+        expected.put("Thận", List.of());
+        expected.put("Gút", List.of());
+        expected.put("Tiểu đường", List.of("tiểu đường", "đái tháo đường"));
+        expected.forEach((in, out) -> assertEquals(out, Verifier.conditionTerms(in), in));
+    }
+
+    @Test
+    void conditionsMatchWholeNamesNotNeighbours() {
+        assertEquals(1, Verifier.conflicts(items(monograph("m1", "X", "c", "Bệnh gan nặng.", "", "")),
+                List.of(), List.of("Bệnh gan")).size());
+        assertEquals(1, Verifier.conflicts(items(monograph("m2", "X", "c", "Glôcôm góc đóng.", "", "")),
+                List.of(), List.of("Glôcôm")).size());
+        assertEquals(List.of(), Verifier.conflicts(items(monograph("m3", "X", "c", "Rối loạn đông máu.", "", "")),
+                List.of(), List.of("Rối loạn lipid máu")));
+        assertEquals(List.of(), Verifier.conflicts(items(monograph("m4", "X", "c", "Đái tháo nhạt.", "", "")),
+                List.of(), List.of("Đái tháo đường")));
+    }
+
+    @Test
+    void sentenceSplitsOnATabAfterAFullStop() {
+        assertEquals("Câu hai warfarin.", Verifier.sentence("Câu một.	Câu hai warfarin.", Verifier.key("warfarin")));
+    }
 }
