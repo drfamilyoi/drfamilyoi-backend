@@ -201,6 +201,60 @@ class MedicationCheckControllerTest {
     }
 
     @Test
+    void aNameFindDrugsDroppedIsStillUnverified() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", "[]");
+        findDrugs(server, "[\"X\"]", "[]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"X\"}"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("""
+                        {"risk": "NONE", "conflicts": [], "checked": ["X"], "unverified": ["X"],
+                         "ingredients": {"X": []}}
+                        """, true));
+        server.verify();
+    }
+
+    @Test
+    void aWrongShapedNameIs400BeforeAnyRead() throws Exception {
+        for (String body : new String[]{"{\"name\":{\"a\":1}}", "{\"name\":[1]}", "{\"name\":\"  \"}", "{\"name\":123}"}) {
+            mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().json("{\"error\": \"name must be a non-empty string\"}", true));
+        }
+        verifyNoInteractions(supabase, gemini);
+    }
+
+    @Test
+    void aFailedFindDrugsIsA502() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", "[]");
+        server.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/find_drugs"))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"Augmentin\"}"))
+                .andExpect(status().isBadGateway())
+                .andExpect(content().json("{\"error\": \"check unavailable\"}", true));
+        server.verify();
+    }
+
+    @Test
+    void aFailedProfileReadIsA502() throws Exception {
+        MockRestServiceServer server = postgrest();
+        server.expect(once(), requestTo(startsWith("https://example.supabase.co/rest/v1/health_profiles")))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"Augmentin\"}"))
+                .andExpect(status().isBadGateway())
+                .andExpect(content().json("{\"error\": \"check unavailable\"}", true));
+        server.verify();
+    }
+
+    @Test
     void needsAToken() throws Exception {
         mvc.perform(post("/ai/medication-check").contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"x\"}"))
                 .andExpect(status().isUnauthorized());

@@ -32,15 +32,15 @@ import java.util.Set;
 import java.util.function.Function;
 
 /**
- * {@code POST /ai/chat} — the assistant behind S28, and the endpoint that holds
- * a real secret.
+ * Backs {@code POST /ai/chat} — the assistant behind S28, which holds the metered
+ * Gemini key that cannot ship in an APK — and {@code POST /ai/medication-check},
+ * which is model-free. The check lives here so chat and S23/S24 share one
+ * Verifier conflict net and cannot disagree.
  *
- * Why it is on the server: the LLM provider key is metered money and cannot
- * ship in an APK. That is the whole justification. Every read below — profile,
- * current meds, the drug lookups (migration 025) — goes through the caller's
- * own token, so RLS still decides what this endpoint can see.
- *
- * Stateless: the client sends the transcript. There is no table for AI chats.
+ * Every read — profile, current meds, the drug lookups (migration 025) — goes
+ * through the caller's own token, so RLS still decides what this service can see.
+ * Chat history is stored by the app in Supabase (migration 033); this service
+ * stays stateless.
  */
 @Service
 public class AiService {
@@ -105,7 +105,12 @@ public class AiService {
      * allergies and chronic conditions. No model call, so it needs no key and costs nothing.
      */
     public MedicationCheck checkMedication(Jwt jwt, JsonNode body) {
-        String name = body == null ? "" : body.path("name").asString("").trim();
+        String name = "";
+        if (body != null && body.has("name")) {
+            JsonNode n = body.get("name");
+            if (!n.isString() || n.asString("").isBlank()) throw HttpError.badRequest("name must be a non-empty string");
+            name = n.asString("").trim();
+        }
         if (name.length() > MAX_DRUG_NAME) throw HttpError.badRequest("name over " + MAX_DRUG_NAME + " characters");
         try {
             RestClient db = supabase.asUser(jwt);
@@ -121,14 +126,18 @@ public class AiService {
                     Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile));
             String risk = "NONE";
             for (MedicationCheck.Conflict c : conflicts) risk = Verifier.max(risk, c.risk());
+            // Loop over what was asked, not what came back: find_drugs drops names it
+            // cannot use, and a dropped name was not checked.
+            Map<String, JsonNode> byQuery = new LinkedHashMap<>();
+            for (JsonNode item : items) byQuery.put(item.path("query").asString(""), item);
             List<String> unverified = new ArrayList<>();
             Map<String, List<String>> ingredients = new LinkedHashMap<>();
-            for (JsonNode item : items) {
-                String query = item.path("query").asString("");
+            for (String asked : checked) {
                 List<String> found = new ArrayList<>();
-                for (JsonNode m : item.path("monographs")) found.add(m.path("active_ingredient_name").asString(""));
-                ingredients.put(query, found);
-                if (found.isEmpty()) unverified.add(query);
+                JsonNode item = byQuery.get(asked);
+                if (item != null) for (JsonNode m : item.path("monographs")) found.add(m.path("active_ingredient_name").asString(""));
+                ingredients.put(asked, found);
+                if (found.isEmpty()) unverified.add(asked);
             }
             return new MedicationCheck(risk, conflicts, checked, unverified, ingredients);
         } catch (RuntimeException e) {

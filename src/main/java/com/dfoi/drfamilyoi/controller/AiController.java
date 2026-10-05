@@ -11,8 +11,10 @@ import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 
 /**
- * The assistant (S28). Needs GEMINI_API_KEY — without it this answers 503 and the
- * rest of the service still works — and migration 025's find_drugs in Supabase.
+ * The assistant (S28) and the medication check. {@code /ai/chat} needs GEMINI_API_KEY —
+ * without it that endpoint answers 503 and the rest of the service still works — and
+ * migration 025's find_drugs in Supabase. {@code /ai/medication-check} is model-free:
+ * it needs only find_drugs (025/026).
  */
 @RestController
 public class AiController {
