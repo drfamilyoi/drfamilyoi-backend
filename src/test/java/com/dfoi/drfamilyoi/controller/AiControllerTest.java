@@ -314,8 +314,8 @@ class AiControllerTest {
                 .andExpect(jsonPath("$.schedule.name").value("Paracetamol"))
                 .andExpect(jsonPath("$.schedule.alarm_times[0]").value("21:00"))
                 // Left out, not null: S19 keeps its own default for these.
-                .andExpect(jsonPath("$.schedule.form").doesNotExist())
-                .andExpect(jsonPath("$.schedule.duration_days").doesNotExist());
+                .andExpect(content().string(not(containsString("\"form\""))))
+                .andExpect(content().string(not(containsString("\"duration_days\""))));
         server.verify();
     }
 
@@ -329,7 +329,7 @@ class AiControllerTest {
         mvc.perform(post("/ai/chat").header("Authorization", signedIn("noschedule-" + System.nanoTime()))
                         .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.schedule").doesNotExist());
+                .andExpect(content().string(not(containsString("\"schedule\""))));
         server.verify();
     }
 }

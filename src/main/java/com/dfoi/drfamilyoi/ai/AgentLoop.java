@@ -53,7 +53,7 @@ public final class AgentLoop {
                        "name": {"type": "string", "description": "Tên thuốc"},
                        "form": {"type": "string", "enum": ["Viên nén", "Viên nang", "Gói bột", "Siro / Dung dịch", "Thuốc tiêm", "Thuốc bôi / nhỏ giọt"]},
                        "dosage_per_time": {"type": "string", "description": "Liều mỗi lần, ví dụ: 1 viên"},
-                       "alarm_times": {"type": "array", "items": {"type": "string"}, "description": "Giờ uống, dạng HH:mm"},
+                       "alarm_times": {"type": "array", "items": {"type": "string"}, "description": "Giờ uống, dạng HH:mm. Khi sửa: toàn bộ giờ uống sau khi sửa, không chỉ giờ thay đổi"},
                        "duration_days": {"type": "integer", "description": "Số ngày uống"},
                        "meal_timing": {"type": "string", "enum": ["Sau ăn", "Trước ăn", "Trong khi ăn", "Trước khi ngủ", "Không phụ thuộc bữa ăn"]}},
                      "required": ["op"]}},

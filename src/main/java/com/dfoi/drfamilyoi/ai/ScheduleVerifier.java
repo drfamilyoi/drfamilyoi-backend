@@ -24,6 +24,10 @@ public final class ScheduleVerifier {
             List.of("Viên nén", "Viên nang", "Gói bột", "Siro / Dung dịch", "Thuốc tiêm", "Thuốc bôi / nhỏ giọt");
     static final List<String> MEALS =
             List.of("Sau ăn", "Trước ăn", "Trong khi ăn", "Trước khi ngủ", "Không phụ thuộc bữa ăn");
+    /** S19's duration presets: any other number shows as 30 in the form but saves raw, so it would not round-trip. */
+    static final List<Integer> DURATIONS = List.of(5, 7, 14, 30, 60, 90);
+    /** S19's dose field: first integer of the text, 1-20, saved as "N viên"; "1/2" or "0.5" would silently become 1 or 0. */
+    private static final Pattern DOSE = Pattern.compile("^\\s*([1-9]|1\\d|20)(?![\\d.,/])(\\s.*)?$");
     /** S19's ceiling on doses per day. */
     static final int MAX_TIMES = 6;
     static final String DROPPED =
@@ -62,30 +66,39 @@ public final class ScheduleVerifier {
             plan = plans.stream().filter(p -> p.id().equals(id)).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("no plan \"" + id + "\""));
         }
-        String name = raw.path("name").asString("").trim();
-        if (name.length() > 100) throw new IllegalArgumentException("name over 100 characters");
-        if (name.isEmpty()) {
-            if (plan == null) throw new IllegalArgumentException("no name");
-            name = plan.name();
+        // The assistant does not rename plans: an update or delete always carries the user's own name.
+        String name;
+        if (plan != null) name = plan.name();
+        else {
+            name = raw.path("name").asString("").trim();
+            if (name.length() > 100) throw new IllegalArgumentException("name over 100 characters");
+            if (name.isEmpty()) throw new IllegalArgumentException("no name");
         }
         if (op.equals("delete")) return new ScheduleDraft(op, plan.id(), name, null, null, null, null, null);
 
         String form = oneOf(raw.path("form").asString(""), FORMS);
         String meal = oneOf(raw.path("meal_timing").asString(""), MEALS);
         String dosage = raw.path("dosage_per_time").asString("").trim();
-        // S19 reads the first number out of it; without one there is nothing to read.
-        if (dosage.length() > 30 || !dosage.matches(".*\\d.*")) dosage = null;
-        JsonNode d = raw.path("duration_days");
-        Integer days = d.isIntegralNumber() && d.asInt() >= 1 && d.asInt() <= 365 ? d.asInt() : null;
+        if (dosage.length() > 30 || !DOSE.matcher(dosage).matches()) dosage = null;
+        Integer days = days(raw.path("duration_days"));
         List<String> times = times(raw.path("alarm_times"));
 
         if (op.equals("create") && times.isEmpty()) throw new IllegalArgumentException("no times");
         if (op.equals("update") && form == null && meal == null && dosage == null && days == null
-                && times.isEmpty() && name.equals(plan.name())) {
+                && times.isEmpty()) {
             throw new IllegalArgumentException("nothing to change");
         }
         return new ScheduleDraft(op, plan == null ? null : plan.id(), name, form, dosage,
                 times.isEmpty() ? null : times, days, meal);
+    }
+
+    /** 7, 7.0 and "7" are all 7; anything that is not a preset is null. */
+    private static Integer days(JsonNode d) {
+        double v;
+        if (d.isNumber()) v = d.asDouble();
+        else if (d.isString() && d.asString("").trim().matches("\\d{1,3}")) v = Integer.parseInt(d.asString("").trim());
+        else return null;
+        return v == Math.rint(v) && DURATIONS.contains((int) v) ? (int) v : null;
     }
 
     /** "8:00" → "08:00", sorted, no repeats. One bad time drops the draft: never a schedule missing a dose. */

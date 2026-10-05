@@ -112,7 +112,7 @@ and the final risk come from what was actually looked up. `AiService`
 
 - Needs migration 025 (`find_drugs`, `monograph_names`) on the live project;
   without it every question is a 502.
-- `./mvnw test -Pevals` runs 12 real-Gemini cases (billed, needs
+- `./mvnw test -Pevals` runs 21 real-Gemini cases (billed, needs
   `GEMINI_API_KEY`). Change the prompt, run them again.
 - No `service_role` anywhere in the chat path. An empty lookup means check the
   025 policies, not reach for `asAdmin()`.

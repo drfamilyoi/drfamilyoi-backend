@@ -8,8 +8,11 @@ import java.util.List;
 /**
  * A medication schedule the assistant drafted from the user's words (DFOI-46).
  * Nothing is saved: the app opens S19 with these fields — the same keys S19
- * reads from its route arguments — and the user saves it there. A field the
- * user did not give is left out, and S19 keeps its own default.
+ * reads from its route arguments — and the user saves it there. For create, an
+ * absent field is left for the user (S19's default). For update, the app merges
+ * the draft onto the plan's current values: an absent field keeps the plan's
+ * value, and {@code alarm_times} is the full set of times after the edit — it
+ * replaces the plan's times, never appends to them.
  *
  * @param op {@code create}, {@code update} or {@code delete}
  * @param id the plan to update or delete; absent for create
