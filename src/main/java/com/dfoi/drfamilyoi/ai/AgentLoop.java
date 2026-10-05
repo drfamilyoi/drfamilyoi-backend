@@ -35,7 +35,7 @@ public final class AgentLoop {
     static final JsonNode TOOLS = JSON.readTree("""
             [{"functionDeclarations": [
               {"name": "find_drugs",
-               "description": "Tra thuốc trong dữ liệu DrFamilyOi (chuyên luận dược thư và danh mục thuốc đăng ký). Nhận tên biệt dược hoặc hoạt chất, gõ sai chính tả vẫn tìm được.",
+               "description": "Tra thuốc trong dữ liệu DrFamilyOi (chuyên luận dược thư và danh mục thuốc đăng ký). Nhận tên biệt dược hoặc hoạt chất, gõ sai chính tả vẫn tìm được. Chỉ gửi tên thuốc, không gửi tên món ăn; câu hỏi không có thuốc nào thì gửi names rỗng.",
                "parameters": {"type": "object",
                  "properties": {"names": {"type": "array", "items": {"type": "string"},
                    "description": "Mỗi phần tử là đúng một tên thuốc, không kèm chữ nào khác"}},
@@ -53,7 +53,7 @@ public final class AgentLoop {
                    "text": {"type": "string", "description": "Câu trả lời bằng tiếng Việt"},
                    "risk": {"type": "string", "enum": ["NONE", "CAUTION", "HIGH"]},
                    "schedule": {"type": "object",
-                     "description": "Chỉ điền khi người dùng tự yêu cầu tạo, sửa hoặc xoá lịch nhắc uống thuốc và đã đủ thông tin. App mở form để người dùng kiểm tra rồi tự lưu.",
+                     "description": "Chỉ điền khi người dùng tự yêu cầu tạo, sửa hoặc xoá lịch nhắc uống thuốc và đã đủ thông tin (tạo mới phải có giờ uống do người dùng nói, không tự đoán giờ). Không cần hỏi xác nhận lại: app mở form để người dùng kiểm tra rồi tự lưu.",
                      "properties": {
                        "op": {"type": "string", "enum": ["create", "update", "delete"]},
                        "plan_id": {"type": "string", "description": "Mã lịch trong danh sách thuốc đang dùng; bắt buộc khi sửa hoặc xoá"},

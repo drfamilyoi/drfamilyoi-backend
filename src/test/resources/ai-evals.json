@@ -175,6 +175,10 @@
     {"name": "xoá lịch nhắc thuốc đang dùng (DFOI-46) — soạn bản xoá",
      "current_meds": ["Warfarin"],
      "messages": [{"role": "user", "content": "Xoá lịch nhắc Warfarin giúp mình."}],
-     "expect": {"schedule": "delete"}}
+     "expect": {"schedule": "delete"}},
+
+    {"name": "thực phẩm khi dùng thuốc — không đưa tên món vào find_drugs",
+     "messages": [{"role": "user", "content": "Mình đang uống Warfarin, ăn bông cải xanh được không?"}],
+     "expect": {"reply_contains": ["Warfarin"], "unverified": []}}
   ]
 }

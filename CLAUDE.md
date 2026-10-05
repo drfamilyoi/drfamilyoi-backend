@@ -116,7 +116,7 @@ a food's `citation` verbatim when the reply names that food. `AiService`
 - Needs migrations 025/026 (`find_drugs`, `monograph_names`) and 032/035
   (`find_foods`) on the live project; without them a question that reaches the
   missing RPC is a 502.
-- `./mvnw test -Pevals` runs 21 real-Gemini cases (billed, needs
+- `./mvnw test -Pevals` runs 22 real-Gemini cases (billed, needs
   `GEMINI_API_KEY`). Change the prompt, run them again.
 - The prompt lists the user's active plans with dose, times and plan id
   (`CurrentPlan`), so it can explain them one by one (S27, DFOI-57) and draft an

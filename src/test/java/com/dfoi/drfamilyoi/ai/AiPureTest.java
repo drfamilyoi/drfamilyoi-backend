@@ -119,7 +119,7 @@ class AiPureTest {
         int at = prompt.indexOf("Không nói dùng được hay không, không nêu liều");
         assertTrue(at >= 0);
         String rule = prompt.substring(at, prompt.indexOf("\n", at));
-        assertTrue(rule.contains("(liều và giờ trong lịch của chính người dùng thì được nhắc lại)"));
+        assertTrue(rule.contains("(liều và giờ người dùng tự nói hoặc có trong lịch của họ thì được nhắc lại)"));
     }
 
     @Test
@@ -147,7 +147,16 @@ class AiPureTest {
     void systemPromptDraftsSchedulesWithoutClaimingToSaveAndExplainsPlansOneByOne() {
         String prompt = SystemPrompt.build(null, List.of(), JSON);
         assertTrue(prompt.contains("điền schedule trong answer"));
-        assertTrue(prompt.contains("Không bao giờ nói là đã lưu"));
+        assertTrue(prompt.contains("Không dùng các chữ"));
+        assertTrue(prompt.contains("bản nháp"));
         assertTrue(prompt.contains("giải thích lần lượt từng thuốc"));
+    }
+
+    @Test
+    void systemPromptKeepsFindDrugsToDrugsAndNeverStatesMaxDoses() {
+        String prompt = SystemPrompt.build(null, List.of(), JSON);
+        assertTrue(prompt.contains("names là mảng rỗng []"));
+        assertTrue(prompt.contains("find_drugs chỉ dành cho thuốc"));
+        assertTrue(prompt.contains("tối đa 4 g/ngày"));
     }
 }
