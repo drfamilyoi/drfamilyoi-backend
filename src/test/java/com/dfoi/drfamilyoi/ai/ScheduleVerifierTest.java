@@ -160,7 +160,11 @@ class ScheduleVerifierTest {
 
     @Test
     void agentLoopsHandCopiedEnumsMatchWhatTheVerifierAccepts() {
-        JsonNode props = AgentLoop.TOOLS.get(0).path("functionDeclarations").get(2).path("parameters")
+        JsonNode answer = null;
+        for (JsonNode d : AgentLoop.TOOLS.get(0).path("functionDeclarations")) {
+            if ("answer".equals(d.path("name").asString(""))) answer = d;
+        }
+        JsonNode props = answer.path("parameters")
                 .path("properties").path("schedule").path("properties");
         assertEquals(ScheduleVerifier.FORMS, enumOf(props.path("form")));
         assertEquals(ScheduleVerifier.MEALS, enumOf(props.path("meal_timing")));

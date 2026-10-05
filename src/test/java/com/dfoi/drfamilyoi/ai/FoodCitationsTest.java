@@ -57,4 +57,65 @@ class FoodCitationsTest {
                 r.reply());
         assertEquals(List.of(), r.citations());
     }
+
+    static JsonNode food(String query, String code, String nameVi, String nameEn, String citation) {
+        return JSON.readTree("""
+                {"query": "%s", "match": "food", "food": {"code": "%s", "name_vi": "%s", "name_en": "%s", "citation": "%s"}}
+                """.formatted(query, code, nameVi, nameEn, citation));
+    }
+
+    @Test
+    void diacriticsDecideTheMatch() {
+        AiReply before = reply("Bạn nên uống thuốc vào buổi sáng.");
+        assertSame(before, FoodCitations.attach(before, List.of(food("bưởi", "1", "Bưởi", "Pomelo", "C1"))));
+    }
+
+    @Test
+    void aParentheticalIsNotPartOfTheName() {
+        AiReply r = FoodCitations.attach(reply("Bia nên tránh khi dùng thuốc."),
+                List.of(food("rượu", "2", "Bia (cồn: 4,5 g)", "Beer", "C2")));
+        assertEquals(List.of(new AiReply.Citation("food", "2", "C2")), r.citations());
+    }
+
+    @Test
+    void theEnglishNameCounts() {
+        AiReply r = FoodCitations.attach(reply("Coffee làm giảm hấp thu."),
+                List.of(food("cà phê", "3", "Cà phê pha", "Coffee, brewed", "C3")));
+        assertEquals(1, r.citations().size());
+    }
+
+    @Test
+    void numbersWithAnUnnamedFoodCiteTheFoundFood() {
+        AiReply r = FoodCitations.attach(reply("Loại quả này có 358 mg kali."), List.of(BANANA));
+        assertEquals(1, r.citations().size());
+        assertEquals("Loại quả này có 358 mg kali.\n\nNguồn số liệu: " + BANANA_CITATION, r.reply());
+    }
+
+    @Test
+    void numbersWithNoLookupSaySo() {
+        AiReply r = FoodCitations.attach(reply("Chuối có khoảng 358 mg kali."), List.of());
+        assertEquals("Chuối có khoảng 358 mg kali.\n\nSố liệu dinh dưỡng trong câu trả lời chưa được đối chiếu với dữ liệu thực phẩm của DrFamilyOi.",
+                r.reply());
+    }
+
+    @Test
+    void aDrugDoseIsNotFoodNumbers() {
+        AiReply before = reply("Uống 1 viên Paracetamol 500 mg sau ăn");
+        assertSame(before, FoodCitations.attach(before, List.of()));
+    }
+
+    @Test
+    void repeatedNotFoundQueriesGiveOneLine() {
+        AiReply r = FoodCitations.attach(reply("Sầu riêng nhiều kali."), List.of(DURIAN, DURIAN));
+        assertEquals(1, r.reply().split("Số liệu về").length - 1);
+    }
+
+    @Test
+    void aBlankCitationIsNotChecked() {
+        AiReply r = FoodCitations.attach(reply("Chuối tiêu nhiều kali."),
+                List.of(food("chuối", "6001", "Chuối tiêu, chín", "Banana", "")));
+        assertEquals(List.of(), r.citations());
+        assertEquals("Chuối tiêu nhiều kali.\n\nSố liệu về Chuối tiêu, chín chưa được đối chiếu với dữ liệu thực phẩm của DrFamilyOi.",
+                r.reply());
+    }
 }

@@ -26,7 +26,7 @@ import java.util.function.Function;
 public final class AgentLoop {
 
     static final int MAX_CALLS = 3;
-    /** Names the model may send in one find_drugs call; the rest are dropped. */
+    /** Names the model may send in one find_drugs or find_foods call; the rest are dropped. */
     public static final int MAX_NAMES = 10;
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
