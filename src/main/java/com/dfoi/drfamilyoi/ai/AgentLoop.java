@@ -20,12 +20,13 @@ import java.util.function.Function;
  * The half of the harness that controls the model. At most {@link #MAX_CALLS}
  * Gemini calls per question, and the model can only act by calling a function:
  * the first call may only look drugs up and the last may only answer, so every
- * answer comes after a lookup and the loop always ends.
+ * answer comes after a lookup and the loop always ends. Foods (find_foods) can
+ * be looked up from the second call on.
  */
 public final class AgentLoop {
 
     static final int MAX_CALLS = 3;
-    /** Names the model may send in one find_drugs call; the rest are dropped. */
+    /** Names the model may send in one find_drugs or find_foods call; the rest are dropped. */
     public static final int MAX_NAMES = 10;
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
@@ -34,17 +35,35 @@ public final class AgentLoop {
     static final JsonNode TOOLS = JSON.readTree("""
             [{"functionDeclarations": [
               {"name": "find_drugs",
-               "description": "Tra thuốc trong dữ liệu DrFamilyOi (chuyên luận dược thư và danh mục thuốc đăng ký). Nhận tên biệt dược hoặc hoạt chất, gõ sai chính tả vẫn tìm được.",
+               "description": "Tra thuốc trong dữ liệu DrFamilyOi (chuyên luận dược thư và danh mục thuốc đăng ký). Nhận tên biệt dược hoặc hoạt chất, gõ sai chính tả vẫn tìm được. Chỉ gửi tên thuốc, không gửi tên món ăn; câu hỏi không có thuốc nào thì gửi names rỗng.",
                "parameters": {"type": "object",
                  "properties": {"names": {"type": "array", "items": {"type": "string"},
                    "description": "Mỗi phần tử là đúng một tên thuốc, không kèm chữ nào khác"}},
+                 "required": ["names"]}},
+              {"name": "find_foods",
+               "description": "Tra thực phẩm, đồ uống trong dữ liệu DrFamilyOi (Viện Dinh dưỡng Quốc gia, bổ sung USDA): kali, natri, calci, vitamin K, chất béo, chất xơ trên 100 g, nhóm tương tác thuốc–thực phẩm (tags) và câu trích nguồn (citation). Nhận tên món tiếng Việt hoặc tiếng Anh.",
+               "parameters": {"type": "object",
+                 "properties": {"names": {"type": "array", "items": {"type": "string"},
+                   "description": "Mỗi phần tử là đúng một tên món, không kèm chữ nào khác"}},
                  "required": ["names"]}},
               {"name": "answer",
                "description": "Gửi câu trả lời cuối cùng cho người dùng.",
                "parameters": {"type": "object",
                  "properties": {
                    "text": {"type": "string", "description": "Câu trả lời bằng tiếng Việt"},
-                   "risk": {"type": "string", "enum": ["NONE", "CAUTION", "HIGH"]}},
+                   "risk": {"type": "string", "enum": ["NONE", "CAUTION", "HIGH"]},
+                   "schedule": {"type": "object",
+                     "description": "Chỉ điền khi người dùng tự yêu cầu tạo, sửa hoặc xoá lịch nhắc uống thuốc và đã đủ thông tin (tạo mới phải có giờ uống do người dùng nói, không tự đoán giờ). Không cần hỏi xác nhận lại: app mở form để người dùng kiểm tra rồi tự lưu.",
+                     "properties": {
+                       "op": {"type": "string", "enum": ["create", "update", "delete"]},
+                       "plan_id": {"type": "string", "description": "Mã lịch trong danh sách thuốc đang dùng; bắt buộc khi sửa hoặc xoá"},
+                       "name": {"type": "string", "description": "Tên thuốc"},
+                       "form": {"type": "string", "enum": ["Viên nén", "Viên nang", "Gói bột", "Siro / Dung dịch", "Thuốc tiêm", "Thuốc bôi / nhỏ giọt"]},
+                       "dosage_per_time": {"type": "string", "description": "Liều mỗi lần, ví dụ: 1 viên"},
+                       "alarm_times": {"type": "array", "items": {"type": "string"}, "description": "Giờ uống, dạng HH:mm. Khi sửa: toàn bộ giờ uống sau khi sửa, không chỉ giờ thay đổi"},
+                       "duration_days": {"type": "integer", "description": "Số ngày uống"},
+                       "meal_timing": {"type": "string", "enum": ["Sau ăn", "Trước ăn", "Trong khi ăn", "Trước khi ngủ", "Không phụ thuộc bữa ăn"]}},
+                     "required": ["op"]}},
                  "required": ["text", "risk"]}}
             ]}]
             """);
@@ -52,8 +71,11 @@ public final class AgentLoop {
     /**
      * @param lookups   every item find_drugs returned this turn, in order
      * @param addedMeds the current meds code added to the first lookup that the model never asked for
+     * @param schedule  the answer's raw schedule draft, unchecked ({@link ScheduleVerifier} decides); null when none
+     * @param foods     every item find_foods returned this turn, in order
      */
-    public record Result(String text, String risk, List<JsonNode> lookups, List<String> trace, List<String> addedMeds) {
+    public record Result(String text, String risk, List<JsonNode> lookups, List<String> trace, List<String> addedMeds,
+                         JsonNode schedule, List<JsonNode> foods) {
     }
 
     private AgentLoop() {
@@ -68,6 +90,13 @@ public final class AgentLoop {
      */
     public static Result run(GeminiClient gemini, String system, List<ChatMessage> messages,
                              List<String> currentMeds, Function<List<String>, JsonNode> findDrugs) {
+        return run(gemini, system, messages, currentMeds, findDrugs, names -> JSON.createArrayNode());
+    }
+
+    /** @param findFoods the find_foods RPC (migration 032), run with the caller's own token */
+    public static Result run(GeminiClient gemini, String system, List<ChatMessage> messages,
+                             List<String> currentMeds, Function<List<String>, JsonNode> findDrugs,
+                             Function<List<String>, JsonNode> findFoods) {
         List<JsonNode> contents = new ArrayList<>();
         for (ChatMessage m : messages) {
             ObjectNode turn = JSON.createObjectNode().put("role", m.role().equals("assistant") ? "model" : "user");
@@ -75,6 +104,7 @@ public final class AgentLoop {
             contents.add(turn);
         }
         List<JsonNode> lookups = new ArrayList<>();
+        List<JsonNode> foods = new ArrayList<>();
         List<String> trace = new ArrayList<>();
         Set<String> modelAsked = new HashSet<>();
 
@@ -96,7 +126,7 @@ public final class AgentLoop {
             }
             for (JsonNode fc : calls) {
                 if ("answer".equals(fc.path("name").asString(""))) return answer(fc.path("args"), lookups, trace,
-                        currentMeds.stream().filter(m -> !modelAsked.contains(m)).toList());
+                        currentMeds.stream().filter(m -> !modelAsked.contains(m)).toList(), foods);
             }
 
             ObjectNode results = JSON.createObjectNode().put("role", "user");
@@ -104,22 +134,31 @@ public final class AgentLoop {
             for (int i = 0; i < calls.size(); i++) {
                 JsonNode fc = calls.get(i);
                 String name = fc.path("name").asString("");
-                if (!"find_drugs".equals(name)) throw new IllegalStateException("unexpected function " + name);
+                if (!"find_drugs".equals(name) && !"find_foods".equals(name)) {
+                    throw new IllegalStateException("unexpected function " + name);
+                }
                 JsonNode asked = fc.path("args").path("names");
                 // A greeting ("cảm ơn") can come back without the argument at all: nothing to look up.
                 if (asked.isMissingNode()) asked = JSON.createArrayNode();
-                if (!asked.isArray()) throw new IllegalStateException("find_drugs names is not a list: " + asked);
+                if (!asked.isArray()) throw new IllegalStateException(name + " names is not a list: " + asked);
                 Set<String> names = new LinkedHashSet<>();
                 for (JsonNode n : asked) {
                     String s = n.asString("").trim();
                     if (!s.isEmpty() && names.size() < MAX_NAMES) names.add(s);
                 }
-                modelAsked.addAll(names);
-                if (call == 1 && i == 0) names.addAll(currentMeds);
 
-                JsonNode found = names.isEmpty() ? JSON.createArrayNode() : findDrugs.apply(List.copyOf(names));
-                found.forEach(lookups::add);
-                trace.add(traceLine("find_drugs", names, found));
+                JsonNode found;
+                if ("find_foods".equals(name)) {
+                    found = names.isEmpty() ? JSON.createArrayNode() : findFoods.apply(List.copyOf(names));
+                    found.forEach(foods::add);
+                    trace.add(foodTraceLine(names, found));
+                } else {
+                    modelAsked.addAll(names);
+                    if (call == 1 && i == 0) names.addAll(currentMeds);
+                    found = names.isEmpty() ? JSON.createArrayNode() : findDrugs.apply(List.copyOf(names));
+                    found.forEach(lookups::add);
+                    trace.add(traceLine("find_drugs", names, found));
+                }
 
                 ObjectNode response = parts.addObject().putObject("functionResponse");
                 if (fc.has("id")) response.set("id", fc.get("id"));
@@ -135,15 +174,30 @@ public final class AgentLoop {
     static List<String> allowed(int call) {
         if (call == 1) return List.of("find_drugs");
         if (call == MAX_CALLS) return List.of("answer");
-        return List.of("find_drugs", "answer");
+        return List.of("find_drugs", "find_foods", "answer");
     }
 
-    private static Result answer(JsonNode args, List<JsonNode> lookups, List<String> trace, List<String> addedMeds) {
+    private static Result answer(JsonNode args, List<JsonNode> lookups, List<String> trace, List<String> addedMeds,
+                                 List<JsonNode> foods) {
         String text = args.path("text").asString("").trim();
         if (text.isEmpty()) throw new IllegalStateException("answer without text");
         String risk = args.path("risk").asString("").trim().toUpperCase(Locale.ROOT);
         // An unknown risk reads as "ask a pharmacist", never as "no risk".
-        return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace, addedMeds);
+        JsonNode schedule = args.path("schedule");
+        return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace, addedMeds,
+                schedule.isObject() ? schedule : null, foods);
+    }
+
+    /** {@code find_foods ["chuối"] → Chuối tiêu} */
+    static String foodTraceLine(Collection<String> names, JsonNode found) {
+        List<String> out = new ArrayList<>();
+        for (JsonNode item : found) {
+            out.add("food".equals(item.path("match").asString(""))
+                    ? item.path("food").path("name_vi").asString("")
+                    : "∅ " + item.path("query").asString(""));
+        }
+        return "find_foods " + names.stream().map(n -> "\"" + n + "\"").toList()
+                + " → " + (out.isEmpty() ? "∅" : String.join("; ", out));
     }
 
     /** {@code find_drugs ["Augmentin"] → Augmentin 625mg (Acid clavulanic, Amoxicilin)} */

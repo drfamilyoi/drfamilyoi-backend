@@ -39,7 +39,8 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 |---|---|---|
 | `GET /health` | none | Render's ping. No auth, no database. |
 | `GET /me` | bearer | The end-to-end smoke test: JWKS verify → forwarded token → RLS. Your own row and nothing else means it works. |
-| `POST /ai/chat` | bearer | S28. A small agent: Gemini function calling with a forced `find_drugs` lookup (migration 025 in the Flutter repo) under the caller's own token, the answer checked by `Verifier`. Answers `{reply, risk, citations, unverified, actions, trace}`. Stateless; the client sends the transcript. Capped at 30/user/hour in memory. |
+| `POST /ai/chat` | bearer | S28. A small agent: Gemini function calling with a forced `find_drugs` lookup (migrations 025/026 in the Flutter repo) and `find_foods` (032) under the caller's own token, the answer checked by `Verifier`. Answers `{reply, risk, citations, unverified, actions, trace}` plus `schedule` when the user asked for a reminder (DFOI-46; the app opens S19 with it, nothing is saved here). Stateless; the client sends the transcript. Capped at 30/user/hour in memory. |
+| `POST /ai/medication-check` | bearer | S19 → S23 and S24 (DFOI-42, DFOI-60). `{"name": "Augmentin"}`, or `{}` for the active plans alone (omit `name`; a present `name` must be a non-blank string ≤200 chars, else 400 — `null` is a 400). One `find_drugs` call, then the verifier's conflict net against the profile's allergies and chronic conditions and every pair of drugs; with a `name`, only the conflicts involving that drug come back (the plans' own pairs are S24's) and `risk` follows the kept ones. No Gemini call: works without `GEMINI_API_KEY`, not capped; any failed read is a 502 `check unavailable`. Answers `{risk, conflicts[{type, risk, drugs, about, evidence, message}], checked, unverified, ingredients, uncheckedProfile}`. `unverified` includes names find_drugs ignored; `uncheckedProfile` is profile allergies/conditions too short to match safely (e.g. "Sữa", "Gan") — nothing was checked for them, the app asks the user to write them more specifically. |
 | `POST /payments` | bearer | Opens a `PENDING` payment for a consultation. Price from `CONSULTATION_PRICE_VND`, never the client. |
 | `GET\|POST /payments/webhook/{vnpay\|momo}` | HMAC | The gateway's IPN. Unauthenticated — the signature is the authentication. Idempotent. |
 | `POST /withdrawals` | bearer | A pharmacist cashing out. Balance check is in `request_withdrawal`. |
@@ -110,7 +111,7 @@ controller/  one thin class per endpoint group
 service/     application/business orchestration services, incl. AiService, PharmacistService
 report/      health-report persistence ports and Supabase adapters
 payment/     MoMo + VNPay verifiers (pure), PaymentService
-ai/          SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness)
+ai/          SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness), ScheduleVerifier, FoodCitations, CurrentPlan
 jobs/        ReminderJob, FcmClient (service-account JWT via Nimbus)
 exception/   HttpError -> {"error"}; GlobalExceptionHandler
 ```
