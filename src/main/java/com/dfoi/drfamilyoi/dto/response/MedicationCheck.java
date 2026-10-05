@@ -11,7 +11,8 @@ import java.util.Map;
  * {@code find_drugs} returned, so each one carries its evidence.
  *
  * @param risk        the highest conflict risk; {@code NONE} when there is no conflict
- * @param conflicts   allergies first, then conditions, then drug pairs
+ * @param conflicts   allergies first, then conditions, then drug pairs; with a name, only those involving
+ *                    that drug, without one, every one
  * @param checked     the names sent to find_drugs: the new drug first, then the active plans
  * @param unverified  checked names with no monograph behind them — nothing could be checked for these
  * @param ingredients each checked name → the monograph ingredients it resolved to, so the app can

@@ -106,6 +106,74 @@ class MedicationCheckControllerTest {
                 .andRespond(withSuccess(result, MediaType.APPLICATION_JSON));
     }
 
+    static final String WARFARIN_ASPIRIN = """
+            {"query": "Warfarin", "match": "ingredient", "product": null, "monographs": [
+              {"id": "m-warf", "active_ingredient_name": "Warfarin",
+               "pharmacological_class": "Thuốc chống đông kháng vitamin K",
+               "contraindications": "Chảy máu đang tiến triển.", "interactions": "Aspirin làm tăng nguy cơ chảy máu."}]}
+            """;
+    static final String ASPIRIN = """
+            {"query": "Aspirin", "match": "ingredient", "product": null, "monographs": [
+              {"id": "m-asp", "active_ingredient_name": "Aspirin",
+               "pharmacological_class": "Thuốc chống viêm không steroid",
+               "contraindications": "Loét dạ dày.", "interactions": ""}]}
+            """;
+    static final String VITAMIN_C = """
+            {"query": "Vitamin C", "match": "ingredient", "product": null, "monographs": [
+              {"id": "m-vitc", "active_ingredient_name": "Acid ascorbic",
+               "pharmacological_class": "Vitamin", "contraindications": "", "interactions": ""}]}
+            """;
+    static final String TWO_PLANS = "[{\"custom_medicine_name\": \"Warfarin\", \"commercial_drugs\": null},"
+            + "{\"custom_medicine_name\": \"Aspirin\", \"commercial_drugs\": null}]";
+
+    @Test
+    void withANameOnlyConflictsTouchingThatDrugComeBack() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", TWO_PLANS);
+        findDrugs(server, "[\"Augmentin\", \"Warfarin\", \"Aspirin\"]",
+                "[" + AUGMENTIN + "," + WARFARIN_ASPIRIN + "," + ASPIRIN + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"Augmentin\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("CAUTION"))
+                .andExpect(jsonPath("$.conflicts.length()").value(1))
+                .andExpect(jsonPath("$.conflicts[0].drugs[0]").value("Amoxicilin"))
+                .andExpect(jsonPath("$.conflicts[0].drugs[1]").value("Warfarin"));
+        server.verify();
+    }
+
+    @Test
+    void withoutANameEveryConflictComesBack() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", "[{\"custom_medicine_name\": \"Augmentin\", \"commercial_drugs\": null},"
+                + "{\"custom_medicine_name\": \"Warfarin\", \"commercial_drugs\": null},"
+                + "{\"custom_medicine_name\": \"Aspirin\", \"commercial_drugs\": null}]");
+        findDrugs(server, "[\"Augmentin\", \"Warfarin\", \"Aspirin\"]",
+                "[" + AUGMENTIN + "," + WARFARIN_ASPIRIN + "," + ASPIRIN + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.conflicts.length()").value(2));
+        server.verify();
+    }
+
+    @Test
+    void aNewDrugWithNoConflictOfItsOwnHidesTheExistingPlansPair() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", TWO_PLANS);
+        findDrugs(server, "[\"Vitamin C\", \"Warfarin\", \"Aspirin\"]",
+                "[" + VITAMIN_C + "," + WARFARIN_ASPIRIN + "," + ASPIRIN + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"Vitamin C\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("NONE"))
+                .andExpect(jsonPath("$.conflicts").isEmpty());
+        server.verify();
+    }
+
     @Test
     void checksTheNewDrugWithEveryActivePlan() throws Exception {
         MockRestServiceServer server = postgrest();

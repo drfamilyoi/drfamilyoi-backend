@@ -38,7 +38,8 @@ import java.util.function.Function;
  * Backs {@code POST /ai/chat} — the assistant behind S28, which holds the metered
  * Gemini key that cannot ship in an APK — and {@code POST /ai/medication-check},
  * which is model-free. The check lives here so chat and S23/S24 share one
- * Verifier conflict net and cannot disagree.
+ * Verifier conflict net; chat checks allergies only (chronic conditions are
+ * for the medication check).
  *
  * Every read — profile, current meds, the drug lookups (migration 025) — goes
  * through the caller's own token, so RLS still decides what this service can see.
@@ -130,6 +131,19 @@ public class AiService {
 
             List<MedicationCheck.Conflict> conflicts =
                     Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile));
+            if (!name.isEmpty()) {
+                // S19 → S23 is about the drug being saved: the plans' own pairs were shown by S24.
+                // A conflict touches it by an ingredient of its monographs or, for a product
+                // allergy, by the product's name.
+                Set<String> mine = new LinkedHashSet<>();
+                for (JsonNode item : items) {
+                    if (!name.equals(item.path("query").asString("").trim())) continue;
+                    for (JsonNode m : item.path("monographs")) mine.add(m.path("active_ingredient_name").asString(""));
+                    mine.add(item.path("product").path("ten_thuoc").asString(""));
+                }
+                mine.remove("");
+                conflicts = conflicts.stream().filter(c -> c.drugs().stream().anyMatch(mine::contains)).toList();
+            }
             String risk = "NONE";
             for (MedicationCheck.Conflict c : conflicts) risk = Verifier.max(risk, c.risk());
             // Loop over what was asked, not what came back: find_drugs drops names it

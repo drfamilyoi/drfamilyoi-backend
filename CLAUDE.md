@@ -123,7 +123,9 @@ a food's `citation` verbatim when the reply names that food. `AiService`
   update or delete of the right plan (DFOI-46). The agent still never writes:
   the draft goes back as `schedule` and the user saves it in S19.
 - `POST /ai/medication-check` (DFOI-42/60) is the same conflict net without the
-  model: `Verifier.conflicts()` over one `find_drugs` call. Chronic conditions
+  model: `Verifier.conflicts()` over one `find_drugs` call (with a `name`, only
+  conflicts whose drugs include the new drug's ingredients or product name are
+  returned; two ingredients of one product never conflict with each other). Chronic conditions
   (`medical_data.chronic_conditions`) only count when a monograph's
   contraindications name them. A condition matches as written and by its part
   before a qualifier (type 2, độ, mạn…), each also without a leading "bệnh";

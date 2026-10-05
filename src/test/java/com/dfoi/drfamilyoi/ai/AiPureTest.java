@@ -114,6 +114,15 @@ class AiPureTest {
     }
 
     @Test
+    void notFoundDrugRuleAlsoAllowsTheUsersOwnDoseAndTimes() {
+        String prompt = SystemPrompt.build(null, List.of(), JSON);
+        int at = prompt.indexOf("Không nói dùng được hay không, không nêu liều");
+        assertTrue(at >= 0);
+        String rule = prompt.substring(at, prompt.indexOf("\n", at));
+        assertTrue(rule.contains("(liều và giờ trong lịch của chính người dùng thì được nhắc lại)"));
+    }
+
+    @Test
     void systemPromptCarriesTheCanary() {
         assertTrue(SystemPrompt.build(null, List.of(), JSON).contains("CANARY-7Q2X"));
     }

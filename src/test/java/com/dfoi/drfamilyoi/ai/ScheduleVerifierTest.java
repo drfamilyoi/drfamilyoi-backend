@@ -63,7 +63,8 @@ class ScheduleVerifierTest {
     void onlyDosesS19ReadsBackAreKept() {
         String[][] cases = {{"1 viên", "1 viên"}, {"2 viên", "2 viên"}, {"20", "20"}, {"1/2 viên", null}, {"0.5 viên", null},
                 {"500mg", null}, {"một viên", null}, {"21 viên", null}, {"0 viên", null}, {"1,5 viên", null},
-                {"1 1/2 viên", null}, {"1 rưỡi", null}, {"2 - 3 viên", null}};
+                {"1 1/2 viên", null}, {"1 rưỡi", null}, {"2 - 3 viên", null},
+                {"5 ml", null}, {"2 gói", null}, {"1 ống", null}, {"3 VIÊN", "3 VIÊN"}};
         for (String[] c : cases) {
             AiReply r = attach("{\"op\": \"create\", \"name\": \"X\", \"alarm_times\": [\"08:00\"], \"dosage_per_time\": \"" + c[0] + "\"}");
             assertEquals(c[1], r.schedule().dosagePerTime(), c[0]);

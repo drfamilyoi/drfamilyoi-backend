@@ -26,8 +26,8 @@ public final class ScheduleVerifier {
             List.of("Sau ăn", "Trước ăn", "Trong khi ăn", "Trước khi ngủ", "Không phụ thuộc bữa ăn");
     /** S19's duration presets: any other number shows as 30 in the form but saves raw, so it would not round-trip. */
     static final List<Integer> DURATIONS = List.of(5, 7, 14, 30, 60, 90);
-    /** S19's dose field: first integer of the text, 1-20, saved as "N viên"; "1/2" or "0.5" would silently become 1 or 0. */
-    private static final Pattern DOSE = Pattern.compile("^\\s*([1-9]|1\\d|20)(?![\\d.,/])(\\s+[^\\d/]*)?$");
+    /** S19 saves "N viên": only a bare 1-20 or "N viên" survives that faithfully ("5 ml", "1/2", "0.5" would not). */
+    private static final Pattern DOSE = Pattern.compile("^\\s*([1-9]|1\\d|20)\\s*(viên)?\\s*$", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     /** S19's ceiling on doses per day. */
     static final int MAX_TIMES = 6;
     static final String DROPPED =

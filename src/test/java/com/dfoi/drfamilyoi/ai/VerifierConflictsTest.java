@@ -166,4 +166,30 @@ class VerifierConflictsTest {
                 List.of("Suy thận mạn", "Gan", "Gút", "Bệnh gan")));
         assertEquals(List.of(), Verifier.unchecked(List.of(), List.of()));
     }
+
+    @Test
+    void ingredientsOfOneProductDoNotInteractWithEachOther() {
+        String combo = """
+                {"query": "Combo", "match": "product", "product": {"id": "d-1", "ten_thuoc": "Combo 625"},
+                 "monographs": [
+                  {"id": "m-a", "active_ingredient_name": "Alphacillin", "interactions": "Betaclavan làm tăng tác dụng."},
+                  {"id": "m-b", "active_ingredient_name": "Betaclavan", "interactions": "Alphacillin."}]}
+                """;
+        assertTrue(Verifier.conflicts(items(combo), List.of(), List.of()).isEmpty());
+    }
+
+    @Test
+    void theSameTwoIngredientsFromSeparateItemsDoInteract() {
+        String a = """
+                {"query": "Alphacillin", "match": "ingredient", "product": null, "monographs": [
+                  {"id": "m-a", "active_ingredient_name": "Alphacillin", "interactions": "Betaclavan làm tăng tác dụng."}]}
+                """;
+        String b = """
+                {"query": "Betaclavan", "match": "ingredient", "product": null, "monographs": [
+                  {"id": "m-b", "active_ingredient_name": "Betaclavan", "interactions": ""}]}
+                """;
+        List<Conflict> c = Verifier.conflicts(items(a, b), List.of(), List.of());
+        assertEquals(1, c.size());
+        assertEquals("INTERACTION", c.get(0).type());
+    }
 }

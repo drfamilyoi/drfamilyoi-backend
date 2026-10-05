@@ -6,6 +6,8 @@ import tools.jackson.databind.JsonNode;
 
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -133,7 +135,8 @@ public final class Verifier {
     /**
      * Allergy, chronic-condition and drug–drug hits among {@code items} (find_drugs
      * results), in that order. The chat's net ({@link #verify}) and
-     * {@code POST /ai/medication-check} both come here, so the two never disagree.
+     * {@code POST /ai/medication-check} share this net, but chat passes allergies only:
+     * chronic conditions are for the medication check.
      */
     public static List<MedicationCheck.Conflict> conflicts(List<JsonNode> items, List<String> allergies,
                                                            List<String> conditions) {
@@ -141,11 +144,16 @@ public final class Verifier {
         Map<String, JsonNode> products = new LinkedHashMap<>();
         // product id -> ids of the monographs its lookup came back with
         Map<String, Set<String>> productMonographs = new LinkedHashMap<>();
+        // monograph id -> indexes of the lookup items it came back in
+        Map<String, Set<Integer>> itemsOf = new HashMap<>();
+        int index = -1;
         for (JsonNode item : items) {
+            index++;
             Set<String> ids = new LinkedHashSet<>();
             for (JsonNode m : item.path("monographs")) {
                 monographs.putIfAbsent(str(m, "id"), m);
                 ids.add(str(m, "id"));
+                itemsOf.computeIfAbsent(str(m, "id"), k -> new HashSet<>()).add(index);
             }
             JsonNode product = item.path("product");
             if (product.isObject()) {
@@ -209,6 +217,10 @@ public final class Verifier {
         List<JsonNode> found = new ArrayList<>(monographs.values());
         for (int i = 0; i < found.size(); i++) {
             for (int j = i + 1; j < found.size(); j++) {
+                // Ingredients of one product (Augmentin = Amoxicilin + Acid clavulanic,
+                // co-trimoxazol) are meant to be taken together; their monographs naming
+                // each other is no warning.
+                if (!Collections.disjoint(itemsOf.get(str(found.get(i), "id")), itemsOf.get(str(found.get(j), "id")))) continue;
                 String a = str(found.get(i), "active_ingredient_name");
                 String b = str(found.get(j), "active_ingredient_name");
                 String evidence;
