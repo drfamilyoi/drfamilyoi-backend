@@ -332,4 +332,38 @@ class AiControllerTest {
                 .andExpect(content().string(not(containsString("\"schedule\""))));
         server.verify();
     }
+
+    @Test
+    void aFoodTheAnswerUsesComesBackWithItsCitationVerbatim() throws Exception {
+        MockRestServiceServer server = postgrest();
+        readsBeforeTheLoop(server, "[]", KNOWN);
+        findDrugs(server, "[\"Paracetamol\"]", PARACETAMOL);
+        server.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/find_foods"))
+                .andExpect(MockRestRequestMatchers.content().json("{\"names\": [\"chuối\"]}", true))
+                .andRespond(withSuccess("""
+                        [{"query": "chuối", "match": "food", "food": {"code": "6001", "name_vi": "Chuối tiêu",
+                          "potassium_mg": 358, "citation": "Viện Dinh dưỡng Quốc gia — Chuối tiêu (mã 6001)"}}]
+                        """, MediaType.APPLICATION_JSON));
+        JsonMapper json = JsonMapper.builder().build();
+        when(gemini.generate(any(), any(), any(), any())).thenReturn(
+                json.readTree("""
+                        {"role": "model", "parts": [{"functionCall": {"name": "find_drugs", "args": {"names": ["Paracetamol"]}}}]}
+                        """),
+                json.readTree("""
+                        {"role": "model", "parts": [{"functionCall": {"name": "find_foods", "args": {"names": ["chuối"]}}}]}
+                        """),
+                json.readTree("""
+                        {"role": "model", "parts": [{"functionCall": {"name": "answer", "args": {
+                          "text": "Uống Paracetamol ăn chuối tiêu được. Chuối tiêu có 358 mg kali trong 100 g.", "risk": "NONE"}}}]}
+                        """));
+
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("food-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply").value(containsString(
+                        "Nguồn số liệu: Viện Dinh dưỡng Quốc gia — Chuối tiêu (mã 6001)")))
+                .andExpect(jsonPath("$.citations[?(@.type == 'food')].id").value(hasItem("6001")))
+                .andExpect(jsonPath("$.trace").value(hasItem("find_foods [\"chuối\"] → Chuối tiêu")));
+        server.verify();
+    }
 }

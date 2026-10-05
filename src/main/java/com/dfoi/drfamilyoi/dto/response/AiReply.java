@@ -26,7 +26,7 @@ public record AiReply(String reply, String risk, List<Citation> citations, List<
         this(reply, risk, citations, unverified, actions, trace, null);
     }
 
-    /** @param type {@code monograph} or {@code drug} */
+    /** @param type {@code monograph}, {@code drug} or {@code food} (label = the food's citation, verbatim) */
     public record Citation(String type, String id, String label) {
     }
 }

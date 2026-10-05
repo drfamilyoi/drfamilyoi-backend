@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.service;
 import com.dfoi.drfamilyoi.ai.AgentLoop;
 import com.dfoi.drfamilyoi.ai.AiProperties;
 import com.dfoi.drfamilyoi.ai.CurrentPlan;
+import com.dfoi.drfamilyoi.ai.FoodCitations;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.HealthProfile;
 import com.dfoi.drfamilyoi.ai.ScheduleVerifier;
@@ -88,8 +89,9 @@ public class AiService {
             List<String> known = monographNames(db);
 
             AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, plans, json), messages, meds,
-                    names -> findDrugs(db, names));
+                    names -> findDrugs(db, names), names -> rpc(db, "find_foods", names));
             AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
+            reply = FoodCitations.attach(reply, r.foods());
             reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
             // ponytail: log only, the reply still ships so injection tests see the leak. Block here if it ever matters.
             if (reply.reply().contains(SystemPrompt.CANARY)) log.warn("[ai/chat] system prompt leaked (canary) user={}", jwt.getSubject());
@@ -217,8 +219,13 @@ public class AiService {
     }
 
     private JsonNode findDrugs(RestClient db, List<String> names) {
+        return rpc(db, "find_drugs", names);
+    }
+
+    /** find_drugs (025/026) and find_foods (032) take the same {@code names[]}. */
+    private JsonNode rpc(RestClient db, String fn, List<String> names) {
         return db.post()
-                .uri("/rest/v1/rpc/find_drugs")
+                .uri("/rest/v1/rpc/" + fn)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("names", names))
                 .retrieve().body(JsonNode.class);

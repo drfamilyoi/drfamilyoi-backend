@@ -81,7 +81,7 @@ class AgentLoopTest {
         assertEquals(List.of(List.of("Amoxicillin")), lookup.asked);
         assertEquals(1, r.lookups().size());
         assertEquals(List.of("find_drugs [\"Amoxicillin\"] → Amoxicilin"), r.trace());
-        assertEquals(List.of(List.of("find_drugs"), List.of("find_drugs", "answer")), gemini.allowed);
+        assertEquals(List.of(List.of("find_drugs"), List.of("find_drugs", "find_foods", "answer")), gemini.allowed);
     }
 
     @Test
@@ -110,7 +110,8 @@ class AgentLoopTest {
         ScriptedGemini gemini = new ScriptedGemini(FIND, FIND, ANSWER);
         FakeLookup lookup = new FakeLookup();
         AgentLoop.run(gemini, "sys", ASK, List.of(), lookup);
-        assertEquals(List.of(List.of("find_drugs"), List.of("find_drugs", "answer"), List.of("answer")), gemini.allowed);
+        assertEquals(List.of(List.of("find_drugs"), List.of("find_drugs", "find_foods", "answer"), List.of("answer")),
+                gemini.allowed);
         assertEquals(2, lookup.asked.size());
     }
 
@@ -216,5 +217,24 @@ class AgentLoopTest {
         assertEquals("create", r.schedule().path("op").asString(""));
         assertEquals(null, AgentLoop.run(new ScriptedGemini(FIND, ANSWER), "sys", ASK, List.of(), new FakeLookup())
                 .schedule());
+    }
+
+    @Test
+    void foodsAreLookedUpFromTheSecondCallAndKeptApartFromDrugs() {
+        JsonNode findFoods = call("find_foods", "{\"names\": [\"chuối\"]}");
+        JsonNode banana = JSON.readTree("""
+                [{"query": "chuối", "match": "food", "food": {"code": "6001", "name_vi": "Chuối tiêu",
+                  "citation": "Viện Dinh dưỡng Quốc gia — Chuối tiêu (mã 6001)"}}]
+                """);
+        List<List<String>> askedFoods = new ArrayList<>();
+        AgentLoop.Result r = AgentLoop.run(new ScriptedGemini(FIND, findFoods, ANSWER), "sys", ASK, List.of(),
+                new FakeLookup(), names -> {
+                    askedFoods.add(names);
+                    return banana;
+                });
+        assertEquals(List.of(List.of("chuối")), askedFoods);
+        assertEquals(1, r.foods().size());
+        assertEquals(1, r.lookups().size());   // AMOX only: foods never reach the drug net
+        assertEquals("find_foods [\"chuối\"] → Chuối tiêu", r.trace().get(1));
     }
 }

@@ -407,7 +407,7 @@ public final class Verifier {
         return o.length() >= 5 && key(str(m, "interactions")).contains(o);
     }
 
-    private static boolean containsWord(String haystack, String word) {
+    static boolean containsWord(String haystack, String word) {
         return haystack.contains(word)
                 && Pattern.compile("(?<!\\p{L})" + Pattern.quote(word) + "(?!\\p{L})").matcher(haystack).find();
     }
