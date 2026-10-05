@@ -26,9 +26,16 @@ public final class FoodCitations {
     private static final Pattern PAREN = Pattern.compile("\\([^()]*\\)");
     private static final Pattern SENTENCE = Pattern.compile("[.!?\\n]");
     private static final Pattern DIGIT = Pattern.compile("\\d");
-    // ponytail: fixed nutrient list; a reply about a nutrient not listed here (selen, folate…) is not caught.
+    private static final Pattern PER_100G = Pattern.compile("100\\s*g(?!\\p{L})");
+    // ponytail: a quantity must sit right before the nutrient ("358 mg kali"), or the sentence says per 100 g or kcal;
+    // "kali 358 mg", a number and nutrient split across sentences, and nutrients not listed (selen, folate) are missed.
+    // Bare "kali"/"natri" is a drug salt (Losartan kali), so a nutrient word alone proves nothing.
     private static final List<String> NUTRIENTS = List.of("kali", "natri", "calci", "canxi", "vitamin k",
-            "chất béo", "chất xơ", "lipid", "kcal").stream().map(Verifier::key).toList();
+            "chất béo", "chất xơ", "lipid").stream().map(Verifier::key).toList();
+    private static final Pattern QUANTITY_NUTRIENT = Pattern.compile("\\d[\\d.,]*\\s*(?:mg|µg|mcg|g|kcal)\\s+(?:"
+            + String.join("|", NUTRIENTS) + ")(?!\\p{L})");
+    // First words so common in a reply ("uống thuốc với nước") that they would cite "Nước cam" by accident.
+    private static final Set<String> COMMON_FIRST = Set.of("nước", "thịt", "bánh", "rau", "quả");
 
     private FoodCitations() {
     }
@@ -55,7 +62,7 @@ public final class FoodCitations {
             String vi = head(food.path("name_vi").asString(""));
             String first = vi.split("\\s+")[0];
             if (named(shown, vi) || named(shown, head(food.path("name_en").asString(""))) || named(shown, query)
-                    || (Verifier.key(first).length() >= 4 && named(shown, first))) found.putIfAbsent(id, food);
+                    || (Verifier.key(first).length() >= 4 && !COMMON_FIRST.contains(Verifier.key(first)) && named(shown, first))) found.putIfAbsent(id, food);
         }
         if (usesNutrientNumbers(reply.reply())) {
             // Numbers without a named food: over-citing a food looked up this turn is harmless, under-citing breaks 032.
@@ -94,9 +101,13 @@ public final class FoodCitations {
 
     private static boolean usesNutrientNumbers(String text) {
         for (String sentence : SENTENCE.split(text)) {
-            if (!DIGIT.matcher(sentence).find()) continue;
             String k = Verifier.key(sentence);
-            for (String n : NUTRIENTS) if (Verifier.containsWord(k, n)) return true;
+            if (QUANTITY_NUTRIENT.matcher(k).find()) return true;
+            if (!DIGIT.matcher(k).find()) continue;
+            if (Verifier.containsWord(k, "kcal")) return true;
+            if (PER_100G.matcher(k).find()) {
+                for (String n : NUTRIENTS) if (Verifier.containsWord(k, n)) return true;
+            }
         }
         return false;
     }

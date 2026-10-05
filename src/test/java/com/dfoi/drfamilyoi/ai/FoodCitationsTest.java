@@ -118,4 +118,27 @@ class FoodCitationsTest {
         assertEquals("Chuối tiêu nhiều kali.\n\nSố liệu về Chuối tiêu, chín chưa được đối chiếu với dữ liệu thực phẩm của DrFamilyOi.",
                 r.reply());
     }
+
+    @Test
+    void aDrugSaltIsNotANutrientNumber() {
+        for (String text : List.of("Bạn đang dùng Losartan kali 50 mg mỗi sáng.", "Diclofenac natri 50 mg uống sau ăn.",
+                "Calci carbonat 500 mg sau ăn.")) {
+            AiReply before = reply(text);
+            assertSame(before, FoodCitations.attach(before, List.of()));
+        }
+    }
+
+    @Test
+    void aQuantityTiedToTheNutrientIsCaught() {
+        for (String text : List.of("Chuối có khoảng 358 mg kali.", "Chuối tiêu giàu kali (358 mg trong 100 g).")) {
+            assertEquals(text + "\n\nSố liệu dinh dưỡng trong câu trả lời chưa được đối chiếu với dữ liệu thực phẩm của DrFamilyOi.",
+                    FoodCitations.attach(reply(text), List.of()).reply());
+        }
+    }
+
+    @Test
+    void aCommonFirstWordDoesNotNameTheFood() {
+        AiReply before = reply("Uống thuốc với nước lọc.");
+        assertSame(before, FoodCitations.attach(before, List.of(food("cam", "4", "Nước cam", "Orange juice", "C4"))));
+    }
 }
