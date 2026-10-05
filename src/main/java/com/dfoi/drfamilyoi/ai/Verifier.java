@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.ai;
 
 import com.dfoi.drfamilyoi.dto.response.AiReply;
+import com.dfoi.drfamilyoi.dto.response.MedicationCheck;
 import tools.jackson.databind.JsonNode;
 
 import java.text.Normalizer;
@@ -46,91 +47,32 @@ public final class Verifier {
         // What the model saw: cited, grounds names, notes on registrations.
         Map<String, JsonNode> monographs = new LinkedHashMap<>();
         Map<String, JsonNode> products = new LinkedHashMap<>();
-        // What the conflict net checks: the above plus the recheck.
-        Map<String, JsonNode> netMonographs = new LinkedHashMap<>();
-        Map<String, JsonNode> netProducts = new LinkedHashMap<>();
-        // product id -> ids of the monographs its lookup came back with
-        Map<String, Set<String>> productMonographs = new LinkedHashMap<>();
         Set<String> unmatched = new LinkedHashSet<>();
-        List<JsonNode> all = new ArrayList<>(lookups);
-        all.addAll(recheck);
-        for (int i = 0; i < all.size(); i++) {
-            JsonNode item = all.get(i);
-            // The model wrote about a rechecked drug without seeing it: the recheck
-            // may raise the risk, never make the answer look grounded.
-            boolean seen = i < lookups.size();
+        for (JsonNode item : lookups) {
             // A product with no monograph is a registration, not drug information:
             // nothing the answer says about it was checked against anything.
             String match = str(item, "match");
-            if (seen && ("none".equals(match) || ("product".equals(match) && item.path("monographs").isEmpty()))) {
+            if ("none".equals(match) || ("product".equals(match) && item.path("monographs").isEmpty())) {
                 String query = str(item, "query");
                 if (!query.isBlank() && !addedMeds.contains(query)) unmatched.add(query);
             }
-            Set<String> ids = new LinkedHashSet<>();
-            for (JsonNode m : item.path("monographs")) {
-                netMonographs.putIfAbsent(str(m, "id"), m);
-                if (seen) monographs.putIfAbsent(str(m, "id"), m);
-                ids.add(str(m, "id"));
-            }
+            for (JsonNode m : item.path("monographs")) monographs.putIfAbsent(str(m, "id"), m);
             JsonNode product = item.path("product");
-            if (product.isObject()) {
-                netProducts.putIfAbsent(str(product, "id"), product);
-                if (seen) products.putIfAbsent(str(product, "id"), product);
-                productMonographs.computeIfAbsent(str(product, "id"), k -> new LinkedHashSet<>()).addAll(ids);
-            }
+            if (product.isObject()) products.putIfAbsent(str(product, "id"), product);
         }
 
         List<String> notes = new ArrayList<>();
         List<String> steps = new ArrayList<>(trace);
         String finalRisk = risk;
 
-        // Substring, not whole-word: "penicilin" has to hit "aminopenicilin".
-        for (String allergy : allergies) {
-            String a = key(allergy);
-            // ponytail: entries under 4 letters (sữa, cua) are skipped — they hit ordinary
-            // words in contraindication text. The model still sees them in the prompt.
-            if (a.length() < 4) continue;
-            Set<String> hitMonographs = new LinkedHashSet<>();
-            for (JsonNode m : netMonographs.values()) {
-                String name = str(m, "active_ingredient_name");
-                String n = key(name);
-                boolean hit = (n.length() >= 4 && (n.contains(a) || a.contains(n)))
-                        || key(str(m, "pharmacological_class")).contains(a)
-                        || key(str(m, "contraindications")).contains(a);
-                if (hit) {
-                    hitMonographs.add(str(m, "id"));
-                    notes.add("⚠ Hồ sơ của bạn ghi dị ứng " + allergy + "; chuyên luận " + name
-                            + " có nhắc tới " + allergy + ". Hãy hỏi dược sĩ trước khi dùng.");
-                    steps.add("check_allergy " + allergy + " ↔ " + name + " → HIGH");
-                    finalRisk = max(finalRisk, "HIGH");
-                }
-            }
-            // The product's own ingredient list, for when its monographs came back
-            // partial (Augmentin → Acid clavulanic only). Skipped when one of the
-            // product's monographs already warned about this allergy.
-            for (JsonNode p : netProducts.values()) {
-                String name = str(p, "ten_thuoc");
-                if (!key(str(p, "hoat_chat_chinh")).contains(a)) continue;
-                if (productMonographs.get(str(p, "id")).stream().anyMatch(hitMonographs::contains)) continue;
-                notes.add("⚠ Hồ sơ của bạn ghi dị ứng " + allergy + "; thành phần của " + name
-                        + " có nhắc tới " + allergy + ". Hãy hỏi dược sĩ trước khi dùng.");
-                steps.add("check_allergy " + allergy + " ↔ " + name + " → HIGH");
-                finalRisk = max(finalRisk, "HIGH");
-            }
-        }
-
-        List<JsonNode> found = new ArrayList<>(netMonographs.values());
-        for (int i = 0; i < found.size(); i++) {
-            for (int j = i + 1; j < found.size(); j++) {
-                String a = str(found.get(i), "active_ingredient_name");
-                String b = str(found.get(j), "active_ingredient_name");
-                if (interactionNames(found.get(i), b) || interactionNames(found.get(j), a)) {
-                    notes.add("⚠ Chuyên luận " + a + " và " + b
-                            + " có nhắc tương tác với nhau. Hãy hỏi dược sĩ trước khi dùng chung.");
-                    steps.add("check_interaction " + a + " ↔ " + b + " → CAUTION");
-                    finalRisk = max(finalRisk, "CAUTION");
-                }
-            }
+        // The conflict net also covers the recheck: the model wrote about those drugs
+        // without seeing them, so they may raise the risk, never make the answer look grounded.
+        List<JsonNode> all = new ArrayList<>(lookups);
+        all.addAll(recheck);
+        for (MedicationCheck.Conflict c : conflicts(all, allergies, List.of())) {
+            notes.add(c.message());
+            steps.add(step(c));
+            finalRisk = max(finalRisk, c.risk());
         }
 
         for (JsonNode p : products.values()) {
@@ -189,6 +131,139 @@ public final class Verifier {
     }
 
     /**
+     * Allergy, chronic-condition and drug–drug hits among {@code items} (find_drugs
+     * results), in that order. The chat's net ({@link #verify}) and
+     * {@code POST /ai/medication-check} both come here, so the two never disagree.
+     */
+    public static List<MedicationCheck.Conflict> conflicts(List<JsonNode> items, List<String> allergies,
+                                                           List<String> conditions) {
+        Map<String, JsonNode> monographs = new LinkedHashMap<>();
+        Map<String, JsonNode> products = new LinkedHashMap<>();
+        // product id -> ids of the monographs its lookup came back with
+        Map<String, Set<String>> productMonographs = new LinkedHashMap<>();
+        for (JsonNode item : items) {
+            Set<String> ids = new LinkedHashSet<>();
+            for (JsonNode m : item.path("monographs")) {
+                monographs.putIfAbsent(str(m, "id"), m);
+                ids.add(str(m, "id"));
+            }
+            JsonNode product = item.path("product");
+            if (product.isObject()) {
+                products.putIfAbsent(str(product, "id"), product);
+                productMonographs.computeIfAbsent(str(product, "id"), k -> new LinkedHashSet<>()).addAll(ids);
+            }
+        }
+        List<MedicationCheck.Conflict> out = new ArrayList<>();
+
+        // Substring, not whole-word: "penicilin" has to hit "aminopenicilin".
+        for (String allergy : allergies) {
+            String a = key(allergy);
+            // ponytail: entries under 4 letters (sữa, cua) are skipped — they hit ordinary
+            // words in contraindication text. The model still sees them in the prompt.
+            if (a.length() < 4) continue;
+            Set<String> hitMonographs = new LinkedHashSet<>();
+            for (JsonNode m : monographs.values()) {
+                String name = str(m, "active_ingredient_name");
+                String n = key(name);
+                String cls = str(m, "pharmacological_class");
+                String evidence;
+                if (n.length() >= 4 && (n.contains(a) || a.contains(n))) evidence = name;
+                else if (key(cls).contains(a)) evidence = cls;
+                else if (key(str(m, "contraindications")).contains(a)) evidence = sentence(str(m, "contraindications"), a);
+                else continue;
+                hitMonographs.add(str(m, "id"));
+                out.add(new MedicationCheck.Conflict("ALLERGY", "HIGH", List.of(name), allergy, evidence,
+                        "⚠ Hồ sơ của bạn ghi dị ứng " + allergy + "; chuyên luận " + name
+                                + " có nhắc tới " + allergy + ". Hãy hỏi dược sĩ trước khi dùng."));
+            }
+            // The product's own ingredient list, for when its monographs came back
+            // partial (Augmentin → Acid clavulanic only). Skipped when one of the
+            // product's monographs already warned about this allergy.
+            for (JsonNode p : products.values()) {
+                String name = str(p, "ten_thuoc");
+                String ingredients = str(p, "hoat_chat_chinh");
+                if (!key(ingredients).contains(a)) continue;
+                if (productMonographs.get(str(p, "id")).stream().anyMatch(hitMonographs::contains)) continue;
+                out.add(new MedicationCheck.Conflict("ALLERGY", "HIGH", List.of(name), allergy, ingredients,
+                        "⚠ Hồ sơ của bạn ghi dị ứng " + allergy + "; thành phần của " + name
+                                + " có nhắc tới " + allergy + ". Hãy hỏi dược sĩ trước khi dùng."));
+            }
+        }
+
+        // Only the contraindications section: a condition named under side effects or
+        // indications is not a reason to stop.
+        for (String condition : conditions) {
+            List<String> terms = conditionTerms(condition);
+            for (JsonNode m : monographs.values()) {
+                String contra = str(m, "contraindications");
+                String k = key(contra);
+                String term = terms.stream().filter(k::contains).findFirst().orElse(null);
+                if (term == null) continue;
+                String name = str(m, "active_ingredient_name");
+                out.add(new MedicationCheck.Conflict("CONDITION", "CAUTION", List.of(name), condition,
+                        sentence(contra, term),
+                        "⚠ Hồ sơ của bạn ghi " + condition + "; phần chống chỉ định của chuyên luận " + name
+                                + " có nhắc tới bệnh này. Hãy hỏi dược sĩ trước khi dùng."));
+            }
+        }
+
+        // Every pair, not just pairs with the newest drug (DFOI-60's DoD).
+        List<JsonNode> found = new ArrayList<>(monographs.values());
+        for (int i = 0; i < found.size(); i++) {
+            for (int j = i + 1; j < found.size(); j++) {
+                String a = str(found.get(i), "active_ingredient_name");
+                String b = str(found.get(j), "active_ingredient_name");
+                String evidence;
+                if (interactionNames(found.get(i), b)) evidence = sentence(str(found.get(i), "interactions"), key(b));
+                else if (interactionNames(found.get(j), a)) evidence = sentence(str(found.get(j), "interactions"), key(a));
+                else continue;
+                out.add(new MedicationCheck.Conflict("INTERACTION", "CAUTION", List.of(a, b), null, evidence,
+                        "⚠ Chuyên luận " + a + " và " + b
+                                + " có nhắc tương tác với nhau. Hãy hỏi dược sĩ trước khi dùng chung."));
+            }
+        }
+        return out;
+    }
+
+    /** The trace line for a conflict: {@code check_allergy Penicillin ↔ Amoxicilin → HIGH}. */
+    static String step(MedicationCheck.Conflict c) {
+        String pair = switch (c.type()) {
+            case "INTERACTION" -> "check_interaction " + c.drugs().get(0) + " ↔ " + c.drugs().get(1);
+            case "CONDITION" -> "check_condition " + c.about() + " ↔ " + c.drugs().get(0);
+            default -> "check_allergy " + c.about() + " ↔ " + c.drugs().get(0);
+        };
+        return pair + " → " + c.risk();
+    }
+
+    // ponytail: two synonyms, the pair people and monographs spell differently most often.
+    // Add a row when a real profile misses.
+    private static final Map<String, String> CONDITION_SYNONYMS = Map.of(
+            "tiểu đường", "đái tháo đường",
+            "cao huyết áp", "tăng huyết áp");
+
+    /** The condition and how monographs spell it, through {@link #key}; nothing under 4 letters. */
+    static List<String> conditionTerms(String condition) {
+        String c = key(condition);
+        if (c.length() < 4) return List.of();
+        List<String> terms = new ArrayList<>(List.of(c));
+        CONDITION_SYNONYMS.forEach((said, written) -> {
+            if (c.contains(key(said))) terms.add(key(written));
+        });
+        return terms;
+    }
+
+    /** The sentence of {@code text} whose {@link #key} contains {@code term}, cut at 300 characters. */
+    static String sentence(String text, String term) {
+        for (String s : text.split("(?<=[.;!?])\\s+|\\n+")) {
+            if (key(s).contains(term)) {
+                String t = s.trim();
+                return t.length() <= 300 ? t : t.substring(0, 299) + "…";
+            }
+        }
+        return "";
+    }
+
+    /**
      * Monograph names the answer mentions with nothing behind them. A name is
      * grounded if it was looked up, or if retrieved monograph text names it (an
      * interaction the model is quoting), or if it is one of the user's own
@@ -228,10 +303,27 @@ public final class Verifier {
      * {@code {name | agent, severity}} objects — the same shapes S09 reads.
      */
     public static List<String> allergies(HealthProfile profile) {
+        return entries(profile, "allergies");
+    }
+
+    /** {@code medical_data.chronic_conditions}, or {@code chronic} from before S09 renamed it — as S09 reads it. */
+    public static List<String> conditions(HealthProfile profile) {
+        return entries(profile, "chronic_conditions", "chronic");
+    }
+
+    /** Names under the first of {@code keys} that is present, in the shapes {@link #allergies} describes. */
+    private static List<String> entries(HealthProfile profile, String... keys) {
         if (profile == null || !(profile.medicalData() instanceof Map<?, ?> data)) return List.of();
-        if (!(data.get("allergies") instanceof List<?> entries)) return List.of();
+        Object raw = null;
+        for (String k : keys) {
+            if (data.containsKey(k)) {
+                raw = data.get(k);
+                break;
+            }
+        }
+        if (!(raw instanceof List<?> list)) return List.of();
         List<String> out = new ArrayList<>();
-        for (Object entry : entries) {
+        for (Object entry : list) {
             Object name = entry instanceof Map<?, ?> m ? (m.get("name") != null ? m.get("name") : m.get("agent")) : entry;
             if (name != null && !name.toString().isBlank()) out.add(name.toString().trim());
         }
@@ -262,7 +354,7 @@ public final class Verifier {
         return key(plain);
     }
 
-    static String max(String a, String b) {
+    public static String max(String a, String b) {
         return RISKS.indexOf(a) >= RISKS.indexOf(b) ? a : b;
     }
 
