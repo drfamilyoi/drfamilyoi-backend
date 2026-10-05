@@ -14,8 +14,8 @@ import tools.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Backs {@code POST /family/invites/{id}/notify}: the push that tells someone they have a family
@@ -33,11 +33,13 @@ public class FamilyInviteService {
     static final Duration RESEND = Duration.ofMinutes(10);
     public static final String CHANNEL = "family_invites";
     public static final String TYPE = "FAMILY_INVITE";
+    private static final Pattern UUID_TEXT =
+            Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private final SupabaseClients supabase;
     private final FcmClient fcm;
-    // ponytail: per-instance memory — a restart or a second instance lets one extra push through.
-    // A column on family_invites if that ever matters.
+    // caller>invitee → last push. ponytail: per-instance memory — a restart or a second instance lets one
+    // extra push through. A column on family_invites if that ever matters.
     private final Map<String, Instant> lastSent = new ConcurrentHashMap<>();
 
     public FamilyInviteService(SupabaseClients supabase, FcmClient fcm) {
@@ -51,28 +53,33 @@ public class FamilyInviteService {
      *         on their S11 either way.
      */
     public boolean notifyInvitee(Jwt jwt, String inviteId) {
-        try {
-            UUID.fromString(inviteId);
-        } catch (IllegalArgumentException e) {
-            throw HttpError.badRequest("invalid invite id");
-        }
+        // UUID.fromString alone takes "1-2-3-4-5", which PostgREST then rejects as a 500.
+        if (!UUID_TEXT.matcher(inviteId).matches()) throw HttpError.badRequest("invalid invite id");
         String caller = jwt.getSubject();
+        Instant now = Instant.now();
         JsonNode rows = supabase.asUser(jwt).get()
                 .uri(u -> u.path("/rest/v1/family_invites")
                         .queryParam("select", "invitee_id")
                         .queryParam("id", "eq." + inviteId)
                         .queryParam("caregiver_id", "eq." + caller)
                         .queryParam("status", "eq.pending")
+                        .queryParam("expires_at", "gt." + now)   // my_family_invites() hides expired ones too
                         .build())
                 .retrieve().body(JsonNode.class);
         String invitee = rows != null && rows.size() == 1 ? rows.get(0).path("invitee_id").asString("") : "";
-        // Not theirs, not pending, or a code/QR invite with nobody to ring.
+        // Not theirs, not pending, expired, or a code/QR invite with nobody to ring.
         if (invitee.isBlank()) throw new HttpError(HttpStatus.NOT_FOUND, "invite not found");
 
-        Instant now = Instant.now();
-        Instant previous = lastSent.get(inviteId);
-        if (previous != null && previous.plus(RESEND).isAfter(now)) return false;
-        lastSent.put(inviteId, now);
+        // Keyed on who rings whom, not the invite: before 045 a caller could insert invite rows of their own.
+        boolean[] won = {false};
+        lastSent.compute(caller + ">" + invitee, (k, previous) -> {
+            if (previous != null && previous.plus(RESEND).isAfter(now)) return previous;
+            won[0] = true;
+            return now;
+        });
+        if (!won[0]) return false;
+        // ponytail: O(n) sweep per push; household scale. A scheduled cleanup if it ever shows up.
+        lastSent.values().removeIf(t -> t.plus(RESEND).isBefore(now));
 
         try {
             JsonNode users = supabase.asAdmin().get()

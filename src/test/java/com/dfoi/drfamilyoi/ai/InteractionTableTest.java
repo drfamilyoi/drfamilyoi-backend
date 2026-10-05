@@ -11,7 +11,6 @@ import java.util.List;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.client.ExpectedCount.once;
-import static org.springframework.test.web.client.ExpectedCount.twice;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
@@ -39,15 +38,15 @@ class InteractionTableTest {
     }
 
     @Test
-    void anEmptyTableIsAskedAgainNextTime() {
+    void anEmptyTableIsNotAskedOnEveryRequest() {
         RestClient.Builder builder = RestClient.builder().baseUrl("https://example.supabase.co");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-        server.expect(twice(), requestTo(startsWith(URL))).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(URL))).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         RestClient db = builder.build();
         InteractionTable table = new InteractionTable();
 
         assertEquals(List.of(), table.pairs(db));
-        assertEquals(List.of(), table.pairs(db));
+        assertEquals(List.of(), table.pairs(db));   // within RETRY_MS: no second request
         server.verify();
     }
 
@@ -58,8 +57,10 @@ class InteractionTableTest {
         server.expect(once(), requestTo(startsWith(URL))).andRespond(withStatus(HttpStatus.NOT_FOUND)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"code\": \"42P01\", \"message\": \"relation \\\"public.drug_interactions\\\" does not exist\"}"));
+        InteractionTable table = new InteractionTable();
 
-        assertEquals(List.of(), new InteractionTable().pairs(builder.build()));
+        assertEquals(List.of(), table.pairs(builder.build()));
+        assertEquals(List.of(), table.pairs(builder.build()));   // one failing request, one log line, not one per check
         server.verify();
     }
 }

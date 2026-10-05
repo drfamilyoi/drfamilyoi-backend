@@ -38,7 +38,9 @@ public final class CuratedInteractions {
                 if (a == null) continue;
                 for (int j = 0; j < items.size(); j++) {
                     String b = j == i ? null : match(items.get(j), pair.drugsB());
-                    if (b == null || a.equals(b) || !seen.add(pair.id() + "|" + a + "|" + b)) continue;
+                    if (b == null || a.equals(b)) continue;
+                    // Unordered: a row listing the same names on both sides must not warn twice.
+                    if (!seen.add(pair.id() + "|" + (a.compareTo(b) < 0 ? a + "|" + b : b + "|" + a))) continue;
                     out.add(new MedicationCheck.Conflict("INTERACTION", pair.severity(), List.of(a, b), null, "",
                             "⚠ " + a + " + " + b + ": " + text(pair), pair.source()));
                 }

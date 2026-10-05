@@ -53,7 +53,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class FamilyControllerTest {
 
     static final String CAREGIVER = "00000000-0000-0000-0000-00000000000a";
-    static final String INVITEE = "00000000-0000-0000-0000-00000000000b";
     static final String INVITES = "https://example.supabase.co/rest/v1/family_invites";
     static final String USERS = "https://example.supabase.co/rest/v1/users";
 
@@ -86,20 +85,21 @@ class FamilyControllerTest {
     }
 
     private static String invite() {
-        return UUID.randomUUID().toString();   // the resend memory is per invite id
+        return UUID.randomUUID().toString();   // fresh ids: the resend memory outlives each test
     }
 
     @Test
     void ringsTheInviteeOfTheCallersOwnPendingInvite() throws Exception {
-        String id = invite();
+        String id = invite(), invitee = invite();
         MockRestServiceServer server = postgrest();
         server.expect(once(), requestTo(startsWith(INVITES)))
                 .andExpect(queryParam("id", "eq." + id))
                 .andExpect(queryParam("caregiver_id", "eq." + CAREGIVER))
                 .andExpect(queryParam("status", "eq.pending"))
-                .andRespond(withSuccess("[{\"invitee_id\": \"" + INVITEE + "\"}]", MediaType.APPLICATION_JSON));
+                .andExpect(queryParam("expires_at", startsWith("gt.")))
+                .andRespond(withSuccess("[{\"invitee_id\": \"" + invitee + "\"}]", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(USERS)))
-                .andRespond(withSuccess("[{\"id\": \"" + INVITEE + "\", \"full_name\": \"B\", \"fcm_token\": \"tok-b\"},"
+                .andRespond(withSuccess("[{\"id\": \"" + invitee + "\", \"full_name\": \"B\", \"fcm_token\": \"tok-b\"},"
                         + "{\"id\": \"" + CAREGIVER + "\", \"full_name\": \"Mẹ Lan\", \"fcm_token\": \"tok-a\"}]",
                         MediaType.APPLICATION_JSON));
         when(fcm.send(any())).thenReturn(true);
@@ -119,12 +119,12 @@ class FamilyControllerTest {
 
     @Test
     void aSecondCallWithinTenMinutesDoesNotRingAgain() throws Exception {
-        String id = invite();
+        String id = invite(), invitee = invite();
         MockRestServiceServer server = postgrest();
         server.expect(twice(), requestTo(startsWith(INVITES)))
-                .andRespond(withSuccess("[{\"invitee_id\": \"" + INVITEE + "\"}]", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("[{\"invitee_id\": \"" + invitee + "\"}]", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(USERS)))
-                .andRespond(withSuccess("[{\"id\": \"" + INVITEE + "\", \"fcm_token\": \"tok-b\"}]", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("[{\"id\": \"" + invitee + "\", \"fcm_token\": \"tok-b\"}]", MediaType.APPLICATION_JSON));
         when(fcm.send(any())).thenReturn(true);
         String auth = signedIn();
 
@@ -133,6 +133,26 @@ class FamilyControllerTest {
         mvc.perform(post("/family/invites/" + id + "/notify").header("Authorization", auth))
                 .andExpect(status().isAccepted())
                 .andExpect(content().json("{\"sent\": false}"));
+        server.verify();
+        verify(fcm, times(1)).send(any());
+    }
+
+    /** Before 045 a caller could insert invite rows directly; many invites to one person still ring once. */
+    @Test
+    void manyInvitesToOnePersonRingOnce() throws Exception {
+        String invitee = invite();
+        MockRestServiceServer server = postgrest();
+        server.expect(org.springframework.test.web.client.ExpectedCount.times(3), requestTo(startsWith(INVITES)))
+                .andRespond(withSuccess("[{\"invitee_id\": \"" + invitee + "\"}]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(USERS)))
+                .andRespond(withSuccess("[{\"id\": \"" + invitee + "\", \"fcm_token\": \"tok-b\"}]", MediaType.APPLICATION_JSON));
+        when(fcm.send(any())).thenReturn(true);
+        String auth = signedIn();
+
+        for (int i = 0; i < 3; i++) {
+            mvc.perform(post("/family/invites/" + invite() + "/notify").header("Authorization", auth))
+                    .andExpect(status().isAccepted());
+        }
         server.verify();
         verify(fcm, times(1)).send(any());
     }
@@ -162,9 +182,13 @@ class FamilyControllerTest {
     @Test
     void anIdThatIsNotAUuidNeverReachesPostgrest() throws Exception {
         MockRestServiceServer server = postgrest();
-        mvc.perform(post("/family/invites/x,y)/notify").header("Authorization", signedIn()))
-                .andExpect(status().isBadRequest())
-                .andExpect(content().string(containsString("invalid invite id")));
+        String auth = signedIn();
+        // "1-2-3-4-5" passes UUID.fromString; PostgREST would reject it with a 500.
+        for (String bad : new String[] {"x,y)", "1-2-3-4-5"}) {
+            mvc.perform(post("/family/invites/" + bad + "/notify").header("Authorization", auth))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().string(containsString("invalid invite id")));
+        }
         server.verify();
     }
 
@@ -172,12 +196,14 @@ class FamilyControllerTest {
     void noDeviceOrABrokenSenderIsStillAccepted() throws Exception {
         String noDevice = invite(), broken = invite();
         MockRestServiceServer server = postgrest();
-        server.expect(twice(), requestTo(startsWith(INVITES)))
-                .andRespond(withSuccess("[{\"invitee_id\": \"" + INVITEE + "\"}]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(INVITES))).andExpect(queryParam("id", "eq." + noDevice))
+                .andRespond(withSuccess("[{\"invitee_id\": \"" + noDevice + "\"}]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(INVITES))).andExpect(queryParam("id", "eq." + broken))
+                .andRespond(withSuccess("[{\"invitee_id\": \"" + broken + "\"}]", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(USERS)))
-                .andRespond(withSuccess("[{\"id\": \"" + INVITEE + "\", \"fcm_token\": null}]", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("[{\"id\": \"" + noDevice + "\", \"fcm_token\": null}]", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(USERS)))
-                .andRespond(withSuccess("[{\"id\": \"" + INVITEE + "\", \"fcm_token\": \"tok-b\"}]", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("[{\"id\": \"" + broken + "\", \"fcm_token\": \"tok-b\"}]", MediaType.APPLICATION_JSON));
         when(fcm.send(any())).thenThrow(new IllegalStateException("FCM_SERVICE_ACCOUNT_JSON is not set"));
         String auth = signedIn();
 

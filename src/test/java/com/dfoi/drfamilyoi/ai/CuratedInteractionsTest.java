@@ -53,6 +53,15 @@ class CuratedInteractionsTest {
     }
 
     @Test
+    void aRowWithTheSameNamesOnBothSidesWarnsOnce() {
+        CuratedPair nsaids = new CuratedPair("nsaid-nsaid", List.of("Ibuprofen", "Naproxen"),
+                List.of("Ibuprofen", "Naproxen"), null, "CAUTION", "e", "a", "s", false);
+        String ibu = monograph("m-ibu", "Ibuprofen", "", "", "", "");
+        String nap = monograph("m-nap", "Naproxen", "", "", "", "");
+        assertEquals(1, CuratedInteractions.drugPairs(items(ibu, nap), List.of(nsaids)).size());
+    }
+
+    @Test
     void bothSidesInOneProductAreNoPair() {
         String combo = """
                 {"query": "Combo", "match": "product", "product": {"id": "d-1", "ten_thuoc": "Combo"},
