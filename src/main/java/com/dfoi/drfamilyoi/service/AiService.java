@@ -196,6 +196,9 @@ public class AiService {
                           Function<List<String>, JsonNode> findDrugs) {
         List<JsonNode> recheck = new ArrayList<>();
         List<String> trace = new ArrayList<>(r.trace());
+        // Live monographs include "Calci" and "Vitamin K": in an answer about foods those are
+        // nutrients, not unverified drug claims.
+        if (!r.foods().isEmpty()) known = known.stream().filter(n -> !FoodCitations.isNutrient(n)).toList();
         List<String> missed = Verifier.notLookedUp(r.text(), r.lookups(), known, allergies);
         if (!missed.isEmpty()) {
             List<String> names = missed.subList(0, Math.min(missed.size(), AgentLoop.MAX_NAMES));

@@ -40,6 +40,11 @@ public final class FoodCitations {
     private FoodCitations() {
     }
 
+    /** "Calci", "Vitamin K": names that are both a monograph and a nutrient a food answer talks about. */
+    public static boolean isNutrient(String name) {
+        return NUTRIENTS.contains(Verifier.key(name.trim()));
+    }
+
     /** @param foods every item find_foods returned this turn */
     public static AiReply attach(AiReply reply, List<JsonNode> foods) {
         String shown = Verifier.key(reply.reply());
