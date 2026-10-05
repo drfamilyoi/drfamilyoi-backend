@@ -57,4 +57,16 @@ class AiUnconfiguredTest {
                 .andExpect(content().json("{\"error\":\"ai is not configured\"}"));
         verifyNoInteractions(supabase, gemini);
     }
+
+    @Test
+    void theMedicationCheckDoesNotNeedTheKey() throws Exception {
+        when(jwtDecoder.decode(anyString())).thenReturn(
+                Jwt.withTokenValue("t").header("alg", "ES256").subject("u").claim("aud", "authenticated").build());
+        // Past the key gate: the mocked SupabaseClients hands back no RestClient, so it
+        // fails inside as a 502 — anything but the 503 above.
+        mvc.perform(post("/ai/medication-check").header("Authorization", "Bearer t")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Augmentin\"}"))
+                .andExpect(status().isBadGateway());
+        verifyNoInteractions(gemini);
+    }
 }

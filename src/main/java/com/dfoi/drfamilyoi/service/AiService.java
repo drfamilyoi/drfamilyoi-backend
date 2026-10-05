@@ -9,6 +9,7 @@ import com.dfoi.drfamilyoi.ai.SystemPrompt;
 import com.dfoi.drfamilyoi.ai.Verifier;
 import com.dfoi.drfamilyoi.dto.request.ChatMessage;
 import com.dfoi.drfamilyoi.dto.response.AiReply;
+import com.dfoi.drfamilyoi.dto.response.MedicationCheck;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -23,6 +24,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +48,7 @@ public class AiService {
     private static final Logger log = LoggerFactory.getLogger(AiService.class);
     private static final ParameterizedTypeReference<List<HealthProfile>> PROFILES = new ParameterizedTypeReference<>() {};
     static final long KNOWN_TTL_MS = 60L * 60 * 1000;
+    static final int MAX_DRUG_NAME = 200;
 
     private final AiProperties props;
     private final SupabaseClients supabase;
@@ -77,17 +80,7 @@ public class AiService {
 
         try {
             RestClient db = supabase.asUser(jwt);
-            // No row is normal (the user has not filled S09 in yet) and the prompt
-            // handles it. An actual error is not: answering a medication question
-            // while silently blind to the user's allergies is the one failure worth
-            // refusing — it is the same 502 as a provider failure, below.
-            List<HealthProfile> rows = db.get()
-                    .uri(u -> u.path("/rest/v1/health_profiles")
-                            .queryParam("select", "date_of_birth,gender,weight_kg,height_cm,medical_data")
-                            .queryParam("user_id", "eq." + jwt.getSubject())
-                            .build())
-                    .retrieve().body(PROFILES);
-            HealthProfile profile = rows == null || rows.isEmpty() ? null : rows.get(0);
+            HealthProfile profile = profile(db, jwt);
             List<String> meds = currentMeds(db, jwt);
             List<String> known = monographNames(db);
 
@@ -103,6 +96,62 @@ public class AiService {
             log.error("[ai/chat] {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "assistant unavailable");
         }
+    }
+
+    /**
+     * {@code POST /ai/medication-check} (DFOI-42, DFOI-60): the drug about to be
+     * saved — or none, for the plans alone — and every active plan go through
+     * find_drugs once, then through the verifier's conflict net with the profile's
+     * allergies and chronic conditions. No model call, so it needs no key and costs nothing.
+     */
+    public MedicationCheck checkMedication(Jwt jwt, JsonNode body) {
+        String name = body == null ? "" : body.path("name").asString("").trim();
+        if (name.length() > MAX_DRUG_NAME) throw HttpError.badRequest("name over " + MAX_DRUG_NAME + " characters");
+        try {
+            RestClient db = supabase.asUser(jwt);
+            HealthProfile profile = profile(db, jwt);
+            Set<String> names = new LinkedHashSet<>();
+            if (!name.isEmpty()) names.add(name);
+            names.addAll(currentMeds(db, jwt));
+            List<String> checked = List.copyOf(names);
+            List<JsonNode> items = new ArrayList<>();
+            if (!checked.isEmpty()) findDrugs(db, checked).forEach(items::add);
+
+            List<MedicationCheck.Conflict> conflicts =
+                    Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile));
+            String risk = "NONE";
+            for (MedicationCheck.Conflict c : conflicts) risk = Verifier.max(risk, c.risk());
+            List<String> unverified = new ArrayList<>();
+            Map<String, List<String>> ingredients = new LinkedHashMap<>();
+            for (JsonNode item : items) {
+                String query = item.path("query").asString("");
+                List<String> found = new ArrayList<>();
+                for (JsonNode m : item.path("monographs")) found.add(m.path("active_ingredient_name").asString(""));
+                ingredients.put(query, found);
+                if (found.isEmpty()) unverified.add(query);
+            }
+            return new MedicationCheck(risk, conflicts, checked, unverified, ingredients);
+        } catch (RuntimeException e) {
+            // "No conflict" while blind to the profile or the plans is the one wrong
+            // answer here, so every failed read is a 502, never an empty check.
+            log.error("[ai/medication-check] {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "check unavailable");
+        }
+    }
+
+    /**
+     * No row is normal (the user has not filled S09 in yet) and callers handle it.
+     * An actual error is not: checking medication while silently blind to the
+     * user's allergies is the one failure worth refusing, so it throws.
+     */
+    private HealthProfile profile(RestClient db, Jwt jwt) {
+        List<HealthProfile> rows = db.get()
+                .uri(u -> u.path("/rest/v1/health_profiles")
+                        .queryParam("select", "date_of_birth,gender,weight_kg,height_cm,medical_data")
+                        .queryParam("user_id", "eq." + jwt.getSubject())
+                        .build())
+                .retrieve().body(PROFILES);
+        return rows == null || rows.isEmpty() ? null : rows.get(0);
     }
 
     /**

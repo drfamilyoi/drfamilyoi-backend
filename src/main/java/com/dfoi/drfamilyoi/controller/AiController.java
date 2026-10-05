@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.dto.response.AiReply;
+import com.dfoi.drfamilyoi.dto.response.MedicationCheck;
 import com.dfoi.drfamilyoi.service.AiService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -25,5 +26,12 @@ public class AiController {
     @PostMapping("/ai/chat")
     public AiReply chat(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) JsonNode body) {
         return ai.chat(jwt, body);
+    }
+
+    /** DFOI-42 / DFOI-60: {@code {"name": "Augmentin"}} → conflicts with the profile and the active plans. */
+    @PostMapping("/ai/medication-check")
+    public MedicationCheck medicationCheck(@AuthenticationPrincipal Jwt jwt,
+                                           @RequestBody(required = false) JsonNode body) {
+        return ai.checkMedication(jwt, body);
     }
 }
