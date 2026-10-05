@@ -32,7 +32,7 @@ public final class FoodCitations {
     // Bare "kali"/"natri" is a drug salt (Losartan kali), so a nutrient word alone proves nothing.
     private static final List<String> NUTRIENTS = List.of("kali", "natri", "calci", "canxi", "vitamin k",
             "chất béo", "chất xơ", "lipid").stream().map(Verifier::key).toList();
-    private static final Pattern QUANTITY_NUTRIENT = Pattern.compile("\\d[\\d.,]*\\s*(?:mg|µg|mcg|g|kcal)\\s+(?:"
+    private static final Pattern QUANTITY_NUTRIENT = Pattern.compile("\\d[\\d.,]*\\s*(?:mg|µg|μg|ug|mcg|g|kcal)\\s+(?:"
             + String.join("|", NUTRIENTS) + ")(?!\\p{L})");
     // First words so common in a reply ("uống thuốc với nước") that they would cite "Nước cam" by accident.
     private static final Set<String> COMMON_FIRST = Set.of("nước", "thịt", "bánh", "rau", "quả");

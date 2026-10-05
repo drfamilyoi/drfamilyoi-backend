@@ -142,8 +142,24 @@ class MedicationCheckControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
                         {"risk": "NONE", "conflicts": [], "checked": ["Xyzamol"], "unverified": ["Xyzamol"],
-                         "ingredients": {"Xyzamol": []}}
+                         "ingredients": {"Xyzamol": []}, "uncheckedProfile": []}
                         """, true));
+        server.verify();
+    }
+
+    @Test
+    void tooShortProfileEntriesAreReportedNotSilentlySkipped() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[{\"medical_data\": {\"allergies\": [\"Sữa\"], \"chronic_conditions\": [\"Gan\"]}}]", "[]");
+        findDrugs(server, "[\"Warfarin\"]", "[" + WARFARIN + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"Warfarin\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("NONE"))
+                .andExpect(jsonPath("$.uncheckedProfile[0]").value("Sữa"))
+                .andExpect(jsonPath("$.uncheckedProfile[1]").value("Gan"))
+                .andExpect(jsonPath("$.uncheckedProfile.length()").value(2));
         server.verify();
     }
 
@@ -170,7 +186,7 @@ class MedicationCheckControllerTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
-                        {"risk": "NONE", "conflicts": [], "checked": [], "unverified": [], "ingredients": {}}
+                        {"risk": "NONE", "conflicts": [], "checked": [], "unverified": [], "ingredients": {}, "uncheckedProfile": []}
                         """, true));
         server.verify();   // no find_drugs call
     }
@@ -211,7 +227,7 @@ class MedicationCheckControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
                         {"risk": "NONE", "conflicts": [], "checked": ["X"], "unverified": ["X"],
-                         "ingredients": {"X": []}}
+                         "ingredients": {"X": []}, "uncheckedProfile": []}
                         """, true));
         server.verify();
     }

@@ -16,9 +16,12 @@ import java.util.Map;
  * @param unverified  checked names with no monograph behind them — nothing could be checked for these
  * @param ingredients each checked name → the monograph ingredients it resolved to, so the app can
  *                    map a conflict's ingredient names back onto its own plans (S24's matrix)
+ * @param uncheckedProfile profile allergies/conditions too short to match safely (e.g. "Gan", "Sữa") —
+ *                    nothing was checked for them; the app asks the user to write them more specifically
+ *                    ("Bệnh gan", "Sữa bò")
  */
 public record MedicationCheck(String risk, List<Conflict> conflicts, List<String> checked, List<String> unverified,
-                              Map<String, List<String>> ingredients) {
+                              Map<String, List<String>> ingredients, List<String> uncheckedProfile) {
 
     /**
      * @param type     {@code ALLERGY}, {@code CONDITION} or {@code INTERACTION}

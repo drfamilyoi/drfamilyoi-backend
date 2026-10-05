@@ -159,4 +159,11 @@ class VerifierConflictsTest {
     void sentenceSplitsOnATabAfterAFullStop() {
         assertEquals("Câu hai warfarin.", Verifier.sentence("Câu một.\tCâu hai warfarin.", Verifier.key("warfarin")));
     }
+
+    @Test
+    void uncheckedListsWhatConflictsSkips() {
+        assertEquals(List.of("Sữa", "Gan", "Gút"), Verifier.unchecked(List.of("Penicillin", "Sữa"),
+                List.of("Suy thận mạn", "Gan", "Gút", "Bệnh gan")));
+        assertEquals(List.of(), Verifier.unchecked(List.of(), List.of()));
+    }
 }

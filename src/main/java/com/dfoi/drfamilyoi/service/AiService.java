@@ -145,7 +145,8 @@ public class AiService {
                 ingredients.put(asked, found);
                 if (found.isEmpty()) unverified.add(asked);
             }
-            return new MedicationCheck(risk, conflicts, checked, unverified, ingredients);
+            return new MedicationCheck(risk, conflicts, checked, unverified, ingredients,
+                    Verifier.unchecked(Verifier.allergies(profile), Verifier.conditions(profile)));
         } catch (RuntimeException e) {
             // "No conflict" while blind to the profile or the plans is the one wrong
             // answer here, so every failed read is a 502, never an empty check.

@@ -137,6 +137,15 @@ class FoodCitationsTest {
     }
 
     @Test
+    void microgramSpellingsAreAllCaught() {
+        for (String unit : List.of("µg", "μg", "ug")) {   // U+00B5, Greek U+03BC, ascii
+            String text = "Rau cải có 250 " + unit + " vitamin K.";
+            assertEquals(text + "\n\nSố liệu dinh dưỡng trong câu trả lời chưa được đối chiếu với dữ liệu thực phẩm của DrFamilyOi.",
+                    FoodCitations.attach(reply(text), List.of()).reply());
+        }
+    }
+
+    @Test
     void aCommonFirstWordDoesNotNameTheFood() {
         AiReply before = reply("Uống thuốc với nước lọc.");
         assertSame(before, FoodCitations.attach(before, List.of(food("cam", "4", "Nước cam", "Orange juice", "C4"))));

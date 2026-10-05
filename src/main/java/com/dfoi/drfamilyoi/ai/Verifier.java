@@ -158,9 +158,7 @@ public final class Verifier {
         // Substring, not whole-word: "penicilin" has to hit "aminopenicilin".
         for (String allergy : allergies) {
             String a = key(allergy);
-            // ponytail: entries under 4 letters (sữa, cua) are skipped — they hit ordinary
-            // words in contraindication text. The model still sees them in the prompt.
-            if (a.length() < 4) continue;
+            if (tooShort(a)) continue;   // reported by unchecked()
             Set<String> hitMonographs = new LinkedHashSet<>();
             for (JsonNode m : monographs.values()) {
                 String name = str(m, "active_ingredient_name");
@@ -223,6 +221,26 @@ public final class Verifier {
             }
         }
         return out;
+    }
+
+    /**
+     * ponytail: allergy keys under 4 letters (sữa, cua) are never matched — they hit ordinary
+     * words in contraindication text. The model still sees them in the prompt.
+     */
+    private static boolean tooShort(String allergyKey) {
+        return allergyKey.length() < 4;
+    }
+
+    /**
+     * Profile entries {@link #conflicts} cannot match, as the profile spells them: allergies that
+     * are too short, then conditions with no usable term ("Gan", "Gút"). Silence there would read
+     * as "no conflict", so the caller says it.
+     */
+    public static List<String> unchecked(List<String> allergies, List<String> conditions) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String a : allergies) if (tooShort(key(a))) out.add(a);
+        for (String c : conditions) if (conditionTerms(c).isEmpty()) out.add(c);
+        return List.copyOf(out);
     }
 
     /** The trace line for a conflict: {@code check_allergy Penicillin ↔ Amoxicilin → HIGH}. */
