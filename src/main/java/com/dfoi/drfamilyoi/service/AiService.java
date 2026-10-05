@@ -2,10 +2,13 @@ package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.ai.AgentLoop;
 import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.CuratedInteractions;
+import com.dfoi.drfamilyoi.ai.CuratedPair;
 import com.dfoi.drfamilyoi.ai.CurrentPlan;
 import com.dfoi.drfamilyoi.ai.FoodCitations;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.HealthProfile;
+import com.dfoi.drfamilyoi.ai.InteractionTable;
 import com.dfoi.drfamilyoi.ai.ScheduleVerifier;
 import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.ai.SystemPrompt;
@@ -59,6 +62,7 @@ public class AiService {
     private final SpendCap cap;
     private final GeminiClient gemini;
     private final ObjectMapper json;
+    private final InteractionTable interactions;
 
     // ponytail: per-instance cache, refreshed hourly — a new monograph reaches the
     // verifier's name scan within the hour. Two requests racing a refresh both fetch;
@@ -66,12 +70,14 @@ public class AiService {
     private volatile List<String> knownNames;
     private volatile long knownAt;
 
-    public AiService(AiProperties props, SupabaseClients supabase, SpendCap cap, GeminiClient gemini, ObjectMapper json) {
+    public AiService(AiProperties props, SupabaseClients supabase, SpendCap cap, GeminiClient gemini, ObjectMapper json,
+                     InteractionTable interactions) {
         this.props = props;
         this.supabase = supabase;
         this.cap = cap;
         this.gemini = gemini;
         this.json = json;
+        this.interactions = interactions;
     }
 
     public AiReply chat(Jwt jwt, JsonNode body) {
@@ -88,10 +94,12 @@ public class AiService {
             List<CurrentPlan> plans = currentPlans(db, jwt);
             List<String> meds = names(plans);
             List<String> known = monographNames(db);
+            List<CuratedPair> curated = interactions.pairs(db);
 
             AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, plans, json), messages, meds,
                     names -> findDrugs(db, names), names -> rpc(db, "find_foods", names));
-            AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
+            AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names), curated);
+            reply = foodNotes(reply, r.foods(), meds, curated, names -> findDrugs(db, names));
             reply = FoodCitations.attach(reply, r.foods());
             reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
             // ponytail: log only, the reply still ships so injection tests see the leak. Block here if it ever matters.
@@ -122,6 +130,7 @@ public class AiService {
         try {
             RestClient db = supabase.asUser(jwt);
             HealthProfile profile = profile(db, jwt);
+            List<CuratedPair> curated = interactions.pairs(db);
             Set<String> names = new LinkedHashSet<>();
             if (!name.isEmpty()) names.add(name);
             names.addAll(names(currentPlans(db, jwt)));
@@ -130,7 +139,8 @@ public class AiService {
             if (!checked.isEmpty()) findDrugs(db, checked).forEach(items::add);
 
             List<MedicationCheck.Conflict> conflicts =
-                    Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile));
+                    Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile), curated);
+            List<MedicationCheck.Conflict> foods = CuratedInteractions.foodNotes(items, null, curated);
             if (!name.isEmpty()) {
                 // S19 → S23 is about the drug being saved: the plans' own pairs were shown by S24.
                 // A conflict touches it by an ingredient of its monographs or, for a product
@@ -143,6 +153,7 @@ public class AiService {
                 }
                 mine.remove("");
                 conflicts = conflicts.stream().filter(c -> c.drugs().stream().anyMatch(mine::contains)).toList();
+                foods = foods.stream().filter(c -> c.drugs().stream().anyMatch(mine::contains)).toList();
             }
             String risk = "NONE";
             for (MedicationCheck.Conflict c : conflicts) risk = Verifier.max(risk, c.risk());
@@ -160,7 +171,7 @@ public class AiService {
                 if (found.isEmpty()) unverified.add(asked);
             }
             return new MedicationCheck(risk, conflicts, checked, unverified, ingredients,
-                    Verifier.unchecked(Verifier.allergies(profile), Verifier.conditions(profile)));
+                    Verifier.unchecked(Verifier.allergies(profile), Verifier.conditions(profile)), foods);
         } catch (RuntimeException e) {
             // "No conflict" while blind to the profile or the plans is the one wrong
             // answer here, so every failed read is a 502, never an empty check.
@@ -194,6 +205,12 @@ public class AiService {
      */
     public static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
                           Function<List<String>, JsonNode> findDrugs) {
+        return verify(r, allergies, known, findDrugs, List.of());
+    }
+
+    /** {@link #verify} with migration 044's curated pairs in the conflict net. */
+    public static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
+                          Function<List<String>, JsonNode> findDrugs, List<CuratedPair> curated) {
         List<JsonNode> recheck = new ArrayList<>();
         List<String> trace = new ArrayList<>(r.trace());
         // Live monographs include "Calci" and "Vitamin K": in an answer about foods those are
@@ -206,7 +223,22 @@ public class AiService {
             found.forEach(recheck::add);
             trace.add(AgentLoop.traceLine("find_drugs (kiểm lại)", names, found));
         }
-        return Verifier.verify(r.text(), r.risk(), r.lookups(), recheck, allergies, known, trace, r.addedMeds());
+        return Verifier.verify(r.text(), r.risk(), r.lookups(), recheck, allergies, known, trace, r.addedMeds(), curated);
+    }
+
+    /**
+     * Curated food pairs (044) between the foods this turn looked up and the user's active plans:
+     * "ăn rau cải được không" while on Warfarin gets the vitamin K line, whatever the model said.
+     * Code, not the model, decides — like the allergy net. One find_drugs call, only when a looked-up
+     * food carries a tag some pair is about; a failure is the caller's 502.
+     */
+    public static AiReply foodNotes(AiReply reply, List<JsonNode> foods, List<String> meds, List<CuratedPair> curated,
+                                    Function<List<String>, JsonNode> findDrugs) {
+        Set<String> tags = CuratedInteractions.foodTags(foods);
+        if (meds.isEmpty() || curated.stream().noneMatch(p -> p.foodTag() != null && tags.contains(p.foodTag()))) return reply;
+        List<JsonNode> items = new ArrayList<>();
+        findDrugs.apply(meds).forEach(items::add);
+        return CuratedInteractions.attachFoodNotes(reply, CuratedInteractions.foodNotes(items, tags, curated));
     }
 
     /**

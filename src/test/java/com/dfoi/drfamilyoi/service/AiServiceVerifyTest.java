@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.ai.AgentLoop;
+import com.dfoi.drfamilyoi.ai.CuratedPair;
 import com.dfoi.drfamilyoi.dto.response.AiReply;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -9,6 +10,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,6 +46,37 @@ class AiServiceVerifyTest {
         });
         assertEquals(List.of(), r.unverified());
         assertEquals(List.of(), rechecked);
+    }
+
+    static final JsonNode SPINACH = JSON.readTree("""
+            {"query": "rau muống", "match": "food", "food": {"code": "1", "name_vi": "Rau muống, tươi",
+              "tags": ["giau_kali", "giau_vitamin_k"], "citation": "Viện Dinh dưỡng"}}
+            """);
+    static final CuratedPair VKA_VITAMIN_K = new CuratedPair("vka-vitamin-k", List.of("Warfarin"), List.of(),
+            "giau_vitamin_k", "CAUTION", "Rau giàu vitamin K làm giảm tác dụng.", "Ăn đều mỗi ngày.", "Coumadin, FDA", false);
+
+    @Test
+    void aTaggedFoodAgainstAnActivePlanGetsItsLineFromCode() {
+        List<List<String>> looked = new ArrayList<>();
+        AiReply reply = new AiReply("Rau muống tốt cho sức khoẻ.", "NONE", List.of(), List.of(), List.of(), List.of());
+        AiReply r = AiService.foodNotes(reply, List.of(SPINACH), List.of("Warfarin"), List.of(VKA_VITAMIN_K), names -> {
+            looked.add(names);
+            return JSON.createArrayNode().add(WARFARIN);
+        });
+        assertEquals(List.of(List.of("Warfarin")), looked);
+        assertTrue(r.reply().contains("⚠ Đang dùng Warfarin: Rau giàu vitamin K"), r.reply());
+        assertEquals("CAUTION", r.risk());
+    }
+
+    @Test
+    void noTaggedFoodOrNoPlanCostsNoLookup() {
+        AiReply reply = new AiReply("Ổn.", "NONE", List.of(), List.of(), List.of(), List.of());
+        Function<List<String>, JsonNode> never = names -> {
+            throw new AssertionError("find_drugs called for " + names);
+        };
+        assertEquals(reply, AiService.foodNotes(reply, List.of(BROCCOLI), List.of("Warfarin"), List.of(VKA_VITAMIN_K), never));
+        assertEquals(reply, AiService.foodNotes(reply, List.of(SPINACH), List.of(), List.of(VKA_VITAMIN_K), never));
+        assertEquals(reply, AiService.foodNotes(reply, List.of(SPINACH), List.of("Warfarin"), List.of(), never));
     }
 
     @Test

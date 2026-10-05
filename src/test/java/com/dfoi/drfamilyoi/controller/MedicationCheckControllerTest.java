@@ -1,7 +1,9 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.CuratedPair;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
+import com.dfoi.drfamilyoi.ai.InteractionTable;
 import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.service.AiService;
@@ -23,6 +25,8 @@ import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
+
+import java.util.List;
 
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
@@ -58,6 +62,8 @@ class MedicationCheckControllerTest {
     SupabaseClients supabase;
     @MockitoBean
     GeminiClient gemini;
+    @MockitoBean
+    InteractionTable interactions;
 
     static final String AUGMENTIN = """
             {"query": "Augmentin", "match": "product",
@@ -175,6 +181,32 @@ class MedicationCheckControllerTest {
     }
 
     @Test
+    void curatedPairsCarryTheirSeverityAndFoodsNeverRaiseTheRisk() throws Exception {
+        when(interactions.pairs(any())).thenReturn(List.of(
+                new CuratedPair("vka-nsaid", List.of("Warfarin"), List.of("Aspirin"), null, "HIGH",
+                        "Tăng nguy cơ chảy máu.", "Hỏi bác sĩ.", "Coumadin, FDA", false),
+                new CuratedPair("vka-vitamin-k", List.of("Warfarin"), List.of(), "giau_vitamin_k", "CAUTION",
+                        "Rau giàu vitamin K làm giảm tác dụng.", "Ăn đều.", "Coumadin, FDA", false)));
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", "[{\"custom_medicine_name\": \"Aspirin\", \"commercial_drugs\": null}]");
+        findDrugs(server, "[\"Warfarin\", \"Aspirin\"]", "[" + WARFARIN_ASPIRIN + "," + ASPIRIN + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"Warfarin\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("HIGH"))
+                // Warfarin's monograph names aspirin too; the curated line replaces it.
+                .andExpect(jsonPath("$.conflicts.length()").value(1))
+                .andExpect(jsonPath("$.conflicts[0].risk").value("HIGH"))
+                .andExpect(jsonPath("$.conflicts[0].source").value("Coumadin, FDA"))
+                .andExpect(jsonPath("$.foods.length()").value(1))
+                .andExpect(jsonPath("$.foods[0].type").value("FOOD"))
+                .andExpect(jsonPath("$.foods[0].drugs[0]").value("Warfarin"))
+                .andExpect(jsonPath("$.foods[0].about").value("giau_vitamin_k"));
+        server.verify();
+    }
+
+    @Test
     void checksTheNewDrugWithEveryActivePlan() throws Exception {
         MockRestServiceServer server = postgrest();
         reads(server, "[{\"medical_data\": {\"allergies\": [\"Penicillin\"]}}]",
@@ -192,6 +224,8 @@ class MedicationCheckControllerTest {
                 .andExpect(jsonPath("$.conflicts[1].type").value("INTERACTION"))
                 .andExpect(jsonPath("$.conflicts[1].drugs[1]").value("Warfarin"))
                 .andExpect(jsonPath("$.conflicts[1].evidence").value("Dùng cùng warfarin có thể làm tăng INR."))
+                .andExpect(jsonPath("$.conflicts[1].source").doesNotExist())
+                .andExpect(jsonPath("$.foods").isEmpty())
                 .andExpect(jsonPath("$.unverified").isEmpty())
                 .andExpect(jsonPath("$.ingredients.Augmentin[0]").value("Amoxicilin"))
                 .andExpect(jsonPath("$.ingredients.Warfarin[0]").value("Warfarin"));
@@ -210,7 +244,7 @@ class MedicationCheckControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
                         {"risk": "NONE", "conflicts": [], "checked": ["Xyzamol"], "unverified": ["Xyzamol"],
-                         "ingredients": {"Xyzamol": []}, "uncheckedProfile": []}
+                         "ingredients": {"Xyzamol": []}, "uncheckedProfile": [], "foods": []}
                         """, true));
         server.verify();
     }
@@ -254,7 +288,7 @@ class MedicationCheckControllerTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
-                        {"risk": "NONE", "conflicts": [], "checked": [], "unverified": [], "ingredients": {}, "uncheckedProfile": []}
+                        {"risk": "NONE", "conflicts": [], "checked": [], "unverified": [], "ingredients": {}, "uncheckedProfile": [], "foods": []}
                         """, true));
         server.verify();   // no find_drugs call
     }
@@ -295,7 +329,7 @@ class MedicationCheckControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
                         {"risk": "NONE", "conflicts": [], "checked": ["X"], "unverified": ["X"],
-                         "ingredients": {"X": []}, "uncheckedProfile": []}
+                         "ingredients": {"X": []}, "uncheckedProfile": [], "foods": []}
                         """, true));
         server.verify();
     }

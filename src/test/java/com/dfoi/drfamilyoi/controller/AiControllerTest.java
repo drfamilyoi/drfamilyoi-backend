@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.ai.AiProperties;
 import com.dfoi.drfamilyoi.service.AiService;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
+import com.dfoi.drfamilyoi.ai.InteractionTable;
 import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
@@ -67,6 +68,8 @@ class AiControllerTest {
     SupabaseClients supabase;
     @MockitoBean
     GeminiClient gemini;
+    @MockitoBean
+    InteractionTable interactions;
     @Autowired
     AiService ai;
 
