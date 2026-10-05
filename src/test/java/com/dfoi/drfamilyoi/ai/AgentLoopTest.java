@@ -205,4 +205,16 @@ class AgentLoopTest {
         assertEquals("CAUTION",
                 AgentLoop.run(new ScriptedGemini(FIND, odd), "sys", ASK, List.of(), new FakeLookup()).risk());
     }
+
+    @Test
+    void theAnswersScheduleDraftComesBackUnchecked() {
+        JsonNode answer = call("answer", """
+                {"text": "Mình đã soạn sẵn lịch.", "risk": "NONE",
+                 "schedule": {"op": "create", "name": "Amoxicillin", "alarm_times": ["08:00"]}}
+                """);
+        AgentLoop.Result r = AgentLoop.run(new ScriptedGemini(FIND, answer), "sys", ASK, List.of(), new FakeLookup());
+        assertEquals("create", r.schedule().path("op").asString(""));
+        assertEquals(null, AgentLoop.run(new ScriptedGemini(FIND, ANSWER), "sys", ASK, List.of(), new FakeLookup())
+                .schedule());
+    }
 }

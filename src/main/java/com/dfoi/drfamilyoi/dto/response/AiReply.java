@@ -1,5 +1,7 @@
 package com.dfoi.drfamilyoi.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.List;
 
 /**
@@ -13,9 +15,16 @@ import java.util.List;
  * @param unverified drug names in the reply with nothing looked up behind them
  * @param actions    {@code ASK_PHARMACIST} when the client should offer the pharmacist chip
  * @param trace      one line per step — S30's "Nhật ký agent"
+ * @param schedule   a reminder the user asked for, checked by {@link com.dfoi.drfamilyoi.ai.ScheduleVerifier}; absent otherwise
  */
 public record AiReply(String reply, String risk, List<Citation> citations, List<String> unverified,
-                      List<String> actions, List<String> trace) {
+                      List<String> actions, List<String> trace,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) ScheduleDraft schedule) {
+
+    public AiReply(String reply, String risk, List<Citation> citations, List<String> unverified,
+                   List<String> actions, List<String> trace) {
+        this(reply, risk, citations, unverified, actions, trace, null);
+    }
 
     /** @param type {@code monograph} or {@code drug} */
     public record Citation(String type, String id, String label) {

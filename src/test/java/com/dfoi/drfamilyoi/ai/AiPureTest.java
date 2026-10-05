@@ -98,8 +98,10 @@ class AiPureTest {
 
     @Test
     void systemPromptListsCurrentMedsOrSaysItCannotSeeThem() {
-        assertTrue(SystemPrompt.build(null, List.of("Metformin 500mg"), JSON)
-                .contains("Thuốc đang dùng (theo app): Metformin 500mg"));
+        CurrentPlan metformin = new CurrentPlan("p-1", "Metformin 500mg", "1 viên (Viên nén)", "Bữa ăn: Sau ăn",
+                List.of("08:00", "20:00"));
+        assertTrue(SystemPrompt.build(null, List.of(metformin), JSON).contains("Thuốc đang dùng (theo app):\n"
+                + "- Metformin 500mg · 1 viên (Viên nén) · 08:00, 20:00 · Bữa ăn: Sau ăn (mã lịch: p-1)"));
         // Empty is "unknown", never "takes nothing": medication_plans has no policy yet.
         assertTrue(SystemPrompt.build(null, List.of(), JSON).contains("App chưa có danh sách thuốc đang dùng"));
     }
@@ -130,5 +132,13 @@ class AiPureTest {
         assertFalse(prompt.contains("người lớn tuổi"));
         assertTrue(prompt.contains("Gọi người dùng là \"bạn\""));
         assertTrue(prompt.contains("Không viết thơ"));
+    }
+
+    @Test
+    void systemPromptDraftsSchedulesWithoutClaimingToSaveAndExplainsPlansOneByOne() {
+        String prompt = SystemPrompt.build(null, List.of(), JSON);
+        assertTrue(prompt.contains("điền schedule trong answer"));
+        assertTrue(prompt.contains("Không bao giờ nói là đã lưu"));
+        assertTrue(prompt.contains("giải thích lần lượt từng thuốc"));
     }
 }

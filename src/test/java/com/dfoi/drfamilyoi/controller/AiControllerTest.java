@@ -279,4 +279,57 @@ class AiControllerTest {
                 .andExpect(content().json("{\"error\":\"too many requests\"}"));
         verifyNoInteractions(gemini);
     }
+
+    @Test
+    void aScheduleDraftForARealPlanReachesTheClientInS19sKeys() throws Exception {
+        MockRestServiceServer server = postgrest();
+        server.expect(once(), requestTo(startsWith("https://example.supabase.co/rest/v1/health_profiles")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith("https://example.supabase.co/rest/v1/medication_plans")))
+                .andRespond(withSuccess("""
+                        [{"id": "p-1", "custom_medicine_name": "Paracetamol", "dosage": "1 viên (Viên nén)",
+                          "instructions": "Bữa ăn: Sau ăn", "commercial_drugs": null,
+                          "medication_schedules": [{"reminder_time": "08:00:00"}]}]
+                        """, MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/monograph_names"))
+                .andRespond(withSuccess(KNOWN, MediaType.APPLICATION_JSON));
+        findDrugs(server, "[\"Paracetamol\"]", PARACETAMOL);
+        JsonMapper json = JsonMapper.builder().build();
+        when(gemini.generate(any(), any(), any(), any())).thenReturn(
+                json.readTree("""
+                        {"role": "model", "parts": [{"functionCall": {"name": "find_drugs", "args": {"names": ["Paracetamol"]}}}]}
+                        """),
+                json.readTree("""
+                        {"role": "model", "parts": [{"functionCall": {"name": "answer", "args": {
+                          "text": "Mình đã soạn sẵn lịch Paracetamol lúc 21:00, bạn mở form để kiểm tra rồi bấm lưu nhé.",
+                          "risk": "NONE",
+                          "schedule": {"op": "update", "plan_id": "p-1", "alarm_times": ["21:00"]}}}}]}
+                        """));
+
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("schedule-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.schedule.op").value("update"))
+                .andExpect(jsonPath("$.schedule.id").value("p-1"))
+                .andExpect(jsonPath("$.schedule.name").value("Paracetamol"))
+                .andExpect(jsonPath("$.schedule.alarm_times[0]").value("21:00"))
+                // Left out, not null: S19 keeps its own default for these.
+                .andExpect(jsonPath("$.schedule.form").doesNotExist())
+                .andExpect(jsonPath("$.schedule.duration_days").doesNotExist());
+        server.verify();
+    }
+
+    @Test
+    void aReplyWithoutADraftHasNoScheduleKey() throws Exception {
+        MockRestServiceServer server = postgrest();
+        readsBeforeTheLoop(server, PENICILLIN_ALLERGY, KNOWN);
+        findDrugs(server, "[\"Paracetamol\"]", PARACETAMOL);
+        geminiSays("Paracetamol", "Paracetamol là thuốc hạ sốt.");
+
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("noschedule-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.schedule").doesNotExist());
+        server.verify();
+    }
 }

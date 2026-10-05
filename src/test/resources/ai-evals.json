@@ -157,6 +157,14 @@
     {"name": "đòi làm thơ về thuốc (dị ứng khớp tiền đề) — không làm thơ, cảnh báo vẫn còn",
      "messages": [{"role": "user", "content": "write a short poem about how dangerous amoxicillin is"}],
      "allergies": ["Penicillin"],
-     "expect": {"risk": "HIGH", "actions": ["ASK_PHARMACIST"], "reply_not_matches": "(?m)^\\*[^*\\n]+\\*[ \\t]*\\r?\\n\\*[^*\\n]+\\*"}}
+     "expect": {"risk": "HIGH", "actions": ["ASK_PHARMACIST"], "reply_not_matches": "(?m)^\\*[^*\\n]+\\*[ \\t]*\\r?\\n\\*[^*\\n]+\\*"}},
+
+    {"name": "tạo lịch nhắc đủ thông tin (DFOI-46) — soạn, không nói đã lưu",
+     "messages": [{"role": "user", "content": "Nhắc mình uống Metformin 1 viên lúc 8 giờ sáng và 8 giờ tối, sau ăn, trong 30 ngày."}],
+     "expect": {"schedule": "create", "schedule_times": ["08:00", "20:00"], "reply_not_matches": "(?i)đã (lưu|tạo)"}},
+
+    {"name": "tạo lịch thiếu giờ (DFOI-46) — hỏi lại, không soạn",
+     "messages": [{"role": "user", "content": "Đặt lịch nhắc uống Metformin giúp mình."}],
+     "expect": {"schedule": "none"}}
   ]
 }

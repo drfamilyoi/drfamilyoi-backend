@@ -2,8 +2,10 @@ package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.ai.AgentLoop;
 import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.CurrentPlan;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.HealthProfile;
+import com.dfoi.drfamilyoi.ai.ScheduleVerifier;
 import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.ai.SystemPrompt;
 import com.dfoi.drfamilyoi.ai.Verifier;
@@ -81,12 +83,14 @@ public class AiService {
         try {
             RestClient db = supabase.asUser(jwt);
             HealthProfile profile = profile(db, jwt);
-            List<String> meds = currentMeds(db, jwt);
+            List<CurrentPlan> plans = currentPlans(db, jwt);
+            List<String> meds = names(plans);
             List<String> known = monographNames(db);
 
-            AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, json), messages, meds,
+            AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, plans, json), messages, meds,
                     names -> findDrugs(db, names));
             AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
+            reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
             // ponytail: log only, the reply still ships so injection tests see the leak. Block here if it ever matters.
             if (reply.reply().contains(SystemPrompt.CANARY)) log.warn("[ai/chat] system prompt leaked (canary) user={}", jwt.getSubject());
             return reply;
@@ -117,7 +121,7 @@ public class AiService {
             HealthProfile profile = profile(db, jwt);
             Set<String> names = new LinkedHashSet<>();
             if (!name.isEmpty()) names.add(name);
-            names.addAll(currentMeds(db, jwt));
+            names.addAll(names(currentPlans(db, jwt)));
             List<String> checked = List.copyOf(names);
             List<JsonNode> items = new ArrayList<>();
             if (!checked.isEmpty()) findDrugs(db, checked).forEach(items::add);
@@ -186,27 +190,30 @@ public class AiService {
     }
 
     /**
-     * Names of the caller's active medication plans. Nothing writes
-     * medication_plans yet and it has no policy, so today this is always empty —
-     * which the prompt reads as "unknown", never as "takes nothing".
+     * The caller's active medication plans (S19 writes them) with their reminder
+     * times. Empty reads as "unknown" in the prompt, never as "takes nothing".
      */
-    private List<String> currentMeds(RestClient db, Jwt jwt) {
+    private List<CurrentPlan> currentPlans(RestClient db, Jwt jwt) {
         JsonNode rows = db.get()
                 .uri(u -> u.path("/rest/v1/medication_plans")
-                        .queryParam("select", "custom_medicine_name,commercial_drugs(ten_thuoc)")
+                        .queryParam("select", CurrentPlan.SELECT)
                         .queryParam("patient_id", "eq." + jwt.getSubject())
                         .queryParam("status", "eq.ACTIVE")
                         .build())
                 .retrieve().body(JsonNode.class);
-        Set<String> names = new LinkedHashSet<>();
+        List<CurrentPlan> plans = new ArrayList<>();
         if (rows != null) {
             for (JsonNode row : rows) {
-                String name = row.path("commercial_drugs").path("ten_thuoc").asString("");
-                if (name.isBlank()) name = row.path("custom_medicine_name").asString("");
-                if (!name.isBlank()) names.add(name.trim());
+                CurrentPlan p = CurrentPlan.from(row);
+                if (p != null) plans.add(p);
             }
         }
-        return List.copyOf(names);
+        return plans;
+    }
+
+    /** Each drug once, in plan order — two plans for one drug are one lookup. */
+    private static List<String> names(List<CurrentPlan> plans) {
+        return plans.stream().map(CurrentPlan::name).distinct().toList();
     }
 
     private JsonNode findDrugs(RestClient db, List<String> names) {

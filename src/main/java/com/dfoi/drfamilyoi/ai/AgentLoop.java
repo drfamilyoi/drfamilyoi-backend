@@ -44,7 +44,19 @@ public final class AgentLoop {
                "parameters": {"type": "object",
                  "properties": {
                    "text": {"type": "string", "description": "Câu trả lời bằng tiếng Việt"},
-                   "risk": {"type": "string", "enum": ["NONE", "CAUTION", "HIGH"]}},
+                   "risk": {"type": "string", "enum": ["NONE", "CAUTION", "HIGH"]},
+                   "schedule": {"type": "object",
+                     "description": "Chỉ điền khi người dùng tự yêu cầu tạo, sửa hoặc xoá lịch nhắc uống thuốc và đã đủ thông tin. App mở form để người dùng kiểm tra rồi tự lưu.",
+                     "properties": {
+                       "op": {"type": "string", "enum": ["create", "update", "delete"]},
+                       "plan_id": {"type": "string", "description": "Mã lịch trong danh sách thuốc đang dùng; bắt buộc khi sửa hoặc xoá"},
+                       "name": {"type": "string", "description": "Tên thuốc"},
+                       "form": {"type": "string", "enum": ["Viên nén", "Viên nang", "Gói bột", "Siro / Dung dịch", "Thuốc tiêm", "Thuốc bôi / nhỏ giọt"]},
+                       "dosage_per_time": {"type": "string", "description": "Liều mỗi lần, ví dụ: 1 viên"},
+                       "alarm_times": {"type": "array", "items": {"type": "string"}, "description": "Giờ uống, dạng HH:mm"},
+                       "duration_days": {"type": "integer", "description": "Số ngày uống"},
+                       "meal_timing": {"type": "string", "enum": ["Sau ăn", "Trước ăn", "Trong khi ăn", "Trước khi ngủ", "Không phụ thuộc bữa ăn"]}},
+                     "required": ["op"]}},
                  "required": ["text", "risk"]}}
             ]}]
             """);
@@ -52,8 +64,10 @@ public final class AgentLoop {
     /**
      * @param lookups   every item find_drugs returned this turn, in order
      * @param addedMeds the current meds code added to the first lookup that the model never asked for
+     * @param schedule  the answer's raw schedule draft, unchecked ({@link ScheduleVerifier} decides); null when none
      */
-    public record Result(String text, String risk, List<JsonNode> lookups, List<String> trace, List<String> addedMeds) {
+    public record Result(String text, String risk, List<JsonNode> lookups, List<String> trace, List<String> addedMeds,
+                         JsonNode schedule) {
     }
 
     private AgentLoop() {
@@ -143,7 +157,9 @@ public final class AgentLoop {
         if (text.isEmpty()) throw new IllegalStateException("answer without text");
         String risk = args.path("risk").asString("").trim().toUpperCase(Locale.ROOT);
         // An unknown risk reads as "ask a pharmacist", never as "no risk".
-        return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace, addedMeds);
+        JsonNode schedule = args.path("schedule");
+        return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace, addedMeds,
+                schedule.isObject() ? schedule : null);
     }
 
     /** {@code find_drugs ["Augmentin"] → Augmentin 625mg (Acid clavulanic, Amoxicilin)} */
