@@ -27,7 +27,7 @@ public final class ScheduleVerifier {
     /** S19's duration presets: any other number shows as 30 in the form but saves raw, so it would not round-trip. */
     static final List<Integer> DURATIONS = List.of(5, 7, 14, 30, 60, 90);
     /** S19's dose field: first integer of the text, 1-20, saved as "N viên"; "1/2" or "0.5" would silently become 1 or 0. */
-    private static final Pattern DOSE = Pattern.compile("^\\s*([1-9]|1\\d|20)(?![\\d.,/])(\\s.*)?$");
+    private static final Pattern DOSE = Pattern.compile("^\\s*([1-9]|1\\d|20)(?![\\d.,/])(\\s+[^\\d/]*)?$");
     /** S19's ceiling on doses per day. */
     static final int MAX_TIMES = 6;
     static final String DROPPED =
@@ -79,7 +79,8 @@ public final class ScheduleVerifier {
         String form = oneOf(raw.path("form").asString(""), FORMS);
         String meal = oneOf(raw.path("meal_timing").asString(""), MEALS);
         String dosage = raw.path("dosage_per_time").asString("").trim();
-        if (dosage.length() > 30 || !DOSE.matcher(dosage).matches()) dosage = null;
+        // "1 1/2", "1 rưỡi", "2 - 3 viên": S19 would keep only the first number.
+        if (dosage.length() > 30 || !DOSE.matcher(dosage).matches() || dosage.contains("rưỡi")) dosage = null;
         Integer days = days(raw.path("duration_days"));
         List<String> times = times(raw.path("alarm_times"));
 
