@@ -271,13 +271,8 @@ public final class Verifier {
         return node.path(field).asString("");
     }
 
-    /** Excel turned ~45% of so_dang_ky into "8.9311E+11"; the digits are gone, so show none. */
-    private static final Pattern MANGLED_REG = Pattern.compile("\\d(\\.\\d+)?[eE]\\+\\d+");
-
-    // ponytail: hides the damage until commercial_drugs is re-imported with so_dang_ky as text.
     static String registration(JsonNode product) {
-        String reg = str(product, "so_dang_ky").trim();
-        return MANGLED_REG.matcher(reg).matches() ? "" : reg;
+        return str(product, "so_dang_ky").trim();
     }
 
     /** Does monograph {@code m}'s interactions section name {@code other}? */
