@@ -111,7 +111,7 @@ controller/  one thin class per endpoint group
 service/     application/business orchestration services, incl. AiService, PharmacistService
 report/      health-report persistence ports and Supabase adapters
 payment/     MoMo + VNPay verifiers (pure), PaymentService
-ai/          SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness)
+ai/          SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness), ScheduleVerifier, FoodCitations, CurrentPlan
 jobs/        ReminderJob, FcmClient (service-account JWT via Nimbus)
 exception/   HttpError -> {"error"}; GlobalExceptionHandler
 ```
