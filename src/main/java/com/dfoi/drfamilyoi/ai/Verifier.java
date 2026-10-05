@@ -167,8 +167,8 @@ public final class Verifier {
                 String n = key(name);
                 String cls = str(m, "pharmacological_class");
                 String evidence;
-                if (n.length() >= 4 && (n.contains(a) || a.contains(n))) evidence = name;
-                else if (key(cls).contains(a)) evidence = cls;
+                if (n.length() >= 4 && (n.contains(a) || a.contains(n))) evidence = cap(name);
+                else if (key(cls).contains(a)) evidence = cap(cls);
                 else if (key(str(m, "contraindications")).contains(a)) evidence = sentence(str(m, "contraindications"), a);
                 else continue;
                 hitMonographs.add(str(m, "id"));
@@ -184,7 +184,7 @@ public final class Verifier {
                 String ingredients = str(p, "hoat_chat_chinh");
                 if (!key(ingredients).contains(a)) continue;
                 if (productMonographs.get(str(p, "id")).stream().anyMatch(hitMonographs::contains)) continue;
-                out.add(new MedicationCheck.Conflict("ALLERGY", "HIGH", List.of(name), allergy, ingredients,
+                out.add(new MedicationCheck.Conflict("ALLERGY", "HIGH", List.of(name), allergy, cap(ingredients),
                         "⚠ Hồ sơ của bạn ghi dị ứng " + allergy + "; thành phần của " + name
                                 + " có nhắc tới " + allergy + ". Hãy hỏi dược sĩ trước khi dùng."));
             }
@@ -241,26 +241,47 @@ public final class Verifier {
             "tiểu đường", "đái tháo đường",
             "cao huyết áp", "tăng huyết áp");
 
-    /** The condition and how monographs spell it, through {@link #key}; nothing under 4 letters. */
+    /**
+     * What to look for in contraindications for a free-text condition, longest first: every
+     * prefix of its words with at least two words ("Suy thận mạn" → "suy thận mạn", "suy thận"),
+     * plus how monographs spell the everyday name. Profiles qualify conditions ("type 2",
+     * "độ 2", "mạn"); monographs name the bare disease. A leading "bệnh" is dropped.
+     * ponytail: two-word prefixes can over-match (e.g. "viêm loét") — only CAUTION; one-word
+     * conditions give no terms (a bare "Thận" hits "thận trọng" everywhere), so they are not checked.
+     */
     static List<String> conditionTerms(String condition) {
-        String c = key(condition);
-        if (c.length() < 4) return List.of();
-        List<String> terms = new ArrayList<>(List.of(c));
+        String c = key(condition).trim().replaceFirst("^bệnh\s+", "");
+        String[] words = c.split("\s+");
+        Set<String> terms = new LinkedHashSet<>();
+        for (int n = words.length; n >= 2; n--) terms.add(String.join(" ", List.of(words).subList(0, n)));
         CONDITION_SYNONYMS.forEach((said, written) -> {
-            if (c.contains(key(said))) terms.add(key(written));
+            if (c.contains(key(said)) || c.contains(key(written))) terms.add(key(written));
         });
-        return terms;
+        return new ArrayList<>(terms);
     }
 
-    /** The sentence of {@code text} whose {@link #key} contains {@code term}, cut at 300 characters. */
+    /**
+     * The sentence of {@code text} whose {@link #key} contains {@code term}; past 300 characters,
+     * a window around the term so the evidence still shows what matched.
+     */
     static String sentence(String text, String term) {
-        for (String s : text.split("(?<=[.;!?])\\s+|\\n+")) {
+        for (String s : text.split("(?<=[.;!?])\s+|\n+")) {
             if (key(s).contains(term)) {
-                String t = s.trim();
-                return t.length() <= 300 ? t : t.substring(0, 299) + "…";
+                // NFC first so a cut never splits a letter from its combining mark.
+                String t = Normalizer.normalize(s.trim(), Normalizer.Form.NFC);
+                if (t.length() <= 300) return t;
+                int at = Math.max(0, key(t).indexOf(term));   // key-space index: approximate, fine
+                int start = Math.max(0, Math.min(at - 100, t.length() - 299));
+                if (start == 0) return cap(t);
+                return "…" + t.substring(start, Math.min(t.length(), start + 299))
+                        + (start + 299 < t.length() ? "…" : "");
             }
         }
         return "";
+    }
+
+    private static String cap(String s) {
+        return s.length() <= 300 ? s : s.substring(0, 299) + "…";
     }
 
     /**

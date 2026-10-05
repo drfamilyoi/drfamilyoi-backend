@@ -10,6 +10,7 @@ import static com.dfoi.drfamilyoi.ai.VerifierTest.AMOXICILIN;
 import static com.dfoi.drfamilyoi.ai.VerifierTest.WARFARIN;
 import static com.dfoi.drfamilyoi.ai.VerifierTest.items;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The conflict net on its own: what DFOI-42 and DFOI-60 show before a drug is saved. */
 class VerifierConflictsTest {
@@ -59,11 +60,11 @@ class VerifierConflictsTest {
     @Test
     void everydayConditionNamesReachMonographSpelling() {
         String pred = monograph("m-pred", "Prednisolon", "Corticosteroid",
-                "Nhiễm nấm toàn thân. Thận trọng ở người bệnh đái tháo đường.", "", "");
+                "Nhiễm nấm toàn thân. Bệnh gút. Thận trọng ở người bệnh đái tháo đường.", "", "");
         List<Conflict> c = Verifier.conflicts(items(pred), List.of(), List.of("Tiểu đường"));
         assertEquals(1, c.size());
         assertEquals("Thận trọng ở người bệnh đái tháo đường.", c.get(0).evidence());
-        assertEquals(List.of(), Verifier.conflicts(items(pred), List.of(), List.of("Gút")));   // under 4 letters
+        assertEquals(List.of(), Verifier.conflicts(items(pred), List.of(), List.of("Gút")));   // one word: not checked
     }
 
     @Test
@@ -93,5 +94,36 @@ class VerifierConflictsTest {
         String s = Verifier.sentence("Dùng cùng warfarin " + "a".repeat(400) + ".", Verifier.key("warfarin"));
         assertEquals(300, s.length());
         assertEquals("…", s.substring(299));
+    }
+
+    @Test
+    void qualifiedConditionsStillMatch() {
+        String dm = monograph("m-dm", "Prednisolon", "Corticosteroid", "Thận trọng ở người bệnh đái tháo đường.", "", "");
+        List<Conflict> c = Verifier.conflicts(items(dm), List.of(), List.of("Đái tháo đường type 2"));
+        assertEquals(1, c.size());
+        assertEquals("CONDITION", c.get(0).type());
+        assertEquals("Đái tháo đường type 2", c.get(0).about());
+        String renal = monograph("m-r", "Ibuprofen", "NSAID", "Suy thận nặng.", "", "");
+        assertEquals(1, Verifier.conflicts(items(renal), List.of(), List.of("Suy thận mạn")).size());
+        String careful = monograph("m-c", "Ibuprofen", "NSAID", "Thận trọng khi dùng cho người cao tuổi.", "", "");
+        assertEquals(List.of(), Verifier.conflicts(items(careful), List.of(), List.of("Thận")));
+    }
+
+    @Test
+    void evidenceFarFromTheStartStillContainsTheTerm() {
+        String s = Verifier.sentence("ab ".repeat(140) + "warfarin " + "cd ".repeat(40) + ".", Verifier.key("warfarin"));
+        assertTrue(s.contains("warfarin"));
+        assertTrue(s.startsWith("…"));
+        assertTrue(s.length() <= 301);
+    }
+
+    @Test
+    void conflictsComeAllergyThenConditionThenInteraction() {
+        String a = monograph("m-a", "Clopidogrel", "Chống kết tập tiểu cầu", "Suy gan nặng.", "",
+                "Omeprazol làm giảm tác dụng của clopidogrel.");
+        String b = monograph("m-b", "Omeprazol", "Ức chế bơm proton", "", "", "");
+        List<Conflict> c = Verifier.conflicts(items(a, b), List.of("Omeprazol"), List.of("Suy gan nặng"));
+        assertEquals(List.of("ALLERGY", "CONDITION", "INTERACTION"), c.stream().map(Conflict::type).toList());
+        assertEquals("check_condition Suy gan nặng ↔ Clopidogrel → CAUTION", Verifier.step(c.get(1)));
     }
 }
