@@ -235,14 +235,15 @@ public final class Verifier {
         return pair + " → " + c.risk();
     }
 
-    // ponytail: two synonyms, the pair people and monographs spell differently most often.
+    // ponytail: three synonyms, the ones people and monographs spell differently most often.
     // Add a row when a real profile misses.
     private static final Map<String, String> CONDITION_SYNONYMS = Map.of(
             "tiểu đường", "đái tháo đường",
-            "cao huyết áp", "tăng huyết áp");
+            "cao huyết áp", "tăng huyết áp",
+            "huyết áp cao", "tăng huyết áp");
 
     private static final Set<String> QUALIFIERS =
-            Set.of("type", "típ", "tip", "độ", "mạn", "cấp", "nặng", "nhẹ", "giai");
+            Set.of("type", "típ", "tip", "tuýp", "độ", "mạn", "cấp", "nặng", "nhẹ", "giai");
 
     /**
      * What to look for in contraindications for a free-text condition: the text as written, and

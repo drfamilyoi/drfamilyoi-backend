@@ -157,6 +157,6 @@ class VerifierConflictsTest {
 
     @Test
     void sentenceSplitsOnATabAfterAFullStop() {
-        assertEquals("Câu hai warfarin.", Verifier.sentence("Câu một.	Câu hai warfarin.", Verifier.key("warfarin")));
+        assertEquals("Câu hai warfarin.", Verifier.sentence("Câu một.\tCâu hai warfarin.", Verifier.key("warfarin")));
     }
 }
