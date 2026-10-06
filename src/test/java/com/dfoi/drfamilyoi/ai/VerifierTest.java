@@ -78,6 +78,26 @@ class VerifierTest {
         return Verifier.verify(text, risk, lookups, List.of(), allergies, known, List.of(), List.of());
     }
 
+    /** The user's own meds, added by code and never asked about: a greeting must not re-warn about them. */
+    @Test
+    void conflictsOnlyAmongAddedMedsStayOutOfAnAnswerAboutSomethingElse() {
+        List<String> both = List.of("Warfarin", "Amoxicillin");
+        AiReply hello = Verifier.verify("Chào bạn, mình là trợ lý DrFamilyOi.", "NONE",
+                items(WARFARIN, AMOXICILIN), List.of(), List.of(), List.of(), List.of(), both);
+        assertEquals("NONE", hello.risk());
+        assertFalse(hello.reply().contains("⚠"), hello.reply());
+
+        // Asked about one of them: the pair is about the question.
+        AiReply asked = Verifier.verify("Amoxicilin là kháng sinh.", "NONE",
+                items(WARFARIN, AMOXICILIN), List.of(), List.of(), List.of(), List.of(), List.of("Warfarin"));
+        assertTrue(asked.reply().contains("⚠"), asked.reply());
+
+        // Not asked, but the answer talks about it.
+        AiReply named = Verifier.verify("Warfarin là thuốc chống đông.", "NONE",
+                items(WARFARIN, AMOXICILIN), List.of(), List.of(), List.of(), List.of(), both);
+        assertTrue(named.reply().contains("⚠"), named.reply());
+    }
+
     @Test
     void keyFoldsVietnameseInnSpelling() {
         assertEquals(Verifier.key("Amoxicilin"), Verifier.key("Amoxicillin"));
