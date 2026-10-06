@@ -10,6 +10,7 @@ import static com.dfoi.drfamilyoi.ai.VerifierTest.AMOXICILIN;
 import static com.dfoi.drfamilyoi.ai.VerifierTest.WARFARIN;
 import static com.dfoi.drfamilyoi.ai.VerifierTest.items;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The conflict net on its own: what DFOI-42 and DFOI-60 show before a drug is saved. */
@@ -153,6 +154,20 @@ class VerifierConflictsTest {
                 List.of(), List.of("Rối loạn lipid máu")));
         assertEquals(List.of(), Verifier.conflicts(items(monograph("m4", "X", "c", "Đái tháo nhạt.", "", "")),
                 List.of(), List.of("Đái tháo đường")));
+    }
+
+    @Test
+    void aCuratedPairReplacesTheMonographLineForTheSamePair() {
+        CuratedPair pair = new CuratedPair("vka-antibiotic", List.of("Warfarin"), List.of("Amoxicilin"), null,
+                "CAUTION", "INR có thể tăng.", "Báo bác sĩ.", "Coumadin, FDA", false);
+        List<Conflict> c = Verifier.conflicts(items(AMOXICILIN, WARFARIN), List.of(), List.of(), List.of(pair));
+        assertEquals(1, c.size());
+        assertEquals(List.of("Warfarin", "Amoxicilin"), c.get(0).drugs());
+        assertEquals("Coumadin, FDA", c.get(0).source());
+        // Without it, Amoxicilin's monograph sentence is the line.
+        Conflict fromMonograph = Verifier.conflicts(items(AMOXICILIN, WARFARIN), List.of(), List.of()).get(0);
+        assertEquals("Dùng cùng warfarin có thể làm tăng INR.", fromMonograph.evidence());
+        assertNull(fromMonograph.source());
     }
 
     @Test

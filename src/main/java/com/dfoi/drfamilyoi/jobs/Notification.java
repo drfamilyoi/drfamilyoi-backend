@@ -3,8 +3,19 @@ package com.dfoi.drfamilyoi.jobs;
 import java.util.Objects;
 import java.util.Map;
 
-/** One push. {@code data} values must be strings — FCM rejects numbers, and the failure comes back as an opaque 400. */
-public record Notification(String token, String title, String body, Map<String, String> data) {
+/**
+ * One push. {@code data} values must be strings — FCM rejects numbers, and the failure comes back as an opaque 400.
+ *
+ * @param channel the Android channel the app created for it: {@link #REMINDERS} rings like an alarm, a family
+ *                invite has its own ({@code FamilyInviteService.CHANNEL})
+ */
+public record Notification(String token, String title, String body, Map<String, String> data, String channel) {
+
+    public static final String REMINDERS = "medication_reminders";
+
+    public Notification(String token, String title, String body, Map<String, String> data) {
+        this(token, title, body, data, REMINDERS);
+    }
 
     /** The FCM v1 message body. Pure, so the shape is testable without a network. */
     public Map<String, Object> toMessage() {
@@ -14,8 +25,8 @@ public record Notification(String token, String title, String body, Map<String, 
                 "data", data == null ? Map.of() : data,
                 "android", Map.of(
                         "priority", "HIGH",
-                        // Taps land on the "today" screen; the client maps this channel.
-                        "notification", Map.of("channel_id", "medication_reminders"))));
+                        // The app creates every channel at startup (push_notification_service.dart).
+                        "notification", Map.of("channel_id", channel))));
     }
 
     public Notification {
@@ -23,5 +34,6 @@ public record Notification(String token, String title, String body, Map<String, 
         Objects.requireNonNull(title, "title");
         Objects.requireNonNull(body, "body");
         data = data == null ? Map.of() : Map.copyOf(data);
+        channel = channel == null ? REMINDERS : channel;
     }
 }

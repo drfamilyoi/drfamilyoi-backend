@@ -46,6 +46,13 @@ public final class Verifier {
     public static AiReply verify(String text, String risk, List<JsonNode> lookups, List<JsonNode> recheck,
                                  List<String> allergies, List<String> knownNames, List<String> trace,
                                  List<String> addedMeds) {
+        return verify(text, risk, lookups, recheck, allergies, knownNames, trace, addedMeds, List.of());
+    }
+
+    /** {@link #verify} with migration 044's curated pairs in the conflict net. */
+    public static AiReply verify(String text, String risk, List<JsonNode> lookups, List<JsonNode> recheck,
+                                 List<String> allergies, List<String> knownNames, List<String> trace,
+                                 List<String> addedMeds, List<CuratedPair> curated) {
         // What the model saw: cited, grounds names, notes on registrations.
         Map<String, JsonNode> monographs = new LinkedHashMap<>();
         Map<String, JsonNode> products = new LinkedHashMap<>();
@@ -71,7 +78,7 @@ public final class Verifier {
         // without seeing them, so they may raise the risk, never make the answer look grounded.
         List<JsonNode> all = new ArrayList<>(lookups);
         all.addAll(recheck);
-        for (MedicationCheck.Conflict c : conflicts(all, allergies, List.of())) {
+        for (MedicationCheck.Conflict c : conflicts(all, allergies, List.of(), curated)) {
             notes.add(c.message());
             steps.add(step(c));
             finalRisk = max(finalRisk, c.risk());
@@ -140,6 +147,15 @@ public final class Verifier {
      */
     public static List<MedicationCheck.Conflict> conflicts(List<JsonNode> items, List<String> allergies,
                                                            List<String> conditions) {
+        return conflicts(items, allergies, conditions, List.of());
+    }
+
+    /**
+     * {@link #conflicts} with migration 044's curated pairs: they come first among the drug pairs, and a
+     * pair they cover is not repeated from the monograph text — the curated line says more.
+     */
+    public static List<MedicationCheck.Conflict> conflicts(List<JsonNode> items, List<String> allergies,
+                                                           List<String> conditions, List<CuratedPair> curated) {
         Map<String, JsonNode> monographs = new LinkedHashMap<>();
         Map<String, JsonNode> products = new LinkedHashMap<>();
         // product id -> ids of the monographs its lookup came back with
@@ -213,6 +229,11 @@ public final class Verifier {
             }
         }
 
+        List<MedicationCheck.Conflict> pairs = CuratedInteractions.drugPairs(items, curated);
+        out.addAll(pairs);
+        Set<Set<String>> covered = new HashSet<>();
+        for (MedicationCheck.Conflict c : pairs) covered.add(Set.copyOf(c.drugs()));
+
         // Every pair, not just pairs with the newest drug (DFOI-60's DoD).
         List<JsonNode> found = new ArrayList<>(monographs.values());
         for (int i = 0; i < found.size(); i++) {
@@ -223,6 +244,7 @@ public final class Verifier {
                 if (!Collections.disjoint(itemsOf.get(str(found.get(i), "id")), itemsOf.get(str(found.get(j), "id")))) continue;
                 String a = str(found.get(i), "active_ingredient_name");
                 String b = str(found.get(j), "active_ingredient_name");
+                if (!a.equals(b) && covered.contains(Set.of(a, b))) continue;
                 String evidence;
                 if (interactionNames(found.get(i), b)) evidence = sentence(str(found.get(i), "interactions"), key(b));
                 else if (interactionNames(found.get(j), a)) evidence = sentence(str(found.get(j), "interactions"), key(a));

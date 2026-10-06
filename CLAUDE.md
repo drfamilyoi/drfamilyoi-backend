@@ -136,6 +136,18 @@ a food's `citation` verbatim when the reply names that food. `AiService`
   the user to write them more specifically. `unverified` also lists names
   find_drugs ignored. Any failed read is a 502 `check unavailable`, never an
   empty check.
+- Curated pairs (migration 044 `drug_interactions`, `InteractionTable`,
+  `CuratedInteractions`): hand-written drug–drug and drug–food pairs from FDA
+  labels, because monograph interaction sections are often empty (8/25 classic
+  pairs caught without them). A side matches whole words of a monograph name, or
+  of a product's `hoat_chat_chinh` when no monograph matched, after
+  `Verifier.key`; terms under 5 letters never match. Drug pairs join the
+  conflict net with their own severity and a `source`, and replace the monograph
+  line for the same pair. Food pairs are `foods` in the medication check (never
+  part of `risk`) and, in chat, a line code appends when the user asks about a
+  tagged food while on a matching plan. Unreviewed rows (`reviewed_at` null) say
+  "chưa được dược sĩ DrFamilyOi duyệt". The table is cached an hour; before 044
+  runs, a read error falls back to monographs alone instead of a 502.
 - Schedule drafts: an update or delete always carries the plan's own name (the
   assistant does not rename plans) and only S19-faithful values: duration
   presets 5/7/14/30/60/90, dose 1–20 as an integer. For an update the app merges
