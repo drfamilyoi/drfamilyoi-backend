@@ -78,7 +78,22 @@ public final class Verifier {
         // without seeing them, so they may raise the risk, never make the answer look grounded.
         List<JsonNode> all = new ArrayList<>(lookups);
         all.addAll(recheck);
+        // A conflict has to touch what this turn is about: a drug the model asked for, one the
+        // answer names, or the recheck. The user's own meds that code added unasked are there to
+        // pair with those, not with each other — otherwise "xin chào" re-warns Warfarin + Aspirin
+        // every turn. S24 and the save check show the plans' own pairs.
+        String plain = fold(text);
+        Set<String> about = new HashSet<>();
+        for (JsonNode item : all) {
+            String query = str(item, "query");
+            boolean addedUnasked = !recheck.contains(item) && addedMeds.contains(query);
+            if (addedUnasked && !containsWord(plain, fold(query))) continue;
+            for (JsonNode m : item.path("monographs")) about.add(str(m, "active_ingredient_name"));
+            about.add(str(item.path("product"), "ten_thuoc"));
+        }
+        about.remove("");
         for (MedicationCheck.Conflict c : conflicts(all, allergies, List.of(), curated)) {
+            if (c.drugs().stream().noneMatch(about::contains)) continue;
             notes.add(c.message());
             steps.add(step(c));
             finalRisk = max(finalRisk, c.risk());
