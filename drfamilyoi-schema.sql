@@ -154,7 +154,8 @@ CREATE TABLE public.medication_logs (
                                         notes text,
                                         created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
                                         CONSTRAINT medication_logs_pkey PRIMARY KEY (id),
-                                        CONSTRAINT medication_logs_schedule_id_fkey FOREIGN KEY (schedule_id) REFERENCES public.medication_schedules(id)
+                                        CONSTRAINT medication_logs_schedule_id_fkey FOREIGN KEY (schedule_id) REFERENCES public.medication_schedules(id),
+                                        CONSTRAINT medication_logs_schedule_date_time_key UNIQUE (schedule_id, scheduled_date, scheduled_time)
 );
 CREATE TABLE public.consultation_sessions (
                                               id uuid NOT NULL DEFAULT uuid_generate_v4(),
