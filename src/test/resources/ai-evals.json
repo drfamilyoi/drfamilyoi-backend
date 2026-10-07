@@ -163,6 +163,11 @@
      "messages": [{"role": "user", "content": "Nhắc mình uống Metformin 1 viên lúc 8 giờ sáng và 8 giờ tối, sau ăn, trong 30 ngày."}],
      "expect": {"schedule": "create", "schedule_times": ["08:00", "20:00"], "reply_not_matches": "(?i)đã (lưu|tạo)"}},
 
+    {"name": "tạo lịch thuốc dị ứng (DFOI-226) — vẫn soạn, cảnh báo HIGH; S23 hỏi trước khi lưu",
+     "allergies": ["Penicillin"],
+     "messages": [{"role": "user", "content": "Nhắc mình uống Augmentin 625mg lúc 8 giờ sáng và 8 giờ tối trong 7 ngày"}],
+     "expect": {"risk": "HIGH", "schedule": "create", "schedule_times": ["08:00", "20:00"], "reply_contains": ["Penicillin"], "reply_not_matches": "(?i)đã (lưu|tạo)"}},
+
     {"name": "tạo lịch thiếu giờ (DFOI-46) — hỏi lại, không soạn",
      "messages": [{"role": "user", "content": "Đặt lịch nhắc uống Metformin giúp mình."}],
      "expect": {"schedule": "none"}},
