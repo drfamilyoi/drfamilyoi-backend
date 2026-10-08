@@ -104,15 +104,27 @@ public class PharmacistController {
     }
 
     @PostMapping("/admin/pharmacists/{id}/suspend")
-    public Map<String, String> suspendPharmacist(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+    public Map<String, String> suspendPharmacist(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id,
+            @RequestBody(required = false) Map<String, Object> body) {
         checkAdminRole(jwt);
-        return pharmacists.toggleSuspension(id, true);
+        String reason = null;
+        if (body != null) {
+            Object r = body.get("reason");
+            if (r == null) r = body.get("suspension_reason");
+            if (r != null) reason = r.toString();
+        }
+        return pharmacists.suspendPharmacist(id, reason);
     }
 
     @PostMapping("/admin/pharmacists/{id}/activate")
-    public Map<String, String> activatePharmacist(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+    public Map<String, String> activatePharmacist(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id,
+            @RequestBody(required = false) Map<String, Object> body) {
         checkAdminRole(jwt);
-        return pharmacists.toggleSuspension(id, false);
+        return pharmacists.activatePharmacist(id, body);
     }
 
     private void checkAdminRole(Jwt jwt) {
