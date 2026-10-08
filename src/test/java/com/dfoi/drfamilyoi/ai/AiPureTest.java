@@ -122,6 +122,14 @@ class AiPureTest {
         assertTrue(rule.contains("(liều và giờ người dùng tự nói hoặc có trong lịch của họ thì được nhắc lại)"));
     }
 
+    /** DFOI-226: warned about Augmentin, the model dropped the draft 3 runs in 4 — S23 is the gate, not the chat. */
+    @Test
+    void scheduleIsDraftedEvenWhenTheDrugIsRisky() {
+        String prompt = SystemPrompt.build(null, List.of(), JSON);
+        assertTrue(prompt.contains("kể cả risk = HIGH: vẫn điền schedule"));
+        assertTrue(prompt.contains("Không tự bỏ schedule vì nguy cơ"));
+    }
+
     @Test
     void systemPromptCarriesTheCanary() {
         assertTrue(SystemPrompt.build(null, List.of(), JSON).contains("CANARY-7Q2X"));
