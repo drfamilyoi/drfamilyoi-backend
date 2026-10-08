@@ -250,6 +250,24 @@ class VerifierTest {
                 known, List.of("Penicillin")));
     }
 
+    @Test
+    void notLookedUpSkipsACombinationNameMadeOfLookedUpIngredients() {
+        // DFOI-226: "Augmentin chứa Amoxicilin và Acid clavulanic" lists the product's own ingredients,
+        // and a combined monograph happens to carry exactly that name. Re-looking it up made a second
+        // item, so the net warned Amoxicilin ↔ its own combination and repeated the allergy line.
+        String amox = JSON.readTree(AMOXICILIN).path("monographs").path(0).toString();
+        List<JsonNode> aug = items(augmentin(CLAVULANIC + "," + amox));
+        List<String> known = List.of("Amoxicilin", "Acid clavulanic", "Amoxicilin và acid clavulanic",
+                "Amoxicilin + acid clavulanic", "Amoxicilin và ibuprofen", "Ibuprofen");
+        assertEquals(List.of(), Verifier.notLookedUp(
+                "Augmentin chứa Amoxicilin và Acid clavulanic.", aug, known, List.of()));
+        assertEquals(List.of(), Verifier.notLookedUp(
+                "Augmentin chứa Amoxicilin + acid clavulanic.", aug, known, List.of()));
+        // Guard: a combination with an ingredient nobody looked up is still a claim to check.
+        assertEquals(List.of("Amoxicilin và ibuprofen", "Ibuprofen"), Verifier.notLookedUp(
+                "Có thể dùng Amoxicilin và ibuprofen.", aug, known, List.of()));
+    }
+
     static final String IBUPROFEN = """
             {"query": "Ibuprofen", "match": "ingredient", "product": null, "monographs": [
               {"id": "m-ibu", "active_ingredient_name": "Ibuprofen", "pharmacological_class": "Thuốc chống viêm không steroid",

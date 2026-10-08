@@ -6,6 +6,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -394,6 +395,10 @@ public final class Verifier {
             // with everyday Vietnamese words.
             if (n.length() < 5 || lookedUp.contains(n) || retrieved.indexOf(n) >= 0) continue;
             if (allergyFolds.contains(fold(name))) continue;
+            // A combined monograph ("Amoxicilin và kali clavulanat") whose every part was looked up is the
+            // model listing a product's ingredients, not a new drug (DFOI-226).
+            List<String> parts = Arrays.stream(n.split("\\s+và\\s+|\\s*[+/,;]\\s*")).map(String::trim).toList();
+            if (parts.size() > 1 && lookedUp.containsAll(parts)) continue;
             if (containsWord(answer, n)) out.add(name);
         }
         return out;
