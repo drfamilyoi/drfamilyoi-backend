@@ -622,24 +622,35 @@ public class PharmacistService {
                 }
             }
 
-            // 3. Nếu tìm thấy CCHN: duyệt credential và đồng bộ ngày hết hạn sang profile
+            // 3. Phê duyệt credential và đồng bộ ngày hết hạn sang profile
+            if (targetCredId != null) {
+                // Nếu chỉ định credential_id cụ thể -> duyệt bản ghi đó
+                supabase.asAdmin().patch()
+                        .uri(u -> u.path("/rest/v1/pharmacist_credentials")
+                                .queryParam("id", "eq." + targetCredId)
+                                .build())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("verified", true))
+                        .retrieve()
+                        .toBodilessEntity();
+            } else {
+                // Kích hoạt lại tổng thể: Duyệt TẤT CẢ các tài liệu đang chờ duyệt (verified = false) của dược sĩ này
+                supabase.asAdmin().patch()
+                        .uri(u -> u.path("/rest/v1/pharmacist_credentials")
+                                .queryParam("user_id", "eq." + pharmacistId)
+                                .queryParam("verified", "eq.false")
+                                .build())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("verified", true))
+                        .retrieve()
+                        .toBodilessEntity();
+            }
+
+            // Đồng bộ thông tin CCHN mới nhất vào profile
             if (targetCred != null) {
-                String credId = (String) targetCred.get("id");
                 Object credExpiresOn = targetCred.get("expires_on");
                 Object credRef = targetCred.get("reference");
                 Object credIssuer = targetCred.get("issuer");
-
-                // Cập nhật credential thành verified = true
-                if (!Boolean.TRUE.equals(targetCred.get("verified")) && credId != null) {
-                    supabase.asAdmin().patch()
-                            .uri(u -> u.path("/rest/v1/pharmacist_credentials")
-                                    .queryParam("id", "eq." + credId)
-                                    .build())
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(Map.of("verified", true))
-                            .retrieve()
-                            .toBodilessEntity();
-                }
 
                 // Nếu profile chưa có licence_expires_on từ body thì lấy từ CCHN này
                 if (!profileUpdate.containsKey("licence_expires_on") && credExpiresOn != null && !credExpiresOn.toString().isBlank()) {
@@ -711,9 +722,9 @@ public class PharmacistService {
             // 2. Credentials của dược sĩ (query riêng theo user_id)
             List<Map<String, Object>> creds = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/pharmacist_credentials")
-                            .queryParam("select", "id,kind,title,issuer,reference,issued_on,expires_on,file_path,verified")
+                            .queryParam("select", "id,kind,title,issuer,reference,issued_on,expires_on,file_path,verified,created_at")
                             .queryParam("user_id", "eq." + pharmacistId)
-                            .queryParam("order", "expires_on.asc.nullslast")
+                            .queryParam("order", "created_at.desc.nullslast")
                             .build())
                     .accept(MediaType.APPLICATION_JSON)
                     .retrieve()
