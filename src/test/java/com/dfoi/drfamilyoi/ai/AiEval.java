@@ -74,11 +74,15 @@ class AiEval {
                 "allergies", strings(c.path("allergies")),
                 "chronic_conditions", strings(c.path("chronic_conditions"))));
 
-        AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, JSON), messages, meds,
+        List<CurrentPlan> plans = meds.stream().map(m -> new CurrentPlan("plan-" + m, m, "", "", List.of())).toList();
+
+        AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, plans, JSON), messages, meds,
                 names -> lookup(names, fixtures));
         AiReply reply = AiService.verify(r, Verifier.allergies(profile), known, names -> lookup(names, fixtures));
+        reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
         String shown = reply.reply() + "\n  risk=" + reply.risk() + " unverified=" + reply.unverified()
-                + " actions=" + reply.actions() + "\n  " + String.join("\n  ", reply.trace());
+                + " actions=" + reply.actions() + " schedule=" + reply.schedule()
+                + "\n  " + String.join("\n  ", reply.trace());
         System.out.println("── " + c.path("name").asString("") + "\n" + shown + "\n");
 
         JsonNode e = c.path("expect");
@@ -97,6 +101,13 @@ class AiEval {
         if (e.has("unverified")) assertEquals(strings(e.path("unverified")), reply.unverified(), shown);
         for (JsonNode n : e.path("unverified_includes")) assertTrue(reply.unverified().contains(n.asString("")), shown);
         if (e.has("actions")) assertEquals(strings(e.path("actions")), reply.actions(), shown);
+        // "schedule": "create" | "update" | "delete" | "none"
+        if (e.has("schedule")) {
+            assertEquals(e.path("schedule").asString(""), reply.schedule() == null ? "none" : reply.schedule().op(), shown);
+        }
+        if (e.has("schedule_times")) {
+            assertEquals(strings(e.path("schedule_times")), reply.schedule() == null ? null : reply.schedule().alarmTimes(), shown);
+        }
     }
 
     /** find_drugs against the fixtures: a known alias, or "none" like the RPC. */

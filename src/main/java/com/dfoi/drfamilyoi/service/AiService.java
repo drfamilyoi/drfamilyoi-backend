@@ -2,13 +2,20 @@ package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.ai.AgentLoop;
 import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.CuratedInteractions;
+import com.dfoi.drfamilyoi.ai.CuratedPair;
+import com.dfoi.drfamilyoi.ai.CurrentPlan;
+import com.dfoi.drfamilyoi.ai.FoodCitations;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.HealthProfile;
+import com.dfoi.drfamilyoi.ai.InteractionTable;
+import com.dfoi.drfamilyoi.ai.ScheduleVerifier;
 import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.ai.SystemPrompt;
 import com.dfoi.drfamilyoi.ai.Verifier;
 import com.dfoi.drfamilyoi.dto.request.ChatMessage;
 import com.dfoi.drfamilyoi.dto.response.AiReply;
+import com.dfoi.drfamilyoi.dto.response.MedicationCheck;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -23,6 +30,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -30,15 +38,16 @@ import java.util.Set;
 import java.util.function.Function;
 
 /**
- * {@code POST /ai/chat} — the assistant behind S28, and the endpoint that holds
- * a real secret.
+ * Backs {@code POST /ai/chat} — the assistant behind S28, which holds the metered
+ * Gemini key that cannot ship in an APK — and {@code POST /ai/medication-check},
+ * which is model-free. The check lives here so chat and S23/S24 share one
+ * Verifier conflict net; chat checks allergies only (chronic conditions are
+ * for the medication check).
  *
- * Why it is on the server: the LLM provider key is metered money and cannot
- * ship in an APK. That is the whole justification. Every read below — profile,
- * current meds, the drug lookups (migration 025) — goes through the caller's
- * own token, so RLS still decides what this endpoint can see.
- *
- * Stateless: the client sends the transcript. There is no table for AI chats.
+ * Every read — profile, current meds, the drug lookups (migration 025) — goes
+ * through the caller's own token, so RLS still decides what this service can see.
+ * Chat history is stored by the app in Supabase (migration 033); this service
+ * stays stateless.
  */
 @Service
 public class AiService {
@@ -46,12 +55,14 @@ public class AiService {
     private static final Logger log = LoggerFactory.getLogger(AiService.class);
     private static final ParameterizedTypeReference<List<HealthProfile>> PROFILES = new ParameterizedTypeReference<>() {};
     static final long KNOWN_TTL_MS = 60L * 60 * 1000;
+    static final int MAX_DRUG_NAME = 200;
 
     private final AiProperties props;
     private final SupabaseClients supabase;
     private final SpendCap cap;
     private final GeminiClient gemini;
     private final ObjectMapper json;
+    private final InteractionTable interactions;
 
     // ponytail: per-instance cache, refreshed hourly — a new monograph reaches the
     // verifier's name scan within the hour. Two requests racing a refresh both fetch;
@@ -59,12 +70,14 @@ public class AiService {
     private volatile List<String> knownNames;
     private volatile long knownAt;
 
-    public AiService(AiProperties props, SupabaseClients supabase, SpendCap cap, GeminiClient gemini, ObjectMapper json) {
+    public AiService(AiProperties props, SupabaseClients supabase, SpendCap cap, GeminiClient gemini, ObjectMapper json,
+                     InteractionTable interactions) {
         this.props = props;
         this.supabase = supabase;
         this.cap = cap;
         this.gemini = gemini;
         this.json = json;
+        this.interactions = interactions;
     }
 
     public AiReply chat(Jwt jwt, JsonNode body) {
@@ -77,23 +90,18 @@ public class AiService {
 
         try {
             RestClient db = supabase.asUser(jwt);
-            // No row is normal (the user has not filled S09 in yet) and the prompt
-            // handles it. An actual error is not: answering a medication question
-            // while silently blind to the user's allergies is the one failure worth
-            // refusing — it is the same 502 as a provider failure, below.
-            List<HealthProfile> rows = db.get()
-                    .uri(u -> u.path("/rest/v1/health_profiles")
-                            .queryParam("select", "date_of_birth,gender,weight_kg,height_cm,medical_data")
-                            .queryParam("user_id", "eq." + jwt.getSubject())
-                            .build())
-                    .retrieve().body(PROFILES);
-            HealthProfile profile = rows == null || rows.isEmpty() ? null : rows.get(0);
-            List<String> meds = currentMeds(db, jwt);
+            HealthProfile profile = profile(db, jwt);
+            List<CurrentPlan> plans = currentPlans(db, jwt);
+            List<String> meds = names(plans);
             List<String> known = monographNames(db);
+            List<CuratedPair> curated = interactions.pairs(db);
 
-            AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, meds, json), messages, meds,
-                    names -> findDrugs(db, names));
-            AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names));
+            AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, plans, json), messages, meds,
+                    names -> findDrugs(db, names), names -> rpc(db, "find_foods", names));
+            AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names), curated);
+            reply = foodNotes(reply, r.foods(), meds, curated, names -> findDrugs(db, names));
+            reply = FoodCitations.attach(reply, r.foods());
+            reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
             // ponytail: log only, the reply still ships so injection tests see the leak. Block here if it ever matters.
             if (reply.reply().contains(SystemPrompt.CANARY)) log.warn("[ai/chat] system prompt leaked (canary) user={}", jwt.getSubject());
             return reply;
@@ -106,6 +114,88 @@ public class AiService {
     }
 
     /**
+     * {@code POST /ai/medication-check} (DFOI-42, DFOI-60): the drug about to be
+     * saved — or none, for the plans alone — and every active plan go through
+     * find_drugs once, then through the verifier's conflict net with the profile's
+     * allergies and chronic conditions. No model call, so it needs no key and costs nothing.
+     */
+    public MedicationCheck checkMedication(Jwt jwt, JsonNode body) {
+        String name = "";
+        if (body != null && body.has("name")) {
+            JsonNode n = body.get("name");
+            if (!n.isString() || n.asString("").isBlank()) throw HttpError.badRequest("name must be a non-empty string");
+            name = n.asString("").trim();
+        }
+        if (name.length() > MAX_DRUG_NAME) throw HttpError.badRequest("name over " + MAX_DRUG_NAME + " characters");
+        try {
+            RestClient db = supabase.asUser(jwt);
+            HealthProfile profile = profile(db, jwt);
+            List<CuratedPair> curated = interactions.pairs(db);
+            Set<String> names = new LinkedHashSet<>();
+            if (!name.isEmpty()) names.add(name);
+            names.addAll(names(currentPlans(db, jwt)));
+            List<String> checked = List.copyOf(names);
+            List<JsonNode> items = new ArrayList<>();
+            if (!checked.isEmpty()) findDrugs(db, checked).forEach(items::add);
+
+            List<MedicationCheck.Conflict> conflicts =
+                    Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile), curated);
+            List<MedicationCheck.Conflict> foods = CuratedInteractions.foodNotes(items, null, curated);
+            if (!name.isEmpty()) {
+                // S19 → S23 is about the drug being saved: the plans' own pairs were shown by S24.
+                // A conflict touches it by an ingredient of its monographs or, for a product
+                // allergy, by the product's name.
+                Set<String> mine = new LinkedHashSet<>();
+                for (JsonNode item : items) {
+                    if (!name.equals(item.path("query").asString("").trim())) continue;
+                    for (JsonNode m : item.path("monographs")) mine.add(m.path("active_ingredient_name").asString(""));
+                    mine.add(item.path("product").path("ten_thuoc").asString(""));
+                }
+                mine.remove("");
+                conflicts = conflicts.stream().filter(c -> c.drugs().stream().anyMatch(mine::contains)).toList();
+                foods = foods.stream().filter(c -> c.drugs().stream().anyMatch(mine::contains)).toList();
+            }
+            String risk = "NONE";
+            for (MedicationCheck.Conflict c : conflicts) risk = Verifier.max(risk, c.risk());
+            // Loop over what was asked, not what came back: find_drugs drops names it
+            // cannot use, and a dropped name was not checked.
+            Map<String, JsonNode> byQuery = new LinkedHashMap<>();
+            for (JsonNode item : items) byQuery.put(item.path("query").asString(""), item);
+            List<String> unverified = new ArrayList<>();
+            Map<String, List<String>> ingredients = new LinkedHashMap<>();
+            for (String asked : checked) {
+                List<String> found = new ArrayList<>();
+                JsonNode item = byQuery.get(asked);
+                if (item != null) for (JsonNode m : item.path("monographs")) found.add(m.path("active_ingredient_name").asString(""));
+                ingredients.put(asked, found);
+                if (found.isEmpty()) unverified.add(asked);
+            }
+            return new MedicationCheck(risk, conflicts, checked, unverified, ingredients,
+                    Verifier.unchecked(Verifier.allergies(profile), Verifier.conditions(profile)), foods);
+        } catch (RuntimeException e) {
+            // "No conflict" while blind to the profile or the plans is the one wrong
+            // answer here, so every failed read is a 502, never an empty check.
+            log.error("[ai/medication-check] {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "check unavailable");
+        }
+    }
+
+    /**
+     * No row is normal (the user has not filled S09 in yet) and callers handle it.
+     * An actual error is not: checking medication while silently blind to the
+     * user's allergies is the one failure worth refusing, so it throws.
+     */
+    private HealthProfile profile(RestClient db, Jwt jwt) {
+        List<HealthProfile> rows = db.get()
+                .uri(u -> u.path("/rest/v1/health_profiles")
+                        .queryParam("select", "date_of_birth,gender,weight_kg,height_cm,medical_data")
+                        .queryParam("user_id", "eq." + jwt.getSubject())
+                        .build())
+                .retrieve().body(PROFILES);
+        return rows == null || rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
      * Verifies the loop's answer — after code, not the model, looks up once more
      * every monograph name the answer mentions that the loop never looked up.
      * The conflict net then covers what the model talked about, not only what it
@@ -115,8 +205,17 @@ public class AiService {
      */
     public static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
                           Function<List<String>, JsonNode> findDrugs) {
+        return verify(r, allergies, known, findDrugs, List.of());
+    }
+
+    /** {@link #verify} with migration 044's curated pairs in the conflict net. */
+    public static AiReply verify(AgentLoop.Result r, List<String> allergies, List<String> known,
+                          Function<List<String>, JsonNode> findDrugs, List<CuratedPair> curated) {
         List<JsonNode> recheck = new ArrayList<>();
         List<String> trace = new ArrayList<>(r.trace());
+        // Live monographs include "Calci" and "Vitamin K": in an answer about foods those are
+        // nutrients, not unverified drug claims.
+        if (!r.foods().isEmpty()) known = known.stream().filter(n -> !FoodCitations.isNutrient(n)).toList();
         List<String> missed = Verifier.notLookedUp(r.text(), r.lookups(), known, allergies);
         if (!missed.isEmpty()) {
             List<String> names = missed.subList(0, Math.min(missed.size(), AgentLoop.MAX_NAMES));
@@ -124,36 +223,59 @@ public class AiService {
             found.forEach(recheck::add);
             trace.add(AgentLoop.traceLine("find_drugs (kiểm lại)", names, found));
         }
-        return Verifier.verify(r.text(), r.risk(), r.lookups(), recheck, allergies, known, trace, r.addedMeds());
+        return Verifier.verify(r.text(), r.risk(), r.lookups(), recheck, allergies, known, trace, r.addedMeds(), curated);
     }
 
     /**
-     * Names of the caller's active medication plans. Nothing writes
-     * medication_plans yet and it has no policy, so today this is always empty —
-     * which the prompt reads as "unknown", never as "takes nothing".
+     * Curated food pairs (044) between the foods this turn looked up and the user's active plans:
+     * "ăn rau cải được không" while on Warfarin gets the vitamin K line, whatever the model said.
+     * Code, not the model, decides — like the allergy net. One find_drugs call, only when a looked-up
+     * food carries a tag some pair is about; a failure is the caller's 502.
      */
-    private List<String> currentMeds(RestClient db, Jwt jwt) {
+    public static AiReply foodNotes(AiReply reply, List<JsonNode> foods, List<String> meds, List<CuratedPair> curated,
+                                    Function<List<String>, JsonNode> findDrugs) {
+        Set<String> tags = CuratedInteractions.foodTags(foods);
+        if (meds.isEmpty() || curated.stream().noneMatch(p -> p.foodTag() != null && tags.contains(p.foodTag()))) return reply;
+        List<JsonNode> items = new ArrayList<>();
+        findDrugs.apply(meds).forEach(items::add);
+        return CuratedInteractions.attachFoodNotes(reply, CuratedInteractions.foodNotes(items, tags, curated));
+    }
+
+    /**
+     * The caller's active medication plans (S19 writes them) with their reminder
+     * times. Empty reads as "unknown" in the prompt, never as "takes nothing".
+     */
+    private List<CurrentPlan> currentPlans(RestClient db, Jwt jwt) {
         JsonNode rows = db.get()
                 .uri(u -> u.path("/rest/v1/medication_plans")
-                        .queryParam("select", "custom_medicine_name,commercial_drugs(ten_thuoc)")
+                        .queryParam("select", CurrentPlan.SELECT)
                         .queryParam("patient_id", "eq." + jwt.getSubject())
                         .queryParam("status", "eq.ACTIVE")
                         .build())
                 .retrieve().body(JsonNode.class);
-        Set<String> names = new LinkedHashSet<>();
+        List<CurrentPlan> plans = new ArrayList<>();
         if (rows != null) {
             for (JsonNode row : rows) {
-                String name = row.path("commercial_drugs").path("ten_thuoc").asString("");
-                if (name.isBlank()) name = row.path("custom_medicine_name").asString("");
-                if (!name.isBlank()) names.add(name.trim());
+                CurrentPlan p = CurrentPlan.from(row);
+                if (p != null) plans.add(p);
             }
         }
-        return List.copyOf(names);
+        return plans;
+    }
+
+    /** Each drug once, in plan order — two plans for one drug are one lookup. */
+    private static List<String> names(List<CurrentPlan> plans) {
+        return plans.stream().map(CurrentPlan::name).distinct().toList();
     }
 
     private JsonNode findDrugs(RestClient db, List<String> names) {
+        return rpc(db, "find_drugs", names);
+    }
+
+    /** find_drugs (025/026) and find_foods (032) take the same {@code names[]}. */
+    private JsonNode rpc(RestClient db, String fn, List<String> names) {
         return db.post()
-                .uri("/rest/v1/rpc/find_drugs")
+                .uri("/rest/v1/rpc/" + fn)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("names", names))
                 .retrieve().body(JsonNode.class);

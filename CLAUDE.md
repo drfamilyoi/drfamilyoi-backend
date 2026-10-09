@@ -50,10 +50,10 @@ changes, that job's URL and secret must change with it (`cron.job` table).
 plus `database/schema.sql`. Its `CLAUDE.md` is the most current account of
 which migrations ran. There is no schema here and there should not be one.
 
-Ran on the live project: 001–004, 006–013, 015–020, 025. Not run: 005 (draft
-policies, unreviewed), 014 (on purpose, see below), 021 (Zalo ZNS tokens),
-023 (monthly active users), 024 (temporary health-report Storage; required by
-the DFOI-59 Storage-backed implementation before deployment).
+Ran on the live project (as of 2026-10-05): 001–004, 006–013, 015–020,
+024–027, 032–035, 041. Not run: 005 (draft policies, unreviewed), 014 (on
+purpose, see below), 021 (Zalo ZNS tokens), 023 (monthly active users), 030,
+031 (vitals columns).
 
 What changed after this code was written (13/09), and what it means here:
 
@@ -103,17 +103,59 @@ a switch to `asAdmin()`.
 
 Two halves of a harness around Gemini, in `ai/`. `AgentLoop` controls the
 model: at most 3 calls, `mode ANY` so it can only call functions, the first
-call may only run `find_drugs` and the last may only `answer`. `Verifier` does
-not trust the model: citations, unverified names, the allergy / interaction net
-and the final risk come from what was actually looked up. `AiService`
-(`service/`) wires the two together behind `POST /ai/chat`; `AiReply` and
+call may only run `find_drugs`, the middle one may also run `find_foods`, and
+the last may only `answer`. `Verifier` does not trust the model: citations,
+unverified names, the allergy / interaction net and the final risk come from
+what was actually looked up. `ScheduleVerifier` keeps a reminder draft only in
+a shape S19 accepts, and only for a plan the user has; `FoodCitations` appends
+a food's `citation` verbatim when the reply names that food. `AiService`
+(`service/`) wires them together behind `POST /ai/chat`; `AiReply` and
 `ChatMessage` are the endpoint's `dto/response` and `dto/request` types. Design:
 `docs/superpowers/specs/2026-09-28-ai-rag-agent-design.md` in the Flutter repo.
 
-- Needs migration 025 (`find_drugs`, `monograph_names`) on the live project;
-  without it every question is a 502.
-- `./mvnw test -Pevals` runs 12 real-Gemini cases (billed, needs
+- Needs migrations 025/026 (`find_drugs`, `monograph_names`) and 032/035
+  (`find_foods`) on the live project; without them a question that reaches the
+  missing RPC is a 502.
+- `./mvnw test -Pevals` runs 22 real-Gemini cases (billed, needs
   `GEMINI_API_KEY`). Change the prompt, run them again.
+- The prompt lists the user's active plans with dose, times and plan id
+  (`CurrentPlan`), so it can explain them one by one (S27, DFOI-57) and draft an
+  update or delete of the right plan (DFOI-46). The agent still never writes:
+  the draft goes back as `schedule` and the user saves it in S19.
+- `POST /ai/medication-check` (DFOI-42/60) is the same conflict net without the
+  model: `Verifier.conflicts()` over one `find_drugs` call (with a `name`, only
+  conflicts whose drugs include the new drug's ingredients or product name are
+  returned; two ingredients of one product never conflict with each other). Chronic conditions
+  (`medical_data.chronic_conditions`) only count when a monograph's
+  contraindications name them. A condition matches as written and by its part
+  before a qualifier (type 2, độ, mạn…), each also without a leading "bệnh";
+  candidates under 5 chars are dropped; three synonyms are mapped
+  (`CONDITION_SYNONYMS`). Profile entries too short to match safely (allergy
+  under 4 letters, e.g. "Sữa"; condition candidates under 5, e.g. "Gan") are
+  returned as `uncheckedProfile`: nothing was checked for them, and the app asks
+  the user to write them more specifically. `unverified` also lists names
+  find_drugs ignored. Any failed read is a 502 `check unavailable`, never an
+  empty check.
+- Curated pairs (migration 044 `drug_interactions`, `InteractionTable`,
+  `CuratedInteractions`): hand-written drug–drug and drug–food pairs from FDA
+  labels, because monograph interaction sections are often empty (8/25 classic
+  pairs caught without them). A side matches whole words of a monograph name, or
+  of a product's `hoat_chat_chinh` when no monograph matched, after
+  `Verifier.key`; terms under 5 letters never match. Drug pairs join the
+  conflict net with their own severity and a `source`, and replace the monograph
+  line for the same pair. Food pairs are `foods` in the medication check (never
+  part of `risk`) and, in chat, a line code appends when the user asks about a
+  tagged food while on a matching plan. Unreviewed rows (`reviewed_at` null) say
+  "chưa được dược sĩ DrFamilyOi duyệt". The table is cached an hour; before 044
+  runs, a read error falls back to monographs alone instead of a 502.
+- Schedule drafts: an update or delete always carries the plan's own name (the
+  assistant does not rename plans) and only S19-faithful values: duration
+  presets 5/7/14/30/60/90, dose 1–20 as an integer. For an update the app merges
+  the draft onto the plan's current values, and `alarm_times` is the full set
+  after the edit.
+- `FoodCitations` matches food names keeping diacritics. A reply that quotes
+  nutrient quantities ("358 mg kali", "…/100 g", kcal) without a food lookup gets
+  a "chưa được đối chiếu" line.
 - No `service_role` anywhere in the chat path. An empty lookup means check the
   025 policies, not reach for `asAdmin()`.
 - After the loop, `AiService.verify` runs one more `find_drugs` (code, not the

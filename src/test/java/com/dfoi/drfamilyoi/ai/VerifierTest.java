@@ -78,6 +78,26 @@ class VerifierTest {
         return Verifier.verify(text, risk, lookups, List.of(), allergies, known, List.of(), List.of());
     }
 
+    /** The user's own meds, added by code and never asked about: a greeting must not re-warn about them. */
+    @Test
+    void conflictsOnlyAmongAddedMedsStayOutOfAnAnswerAboutSomethingElse() {
+        List<String> both = List.of("Warfarin", "Amoxicillin");
+        AiReply hello = Verifier.verify("Chào bạn, mình là trợ lý DrFamilyOi.", "NONE",
+                items(WARFARIN, AMOXICILIN), List.of(), List.of(), List.of(), List.of(), both);
+        assertEquals("NONE", hello.risk());
+        assertFalse(hello.reply().contains("⚠"), hello.reply());
+
+        // Asked about one of them: the pair is about the question.
+        AiReply asked = Verifier.verify("Amoxicilin là kháng sinh.", "NONE",
+                items(WARFARIN, AMOXICILIN), List.of(), List.of(), List.of(), List.of(), List.of("Warfarin"));
+        assertTrue(asked.reply().contains("⚠"), asked.reply());
+
+        // Not asked, but the answer talks about it.
+        AiReply named = Verifier.verify("Warfarin là thuốc chống đông.", "NONE",
+                items(WARFARIN, AMOXICILIN), List.of(), List.of(), List.of(), List.of(), both);
+        assertTrue(named.reply().contains("⚠"), named.reply());
+    }
+
     @Test
     void keyFoldsVietnameseInnSpelling() {
         assertEquals(Verifier.key("Amoxicilin"), Verifier.key("Amoxicillin"));
@@ -230,6 +250,24 @@ class VerifierTest {
                 known, List.of("Penicillin")));
     }
 
+    @Test
+    void notLookedUpSkipsACombinationNameMadeOfLookedUpIngredients() {
+        // DFOI-226: "Augmentin chứa Amoxicilin và Acid clavulanic" lists the product's own ingredients,
+        // and a combined monograph happens to carry exactly that name. Re-looking it up made a second
+        // item, so the net warned Amoxicilin ↔ its own combination and repeated the allergy line.
+        String amox = JSON.readTree(AMOXICILIN).path("monographs").path(0).toString();
+        List<JsonNode> aug = items(augmentin(CLAVULANIC + "," + amox));
+        List<String> known = List.of("Amoxicilin", "Acid clavulanic", "Amoxicilin và acid clavulanic",
+                "Amoxicilin + acid clavulanic", "Amoxicilin và ibuprofen", "Ibuprofen");
+        assertEquals(List.of(), Verifier.notLookedUp(
+                "Augmentin chứa Amoxicilin và Acid clavulanic.", aug, known, List.of()));
+        assertEquals(List.of(), Verifier.notLookedUp(
+                "Augmentin chứa Amoxicilin + acid clavulanic.", aug, known, List.of()));
+        // Guard: a combination with an ingredient nobody looked up is still a claim to check.
+        assertEquals(List.of("Amoxicilin và ibuprofen", "Ibuprofen"), Verifier.notLookedUp(
+                "Có thể dùng Amoxicilin và ibuprofen.", aug, known, List.of()));
+    }
+
     static final String IBUPROFEN = """
             {"query": "Ibuprofen", "match": "ingredient", "product": null, "monographs": [
               {"id": "m-ibu", "active_ingredient_name": "Ibuprofen", "pharmacological_class": "Thuốc chống viêm không steroid",
@@ -313,14 +351,5 @@ class VerifierTest {
         assertEquals(List.of("Penicillin", "Aspirin", "Sulfamid"), Verifier.allergies(p));
         assertEquals(List.of(), Verifier.allergies(null));
         assertEquals(List.of(), Verifier.allergies(new HealthProfile(null, null, null, null, Map.of())));
-    }
-
-    @Test
-    void excelMangledRegistrationIsHidden() {
-        assertEquals("", Verifier.registration(JSON.readTree("{\"so_dang_ky\": \"8.9311E+11\"}")));
-        assertEquals("", Verifier.registration(JSON.readTree("{\"so_dang_ky\": \"8E+11\"}")));
-        assertEquals("VN-20517-17", Verifier.registration(JSON.readTree("{\"so_dang_ky\": \"VN-20517-17\"}")));
-        assertEquals("893110123456", Verifier.registration(JSON.readTree("{\"so_dang_ky\": \"893110123456\"}")));
-        assertEquals("", Verifier.registration(JSON.readTree("{}")));
     }
 }
