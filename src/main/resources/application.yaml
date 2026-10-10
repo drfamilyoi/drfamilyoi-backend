@@ -36,9 +36,20 @@ springdoc:
 # Money. Without SUPABASE_SECRET_KEY these endpoints answer 500; without
 # a gateway secret that gateway's webhook answers 503.
 payments:
+  public-base-url: ${PUBLIC_BASE_URL:https://drfamilyoi-backend.onrender.com}
+  vnpay-tmn-code: ${VNPAY_TMN_CODE:}
   vnpay-hash-secret: ${VNPAY_HASH_SECRET:}
-  momo-secret-key: ${MOMO_SECRET_KEY:}
+  vnpay-pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+  vnpay-api-url: ${VNPAY_API_URL:https://sandbox.vnpayment.vn/merchant_webapi/api/transaction}
+  momo-partner-code: ${MOMO_PARTNER_CODE:}
   momo-access-key: ${MOMO_ACCESS_KEY:}
+  momo-secret-key: ${MOMO_SECRET_KEY:}
+  momo-api-url: ${MOMO_API_URL:https://test-payment.momo.vn}
+  payos-client-id: ${PAYOS_CLIENT_ID:}
+  payos-api-key: ${PAYOS_API_KEY:}
+  payos-checksum-key: ${PAYOS_CHECKSUM_KEY:}
+  payos-api-url: ${PAYOS_API_URL:https://api-merchant.payos.vn}
+  payos-test-amount-vnd: ${PAYOS_TEST_AMOUNT_VND:}
 
 # The assistant. Without GEMINI_API_KEY, POST /ai/chat answers 503.
 ai:

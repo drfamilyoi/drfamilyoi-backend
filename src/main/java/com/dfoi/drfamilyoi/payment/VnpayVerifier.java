@@ -41,11 +41,11 @@ public final class VnpayVerifier implements GatewayVerifier {
         }
         if (ref.isEmpty()) throw new InvalidCallbackException("vnpay: missing ref or amount");
 
-        return new Callback(
-                ref,
-                amount,
-                query.getOrDefault("vnp_TransactionNo", ""),
-                // "00" in both fields is the only combination that means money moved.
-                "00".equals(query.get("vnp_ResponseCode")) && "00".equals(query.get("vnp_TransactionStatus")));
+        // "00" in both fields is the only combination that means money moved; "24" is the user cancelling.
+        String code = query.get("vnp_ResponseCode");
+        Callback.Outcome outcome = "00".equals(code) && "00".equals(query.get("vnp_TransactionStatus"))
+                ? Callback.Outcome.PAID
+                : "24".equals(code) ? Callback.Outcome.CANCELLED : Callback.Outcome.FAILED;
+        return new Callback(ref, amount, query.getOrDefault("vnp_TransactionNo", ""), outcome);
     }
 }

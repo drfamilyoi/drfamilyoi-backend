@@ -9,9 +9,8 @@ import java.util.Map;
  * so it can be tested against known-good signatures, which is exactly what
  * {@code GatewayVerifierTest} does.
  *
- * Two gateways because the payment screen (S38) offers both MoMo and VNPay QR.
- * Adding a third means adding one class and one map entry in {@link Gateways};
- * it does not mean inventing a plugin system.
+ * One per gateway (VNPay, MoMo, PayOS), wrapped by that gateway's
+ * {@link PaymentGateway} adapter.
  */
 public interface GatewayVerifier {
 
