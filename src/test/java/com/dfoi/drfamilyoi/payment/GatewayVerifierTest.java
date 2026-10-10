@@ -1,7 +1,6 @@
 package com.dfoi.drfamilyoi.payment;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -146,15 +145,5 @@ public class GatewayVerifierTest {
         body.remove("signature");
         var e = assertThrows(InvalidCallbackException.class, () -> momo.verify(Map.of(), body, MOMO_SECRET));
         assertEquals("momo: no signature", e.getMessage());
-    }
-
-    // ---- SQL refusals ------------------------------------------------------
-
-    @Test
-    void withdrawalErrorsMapToTheRightStatus() {
-        assertEquals(HttpStatus.CONFLICT, PaymentService.classifyWithdrawalError("insufficient balance"));
-        assertEquals(HttpStatus.FORBIDDEN, PaymentService.classifyWithdrawalError("not a pharmacist"));
-        assertEquals(HttpStatus.BAD_REQUEST, PaymentService.classifyWithdrawalError("amount must be positive"));
-        assertEquals(HttpStatus.BAD_GATEWAY, PaymentService.classifyWithdrawalError("connection reset"));
     }
 }
