@@ -36,7 +36,6 @@ springdoc:
 # Money. Without SUPABASE_SECRET_KEY these endpoints answer 500; without
 # a gateway secret that gateway's webhook answers 503.
 payments:
-  consultation-price-vnd: ${CONSULTATION_PRICE_VND:30000}
   vnpay-hash-secret: ${VNPAY_HASH_SECRET:}
   momo-secret-key: ${MOMO_SECRET_KEY:}
   momo-access-key: ${MOMO_ACCESS_KEY:}

@@ -171,18 +171,18 @@ a food's `citation` verbatim when the reply names that food. `AiService`
 - **`users.role` is never written from here** except through
   `review_pharmacist_application`. Clients can write only 6 columns of `users`
   (migration 004).
-- **Money is decided in Postgres.** 30,000₫ per consultation
-  (`CONSULTATION_PRICE_VND`), platform keeps 30%, pharmacist is credited
-  21,000₫ by `settle_payment` (migration 009). A rate change is a new
-  migration, not an edit to 009.
-- **Nothing creates the gateway order yet.** `POST /payments` writes our own
-  PENDING row but never calls MoMo/VNPay for a payUrl or QR — that's the
-  missing half of the payment flow. A withdrawal debits the wallet on request,
-  and nothing refunds a rejected one.
+- **Money is decided in Postgres** (Flutter repo, migrations 060–062, from
+  2026-10-09). Users buy monthly packages priced in `subscription_packages`;
+  a subscription is activated only by `activate_subscription()` after a
+  verified callback or a server-side status query, never from the return URL.
+  Pharmacists earn `payout_rate_per_call()` (30,000₫) per session with a call
+  connected ≥ 60 s (`payable_calls`); the admin pays monthly through
+  `record_payout_paid()`. There is no wallet, no per-consultation fee and no
+  withdrawal endpoint any more — `settle_payment` / `request_withdrawal` are
+  dead. A rate change is a new migration, not an edit to 062.
 - **Storage paths start with the owner's uuid**: `<bucket>/<uid>/<file>`, in
   all four buckets (`avatars`, `certificates`, `prescriptions`,
   `pharmacist-docs`). Anything else is an opaque RLS permission error.
-- Subscriptions (S38) are out of scope; `payments` is per consultation.
 
 ## Admin, until there is an admin web
 
