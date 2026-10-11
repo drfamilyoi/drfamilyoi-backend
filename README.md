@@ -41,6 +41,10 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 | `GET /me` | bearer | The end-to-end smoke test: JWKS verify → forwarded token → RLS. Your own row and nothing else means it works. |
 | `POST /ai/chat` | bearer | S28. A small agent: Gemini function calling with a forced `find_drugs` lookup (migrations 025/026 in the Flutter repo) and `find_foods` (032) under the caller's own token, the answer checked by `Verifier`. Answers `{reply, risk, citations, unverified, actions, trace}` plus `schedule` when the user asked for a reminder (DFOI-46; the app opens S19 with it, nothing is saved here). Stateless; the client sends the transcript. Capped at 30/user/hour in memory. |
 | `POST /ai/medication-check` | bearer | S19 → S23 and S24 (DFOI-42, DFOI-60). `{"name": "Augmentin"}`, or `{}` for the active plans alone (omit `name`; a present `name` must be a non-blank string ≤200 chars, else 400 — `null` is a 400). One `find_drugs` call, then the verifier's conflict net against the profile's allergies and chronic conditions and every pair of drugs, including the curated pairs of migration 044; with a `name`, only the conflicts involving that drug come back (the plans' own pairs are S24's) and `risk` follows the kept ones. No Gemini call: works without `GEMINI_API_KEY`, not capped; any failed read is a 502 `check unavailable` (the curated table alone falls back to empty). Answers `{risk, conflicts[{type, risk, drugs, about, evidence, message, source?}], checked, unverified, ingredients, uncheckedProfile, foods}`; `foods` are `FOOD` notes from 044 (Warfarin ↔ foods rich in vitamin K) that never count toward `risk`. `unverified` includes names find_drugs ignored; `uncheckedProfile` is profile allergies/conditions too short to match safely (e.g. "Sữa", "Gan") — nothing was checked for them, the app asks the user to write them more specifically. |
+| `POST /subscriptions/checkout` | bearer | DFOI-51. `{package: FAMILY\|GOLD, gateway: VNPAY\|MOMO\|PAYOS}` → 201 `{paymentId, reference, package, gateway, amount, checkoutUrl, qrCode}`. The price comes from `create_subscription_payment` (060), never the client; with `PAYOS_TEST_AMOUNT_VND` set, PayOS charges that instead. A gateway without keys is 503; a gateway that refuses the order leaves the row FAILED and answers 502. |
+| `GET /payments/{id}` | bearer | The app's pending screen: `{status: PENDING\|PAID\|FAILED\|CANCELLED, package, gateway, amount, reference, startsAt?, endsAt?}`, the caller's own payments only (404 otherwise). Still PENDING 10 s after checkout → asks the gateway itself (at most every 15 s per payment), so a lost or late callback still activates. |
+| `GET\|POST /payments/webhook/{vnpay\|momo\|payos}` | signature | The gateways' IPN/webhook. Unauthenticated: the HMAC is checked first, then `activate_subscription` (idempotent, amount-checked) or `fail_payment`. Answers in each gateway's format: VNPay `RspCode` 00/01/02/04/97/99, MoMo 204, PayOS 200. Activation pushes "Gói … đã kích hoạt" (channel `payments`, data `type=SUBSCRIPTION_ACTIVATED`). |
+| `GET /payments/return` | none | Where every gateway sends the user back: a static "quay lại ứng dụng" page. Never proof of payment. |
 | `GET /api/v1/auth/pharmacist/session` | bearer | DFOI-169. Where a signed-in pharmacist stands: `{user: {id, role, pharmacistStatus: NONE\|PENDING\|REJECTED\|APPROVED\|SUSPENDED, fullName, email, avatarUrl, reason}}`. Always 200 for a valid token; the 403 gate (`PharmacistService.requireApproved`) is for consultation endpoints. |
 | `POST /api/v1/pharmacist-applications` | bearer | DFOI-170. Multipart application (013/019 fields + CCHN, CCCD, portrait, extra certificates). Every check, BR-14 included, runs before any upload; files go to `pharmacist-docs/<uid>/` under the caller's token and are removed again if the insert fails. 201 `{applicationId, status}`, 409 if one is already active, 413 over 5 MB a file. |
 | `GET /admin/pharmacist-applications?status=` | bearer, admin | Applications for review (default `PENDING`). |
@@ -54,8 +58,7 @@ No money arithmetic happens in Java. Prices, subscription activation and
 pharmacist payouts are Postgres tables and functions in the Flutter repo's
 `migrations/` (060–062), which is also the source of truth for the schema. The
 per-consultation `POST /payments` and `POST /withdrawals` were removed on
-2026-10-09 with the old wallet model; the subscription checkout and gateway
-webhooks are being rebuilt for DFOI-51. There is no schema in this
+2026-10-09 with the old wallet model. There is no schema in this
 repo and there should not be one.
 
 Error responses are `{"error": "..."}` with a meaningful status; 401s say only
@@ -111,7 +114,7 @@ supabase/    SupabaseClients — asUser / asAdmin, PostgrestException
 controller/  one thin class per endpoint group
 service/     application/business orchestration services, incl. AiService, PharmacistService
 report/      health-report persistence ports and Supabase adapters
-payment/     MoMo + VNPay signature verifiers (pure); the DFOI-51 checkout is being rebuilt
+payment/     DFOI-51: PaymentGateway adapters (VNPay, MoMo, PayOS) + their pure verifiers, SubscriptionService
 ai/          SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness), ScheduleVerifier, FoodCitations, CurrentPlan
 jobs/        ReminderJob, FcmClient (service-account JWT via Nimbus)
 exception/   HttpError -> {"error"}; GlobalExceptionHandler

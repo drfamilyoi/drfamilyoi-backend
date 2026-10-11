@@ -44,7 +44,17 @@ public final class MomoVerifier implements GatewayVerifier {
         }
         if (ref.isEmpty()) throw new InvalidCallbackException("momo: missing orderId or amount");
 
-        return new Callback(ref, amount, text(body.get("transId")), "0".equals(text(body.get("resultCode"))));
+        return new Callback(ref, amount, text(body.get("transId")), outcome(text(body.get("resultCode"))));
+    }
+
+    /** MoMo's resultCode, shared by the IPN and the status query. */
+    static Callback.Outcome outcome(String resultCode) {
+        return switch (resultCode) {
+            case "0" -> Callback.Outcome.PAID;
+            case "1000", "7000", "7002", "9000" -> Callback.Outcome.PENDING;   // initiated / processing / authorised
+            case "1003", "1006" -> Callback.Outcome.CANCELLED;                // cancelled / user declined
+            default -> Callback.Outcome.FAILED;
+        };
     }
 
     /** JSON numbers arrive as Integer/Long; MoMo signs their plain decimal form. Null signs as empty. */
