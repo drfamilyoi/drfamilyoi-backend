@@ -35,6 +35,14 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 
 ## Endpoints
 
+DFOI-235 consultation request endpoints are prepared under `/api/v1/consultations`.
+They use the authenticated server-only RPC in mobile migration063, as a narrow exception to ordinary JWT-forwarded reads.
+Creation fails closed until a real eligibility provider is connected (explicit development opt-in only).
+The expiry hook `/jobs/consultations/expiry` needs an external durable trigger; none is provisioned by this implementation.
+See [execution and verification results](docs/dfoi-235-manual-verification.md).
+Hosted SQL verification and local backend integrations with real Supabase Auth/database passed with Huy's explicit authorization.
+Production eligibility, real FCM/device delivery and durable external scheduling remain pending.
+
 | | | |
 |---|---|---|
 | `GET /health` | none | Render's ping. No auth, no database. |

@@ -1,0 +1,69 @@
+package com.dfoi.drfamilyoi.service;
+
+import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
+import com.dfoi.drfamilyoi.consultation.ConsultationRepository;
+import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Notification;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+public class ConsultationNotificationService {
+    public static final String CHANNEL = "consultation_requests";
+    private final ConsultationRepository repository;
+    private final FcmClient fcm;
+    public ConsultationNotificationService(ConsultationRepository repository, FcmClient fcm) {
+        this.repository = repository; this.fcm = fcm;
+    }
+    /** Durable creation/cancel success never depends on provider or outbox delivery success. */
+    public void trySession(UUID session) {
+        try { deliver(Map.of("sessionId", session, "limit", 4)); }
+        catch (RuntimeException ignored) { /* leased events become retryable after 2 minutes */ }
+    }
+    /** External infrastructure must trigger this endpoint; there is deliberately no in-process timer. */
+    public Map<String, Integer> sweep() {
+        try {
+            JsonNode swept = repository.call("sweep", null, Map.of("limit", 100));
+            requireSuccess(swept);
+            int delivered = deliver(Map.of("limit", 100));
+            return Map.of("expired", swept.path("data").path("expired").asInt(), "delivered", delivered);
+        } catch (RuntimeException e) {
+            throw new ConsultationFailure(502, 4008, "consultation sweep unavailable");
+        }
+    }
+    private int deliver(Map<String, Object> arguments) {
+        JsonNode claimed = repository.call("claim_events", null, arguments);
+        requireSuccess(claimed);
+        int delivered = 0;
+        for (JsonNode event : claimed.path("data")) {
+            try {
+                String token = event.path("token").asString(null);
+                // No registered device: acknowledge without claiming physical delivery.
+                if (token == null || token.isBlank()) {
+                    ack(event, "NO_DEVICE"); continue;
+                }
+                String status = event.path("status").asString();
+                String type = status.equals("PENDING") ? "CONSULTATION_REQUEST" : "CONSULTATION_STATE";
+                boolean sent = fcm.send(new Notification(token, "DrFamilyOi",
+                        status.equals("PENDING") ? "Bạn có yêu cầu tư vấn mới." : "Trạng thái yêu cầu tư vấn đã thay đổi.",
+                        Map.of("type", type, "session_id", event.path("sessionId").asString(),
+                                "event_id", event.path("id").asString(), "status", status,
+                                "recipient_role", event.path("recipientRole").asString(),
+                                "route_id", event.path("routeId").asString()), CHANNEL));
+                ack(event, sent ? "SENT" : "DEAD_TOKEN");
+                if (sent) delivered++;
+            } catch (RuntimeException ignored) { /* Do not log tokens, provider bodies or health data. Retry lease. */ }
+        }
+        return delivered;
+    }
+    private void ack(JsonNode event, String outcome) {
+        requireSuccess(repository.call("ack_event", null, Map.of("id", event.path("id").asString(),
+                "leaseId", event.path("leaseId").asString(), "outcome", outcome)));
+    }
+    private static void requireSuccess(JsonNode result) {
+        if (result == null || !result.has("code") || result.path("code").asInt() != 0)
+            throw new IllegalStateException("notification store unavailable");
+    }
+}

@@ -1,0 +1,52 @@
+package com.dfoi.drfamilyoi.service;
+
+import com.dfoi.drfamilyoi.consultation.ConsultationRepository;
+import com.dfoi.drfamilyoi.jobs.*;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
+import java.util.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ConsultationNotificationServiceTest {
+    final ConsultationRepository repository = mock(ConsultationRepository.class);
+    final FcmClient fcm = mock(FcmClient.class);
+    final ObjectMapper json = new ObjectMapper();
+    final ConsultationNotificationService service = new ConsultationNotificationService(repository,fcm);
+    final UUID session = UUID.randomUUID();
+    void events(String status) {
+        when(repository.call(eq("claim_events"),isNull(),anyMap())).thenReturn(json.valueToTree(Map.of("code",0,"data",List.of(
+                Map.of("id","event-1","leaseId","lease-1","sessionId",session,"status",status,"token","fake-device",
+                        "recipientRole","PHARMACIST","routeId","pharmacist.consultationRequests")))));
+        when(repository.call(eq("ack_event"),isNull(),anyMap())).thenReturn(json.valueToTree(Map.of("code",0,"data",Map.of("acknowledged",1))));
+    }
+    @Test void creationPushHasStringRoutingFieldsAndSeparateChannel() {
+        events("PENDING"); when(fcm.send(any())).thenReturn(true); service.trySession(session);
+        var push = ArgumentCaptor.forClass(Notification.class); verify(fcm).send(push.capture());
+        assertEquals("consultation_requests",push.getValue().channel());
+        assertEquals("CONSULTATION_REQUEST",push.getValue().data().get("type"));
+        assertEquals(session.toString(),push.getValue().data().get("session_id"));
+        assertFalse(push.getValue().data().containsKey("request_note"));
+        verify(repository).call("ack_event",null,Map.of("id","event-1","leaseId","lease-1","outcome","SENT"));
+    }
+    @Test void fcmFailureDoesNotEscapeAndLeavesEventUnacknowledgedForRetry() {
+        events("PENDING"); when(fcm.send(any())).thenThrow(new IllegalStateException("provider details"));
+        assertDoesNotThrow(() -> service.trySession(session));
+        verify(repository,never()).call(eq("ack_event"),any(),anyMap());
+    }
+    @Test void claimFailureCannotTurnDurableCreateIntoFailure() {
+        when(repository.call(anyString(),any(),anyMap())).thenThrow(new IllegalStateException());
+        assertDoesNotThrow(() -> service.trySession(session)); verifyNoInteractions(fcm);
+    }
+    @Test void expirySweepClaimsDurableEventsAndUsesStatePayload() {
+        events("EXPIRED"); when(fcm.send(any())).thenReturn(true);
+        when(repository.call("sweep",null,Map.of("limit",100)))
+                .thenReturn(json.valueToTree(Map.of("code",0,"data",Map.of("expired",1))));
+        assertEquals(Map.of("expired",1,"delivered",1),service.sweep());
+        var push = ArgumentCaptor.forClass(Notification.class); verify(fcm).send(push.capture());
+        assertEquals("CONSULTATION_STATE",push.getValue().data().get("type"));
+        assertEquals("EXPIRED",push.getValue().data().get("status"));
+    }
+}
