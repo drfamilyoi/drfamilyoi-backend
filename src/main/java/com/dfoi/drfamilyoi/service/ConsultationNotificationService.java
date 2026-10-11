@@ -17,7 +17,7 @@ public class ConsultationNotificationService {
     public ConsultationNotificationService(ConsultationRepository repository, FcmClient fcm) {
         this.repository = repository; this.fcm = fcm;
     }
-    /** Durable creation/cancel success never depends on provider or outbox delivery success. */
+    /** Durable request/transition success never depends on provider or outbox delivery success. */
     public void trySession(UUID session) {
         try { deliver(Map.of("sessionId", session, "limit", 4)); }
         catch (RuntimeException ignored) { /* leased events become retryable after 2 minutes */ }

@@ -49,4 +49,21 @@ class ConsultationNotificationServiceTest {
         assertEquals("CONSULTATION_STATE",push.getValue().data().get("type"));
         assertEquals("EXPIRED",push.getValue().data().get("status"));
     }
+    @Test void activeAndRejectedEventsNotifyPatientUsingSharedContract() {
+        for (String status : List.of("ACTIVE","REJECTED")) {
+            reset(repository,fcm);
+            String route=status.equals("ACTIVE") ? "patient.consultationChat" : "patient.consultationRequest";
+            when(repository.call(eq("claim_events"),isNull(),anyMap())).thenReturn(json.valueToTree(Map.of("code",0,"data",List.of(
+                    Map.of("id","event-1","leaseId","lease-1","sessionId",session,"status",status,"token","fake-device",
+                            "recipientRole","PATIENT","routeId",route)))));
+            when(repository.call(eq("ack_event"),isNull(),anyMap())).thenReturn(json.valueToTree(Map.of("code",0)));
+            when(fcm.send(any())).thenReturn(true);
+            service.trySession(session);
+            var push=ArgumentCaptor.forClass(Notification.class); verify(fcm).send(push.capture());
+            assertEquals(Map.of("type","CONSULTATION_STATE","session_id",session.toString(),"event_id","event-1",
+                    "status",status,"recipient_role","PATIENT","route_id",route),push.getValue().data());
+            assertEquals("consultation_requests",push.getValue().channel());
+            verify(repository).call("ack_event",null,Map.of("id","event-1","leaseId","lease-1","outcome","SENT"));
+        }
+    }
 }

@@ -17,4 +17,8 @@ public final class ConsultationDtos {
     public record Directory(List<Pharmacist> items, UUID nextAfterId, Instant serverNow) { }
     public record Sessions(List<Session> items, UUID nextAfterId, Instant serverNow) { }
     public record Detail(Session session, Instant serverNow) { }
+    public record PendingRequest(UUID id, UUID patientId, String patientName, String topic, String requestNote,
+                                 Instant createdAt, Instant expiresAt, long waitingSeconds) { }
+    public record PendingCursor(Instant createdAt, UUID id) { }
+    public record PendingInbox(List<PendingRequest> items, PendingCursor nextCursor, Instant serverNow) { }
 }

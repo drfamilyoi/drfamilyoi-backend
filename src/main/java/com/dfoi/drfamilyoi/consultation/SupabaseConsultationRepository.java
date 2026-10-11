@@ -12,7 +12,7 @@ import java.util.UUID;
 @Repository
 public class SupabaseConsultationRepository implements ConsultationRepository {
     private static final Set<String> OPERATIONS = Set.of("directory", "create", "list", "detail", "cancel",
-            "sweep", "claim_events", "ack_event");
+            "sweep", "claim_events", "ack_event", "pending", "accept", "reject");
     private final SupabaseClients clients;
     public SupabaseConsultationRepository(SupabaseClients clients) { this.clients = clients; }
 

@@ -10,6 +10,8 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 
 @Service
 public class ConsultationRequestService {
@@ -59,6 +61,27 @@ public class ConsultationRequestService {
     public Detail cancel(Jwt jwt, String id) {
         JsonNode saved = call("cancel", actor(jwt), Map.of("id", uuid(id)));
         Detail detail = convert(saved, Detail.class);
+        notifications.trySession(detail.session().id());
+        return detail;
+    }
+    public PendingInbox pending(Jwt jwt, int limit, String afterCreatedAt, String afterId) {
+        Map<String, Object> args = page(limit, afterId);
+        if ((afterCreatedAt == null) != (afterId == null)) throw invalid("both inbox cursor fields required");
+        if (afterCreatedAt != null) {
+            try {
+                Instant time = Instant.parse(afterCreatedAt);
+                // PostgreSQL stores microseconds; reject values that would round across a cursor boundary.
+                if (time.getNano() % 1000 != 0) throw invalid("cursor requires microsecond precision");
+                args.put("afterCreatedAt", time.toString());
+            } catch (DateTimeParseException e) { throw invalid("invalid inbox cursor time"); }
+        }
+        return convert(call("pending", actor(jwt), args), PendingInbox.class);
+    }
+    public Detail accept(Jwt jwt, String id) { return transition("accept", jwt, id); }
+    public Detail reject(Jwt jwt, String id) { return transition("reject", jwt, id); }
+    private Detail transition(String operation, Jwt jwt, String id) {
+        Detail detail = convert(call(operation, actor(jwt), Map.of("id", uuid(id))), Detail.class);
+        // Exactly one logical event is saved with the transition by the RPC, before this best-effort send.
         notifications.trySession(detail.session().id());
         return detail;
     }

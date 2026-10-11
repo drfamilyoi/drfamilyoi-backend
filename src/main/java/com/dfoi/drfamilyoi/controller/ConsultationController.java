@@ -27,6 +27,19 @@ public class ConsultationController {
     public ApiResponse detail(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
         return ApiResponse.of(0, "OK", service.detail(jwt, id));
     }
+    @GetMapping("/pending")
+    public ApiResponse pending(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue="20") int limit,
+            @RequestParam(required=false) String afterCreatedAt, @RequestParam(required=false) String afterId) {
+        return ApiResponse.of(0, "OK", service.pending(jwt, limit, afterCreatedAt, afterId));
+    }
+    @PostMapping("/{id}/accept")
+    public ApiResponse accept(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return ApiResponse.of(0, "OK", service.accept(jwt, id));
+    }
+    @PostMapping("/{id}/reject")
+    public ApiResponse reject(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return ApiResponse.of(0, "OK", service.reject(jwt, id));
+    }
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse create(@AuthenticationPrincipal Jwt jwt, @RequestBody ConsultationRequest body) {

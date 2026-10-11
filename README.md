@@ -40,6 +40,14 @@ They use the authenticated server-only RPC in mobile migration063, as a narrow e
 Creation fails closed until a real eligibility provider is connected (explicit development opt-in only).
 The expiry hook `/jobs/consultations/expiry` needs an external durable trigger; none is provisioned by this implementation.
 See [execution and verification results](docs/dfoi-235-manual-verification.md).
+DFOI-237 adds authenticated `GET /api/v1/consultations/pending` and
+`POST /api/v1/consultations/{id}/{accept|reject}` through incremental mobile migration064.
+The pending inbox is oldest first with a createdAt/id cursor and server waiting seconds.
+Accept requires current On Duty; all three operations reject suspended/unapproved accounts.
+Migration064 is applied per Huy; authorized read-only hosted structure/grant/expiry checks pass.
+Hosted structure/ACL, rollback behavior and101 local live API/race checks passed.
+Real FCM/device and deployed verification remain pending; see the
+[DFOI-237 contract, changed files and manual verification steps](docs/dfoi-237-manual-verification.md).
 Hosted SQL verification and local backend integrations with real Supabase Auth/database passed with Huy's explicit authorization.
 Production eligibility, real FCM/device delivery and durable external scheduling remain pending.
 
