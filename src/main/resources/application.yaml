@@ -2,9 +2,10 @@ spring:
   application:
     name: drfamilyoi-backend
   config:
-    # Let local IDE runs consume the ignored .env file. Render supplies real
-    # environment variables and does not include .env in the Docker image.
-    import: optional:file:.env[.properties]
+    # Local runs read the ignored ./.env. On Render, a Secret File named .env
+    # is mounted at /etc/secrets/.env (the image runs from /, not the repo).
+    # Plain KEY=value lines, no quotes. Real environment variables win over both.
+    import: optional:file:.env[.properties],optional:file:/etc/secrets/.env[.properties]
   servlet:
     multipart:
       max-file-size: 5MB
