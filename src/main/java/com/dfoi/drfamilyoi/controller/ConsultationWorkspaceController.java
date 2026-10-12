@@ -1,0 +1,112 @@
+package com.dfoi.drfamilyoi.controller;
+
+import com.dfoi.drfamilyoi.service.ComplaintService;
+import com.dfoi.drfamilyoi.service.ConsultationWorkspaceService;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
+
+import java.util.List;
+
+/**
+ * An accepted consultation and what follows it (migration 065). Request / accept / reject / cancel
+ * are DFOI-235/237 ({@code ConsultationController}, Huy); these paths do not overlap with them —
+ * {@code /consultations/mine} is a literal segment, so it wins over his {@code /{id}}.
+ */
+@RestController
+public class ConsultationWorkspaceController {
+
+    public record MessageBody(String id, String content) { }
+    public record RatingBody(Integer rating, String feedback) { }
+    public record NoteBody(String content) { }
+    public record ReportBody(String topic, String reason, String sessionId, List<String> messageIds) { }
+    public record ReportUpdateBody(String status, String adminNotes) { }
+
+    private final ConsultationWorkspaceService consultations;
+    private final ComplaintService complaints;
+
+    public ConsultationWorkspaceController(ConsultationWorkspaceService consultations, ComplaintService complaints) {
+        this.consultations = consultations;
+        this.complaints = complaints;
+    }
+
+    // ---- chat (DFOI-48 BE, DFOI-29) ----------------------------------------------------------
+
+    @PostMapping("/api/v1/consultations/{id}/messages")
+    @ResponseStatus(HttpStatus.CREATED)
+    public JsonNode send(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @RequestBody MessageBody body) {
+        return consultations.send(jwt.getSubject(), id, body.id(), body.content());
+    }
+
+    @GetMapping("/api/v1/consultations/{id}/messages")
+    public JsonNode messages(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                             @RequestParam(required = false) String after) {
+        return consultations.messages(jwt.getSubject(), id, after);
+    }
+
+    @GetMapping("/api/v1/consultations/mine")
+    public JsonNode mine(@AuthenticationPrincipal Jwt jwt, @RequestParam String status) {
+        return consultations.mine(jwt.getSubject(), status);
+    }
+
+    // ---- end + rating (DFOI-49) --------------------------------------------------------------
+
+    @PostMapping("/api/v1/consultations/{id}/end")
+    public JsonNode end(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return consultations.end(jwt.getSubject(), id);
+    }
+
+    @PostMapping("/api/v1/consultations/{id}/rating")
+    @ResponseStatus(HttpStatus.CREATED)
+    public JsonNode rate(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @RequestBody RatingBody body) {
+        return consultations.rate(jwt.getSubject(), id, body.rating(), body.feedback());
+    }
+
+    // ---- pharmacist note (DFOI-30) and reviews (DFOI-31) -------------------------------------
+
+    @GetMapping("/api/v1/consultations/{id}/note")
+    public JsonNode note(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return consultations.note(jwt.getSubject(), id);
+    }
+
+    @PutMapping("/api/v1/consultations/{id}/note")
+    public JsonNode saveNote(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @RequestBody NoteBody body) {
+        return consultations.saveNote(jwt.getSubject(), id, body.content());
+    }
+
+    @GetMapping("/api/v1/pharmacist/reviews")
+    public JsonNode reviews(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue = "0") int page,
+                            @RequestParam(defaultValue = "20") int size) {
+        return consultations.reviews(jwt.getSubject(), page, size);
+    }
+
+    // ---- complaints (DFOI-55) ----------------------------------------------------------------
+
+    @PostMapping("/api/v1/reports")
+    @ResponseStatus(HttpStatus.CREATED)
+    public JsonNode submit(@AuthenticationPrincipal Jwt jwt, @RequestBody ReportBody body) {
+        return complaints.submit(jwt.getSubject(), body.topic(), body.reason(), body.sessionId(), body.messageIds());
+    }
+
+    @GetMapping("/api/v1/reports")
+    public JsonNode myReports(@AuthenticationPrincipal Jwt jwt) {
+        return complaints.mine(jwt.getSubject());
+    }
+
+    /** DFOI-20 (admin web) calls this; the function refuses anyone without role ADMIN. */
+    @PatchMapping("/admin/reports/{id}")
+    public JsonNode updateReport(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                                 @RequestBody ReportUpdateBody body) {
+        return complaints.adminUpdate(jwt.getSubject(), id, body.status(), body.adminNotes());
+    }
+}
