@@ -1,5 +1,63 @@
 # DFOI-237 — pharmacist pending inbox and decisions
 
+## Current Firebase reuse review — 2026-10-12
+
+Reviewed finalized235 Firebase evidence in backend documentation commit
+`b608e057c1c1c5a14e5e05f311c15ee9d38f9c52` and current shared contract/status. Its OAuth
+exchange and validation-only HTTP200 establish local credential parsing, project permission
+and synthetic-topic payload validation. Its18 disposable-account checks establish request/
+cancel persistence and cleanup, not237 accept/reject phone delivery. No live tests repeated.
+
+237 correctly injects the same configured FcmClient/Notification. JobsProperties binds
+FCM_SERVICE_ACCOUNT_JSON from ignored backend .env; original JSON stays outside Git/mobile.
+064 atomically writes one winning ACTIVE/REJECTED event to the PATIENT recipient_id;
+claim_events joins that recipient's current non-deleted users.fcm_token. The patient role,
+consultation_requests channel, CONSULTATION_STATE type and string session_id/event_id/status/
+recipient_role/route_id fields are correct. ACTIVE routes to patient.consultationChat;
+REJECTED to patient.consultationRequest. Generic body contains no patient request note.
+No duty, API, session/error, SQL/migration, recipient or payload contract changed.
+
+One published-client defect required a narrow fix: previously every HTTP400/404 caused
+false/dead-token acknowledgement. These codes can describe payload/project failures, so
+this could terminally discard a decision notification. FcmClient now returns false only for
+an explicit google.firebase.fcm.v1.FcmError UNREGISTERED detail; unknown/invalid response,
+generic400/404 and INVALID_ARGUMENT throw a sanitized send failure and remain unacknowledged
+for lease retry. [Official Firebase error codes](https://firebase.google.com/docs/cloud-messaging/error-codes).
+Unknown failures may need configuration correction; retryable means not terminally discarded,
+not guaranteed self-healing. Provider response bodies are absent from the new send exception.
+
+No-device events acknowledge NO_DEVICE, explicit dead tokens DEAD_TOKEN, accepted sends SENT.
+SENT means provider acceptance, not physical phone receipt. Provider/claim/ack failure cannot
+undo a saved decision. Existing two-minute lease/ack recovery and external234 job remain;
+send-before-ack failure can cause duplicate physical push, requiring event_id dedupe/refetch.
+No new scheduler/backoff or timeout setting added; request events do not honor239's new
+Retry-After machinery. That uncommitted chat work remains separate.
+
+Exact staged source exported without .env, target evidence or untracked239 code to ignored
+target/review237-publish. Seven targeted classes compiled and ran:38 PASS,0 failures/errors/
+skips (31 predecessor/237 checks plus7 added). Added classifier regression checks and both
+ACTIVE/REJECTED provider-failure, explicit-dead-token, no-device and ack-loss/reclaim tests.
+The latter simulates later leased reclaim; existing064/live evidence establishes SQL leases,
+atomicity and recipient-event uniqueness. Isolated mocks do not validate real FCM or Supabase.
+
+Publication scope: minimal shared FcmClient classification/sanitized-send diff, new
+src/test/java/com/dfoi/drfamilyoi/jobs/FcmDecisionFailureTest.java, additions to
+src/test/java/com/dfoi/drfamilyoi/service/ConsultationNotificationServiceTest.java, and this report.
+The existing239 FcmClient working file is preserved byte-for-byte; only237's subset is staged.
+239 Retry-After/OAuth changes and unrelated Java/README/tests/mobile065/pubspec.lock remain
+unstaged. Published commit/hash recorded in shared IMPLEMENTATION-CONTRACT.md/STATUS.md.
+
+Real phone receipt and foreground/background/closed-app routing remain UNVERIFIED; deployed
+configuration, behavior and latency remain UNVERIFIED. Hosted8second database statement/lock
+timeout can yield502/4008 under prolonged contention. DFOI-51 production eligibility and
+DFOI-234 scheduled execution/monitoring remain teammate dependencies. No merge/deploy/Jira,
+mobile routing, timeout modification, migration or live Supabase/provider operation in this review.
+239 should reuse the now-published UNREGISTERED parser rather than reintroduce generic400/404
+termination, retain separate message events/payloads and its pending chat verification gates.
+
+Earlier dated entries below are historical; this review supersedes their Firebase classification
+caveat and isolated-test count. Original237 implementation/mobile064 commits remain valid.
+
 Prepared for Trần Minh Huy, 2026-10-11. Backend and mobile repositories are on
 `codex/dfoi-237-consultation-decisions`, based on the actual DFOI-235 branches.
 Finalized for publication on the existing237 branch. Authorized hosted SQL/Auth and local

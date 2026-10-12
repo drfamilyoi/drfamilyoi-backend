@@ -66,4 +66,53 @@ class ConsultationNotificationServiceTest {
             verify(repository).call("ack_event",null,Map.of("id","event-1","leaseId","lease-1","outcome","SENT"));
         }
     }
+    @Test void decisionProviderFailureLeavesBothStatesRetryableWithoutFailingTheRequest() {
+        for (String status : List.of("ACTIVE", "REJECTED")) {
+            reset(repository, fcm);
+            events(status);
+            when(fcm.send(any())).thenThrow(new IllegalStateException("sanitized provider failure"));
+            assertDoesNotThrow(() -> service.trySession(session));
+            verify(repository, never()).call(eq("ack_event"), any(), anyMap());
+        }
+    }
+    @Test void explicitlyDeadDecisionTokenIsAcknowledgedWithoutClaimingDelivery() {
+        for (String status : List.of("ACTIVE", "REJECTED")) {
+            reset(repository, fcm);
+            events(status);
+            when(fcm.send(any())).thenReturn(false);
+            assertDoesNotThrow(() -> service.trySession(session));
+            verify(repository).call("ack_event", null,
+                    Map.of("id", "event-1", "leaseId", "lease-1", "outcome", "DEAD_TOKEN"));
+        }
+    }
+    @Test void decisionWithoutDeviceIsAcknowledgedWithoutCallingFirebase() {
+        for (String status : List.of("ACTIVE", "REJECTED")) {
+            reset(repository, fcm);
+            when(repository.call(eq("claim_events"), isNull(), anyMap())).thenReturn(json.valueToTree(
+                    Map.of("code", 0, "data", List.of(Map.of("id", "event-1", "leaseId", "lease-1",
+                            "sessionId", session, "status", status, "token", " ")))));
+            when(repository.call(eq("ack_event"), isNull(), anyMap()))
+                    .thenReturn(json.valueToTree(Map.of("code", 0)));
+            assertDoesNotThrow(() -> service.trySession(session));
+            verifyNoInteractions(fcm);
+            verify(repository).call("ack_event", null,
+                    Map.of("id", "event-1", "leaseId", "lease-1", "outcome", "NO_DEVICE"));
+        }
+    }
+    @Test void decisionAckFailureAllowsLaterLeaseRecoveryAndPossiblePhysicalDuplicate() {
+        for (String status : List.of("ACTIVE", "REJECTED")) {
+            reset(repository, fcm);
+            events(status);
+            when(fcm.send(any())).thenReturn(true);
+            when(repository.call(eq("ack_event"), isNull(), anyMap()))
+                    .thenThrow(new IllegalStateException("store unavailable"))
+                    .thenReturn(json.valueToTree(Map.of("code", 0)));
+            assertDoesNotThrow(() -> service.trySession(session));
+            // A later claim after lease expiry is simulated; hosted lease behavior uses existing SQL evidence.
+            assertDoesNotThrow(() -> service.trySession(session));
+            verify(fcm, times(2)).send(any());
+            verify(repository, times(2)).call("ack_event", null,
+                    Map.of("id", "event-1", "leaseId", "lease-1", "outcome", "SENT"));
+        }
+    }
 }

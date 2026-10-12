@@ -84,13 +84,23 @@ public class FcmClient {
 
         if (response.getStatusCode().is2xxSuccessful()) return true;
         int status = response.getStatusCode().value();
-        // 404 UNREGISTERED / 400 on a malformed token: the app was uninstalled or
-        // the token rotated. Not our problem to retry.
-        if (status == 404 || status == 400) {
+        // HTTP400/404 also describe payload/project failures, not just dead devices.
+        // Only the explicit Firebase UNREGISTERED detail ends recipient retries.
+        if (isUnregistered(response.getBody())) {
             log.warn("[fcm] dead token, dropping: {}", status);
             return false;
         }
-        throw new IllegalStateException("fcm " + status + ": " + response.getBody());
+        throw new IllegalStateException("fcm send failed (HTTP " + status + ")");
+    }
+
+    boolean isUnregistered(String body) {
+        try {
+            if (body == null) return false;
+            for (JsonNode detail : json.readTree(body).path("error").path("details"))
+                if (detail.path("@type").asString().equals("type.googleapis.com/google.firebase.fcm.v1.FcmError")
+                        && detail.path("errorCode").asString().equals("UNREGISTERED")) return true;
+        } catch (RuntimeException ignored) { /* Unknown provider failures remain retryable. */ }
+        return false;
     }
 
     /** Parsed on each use rather than at boot: the service must come up without the key. */
