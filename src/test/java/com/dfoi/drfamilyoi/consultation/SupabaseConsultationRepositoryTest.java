@@ -15,6 +15,21 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 /** HTTP is intercepted by MockRestServiceServer: no real socket, Supabase or auth fetch. */
 class SupabaseConsultationRepositoryTest {
+    @Test void chatOperationsUseOnlyNarrowChatRpc() {
+        RestClient.Builder builder=RestClient.builder().baseUrl("https://unused.invalid");
+        MockRestServiceServer server=MockRestServiceServer.bindTo(builder).build();
+        var clients=mock(SupabaseClients.class);when(clients.asAdmin()).thenReturn(builder.build());
+        UUID actor=UUID.randomUUID();
+        for(String op:java.util.List.of("send_message","message_history","claim_message_event","ack_message_event"))
+            server.expect(requestTo("https://unused.invalid/rest/v1/rpc/consultation_chat_api"))
+                    .andExpect(method(HttpMethod.POST)).andExpect(content().json(
+                            "{\"p_operation\":\""+op+"\",\"p_actor\":\""+actor+"\",\"p_arguments\":{}}"))
+                    .andRespond(withSuccess("{\"code\":0,\"data\":{}}",MediaType.APPLICATION_JSON));
+        var repository=new SupabaseConsultationRepository(clients);
+        for(String op:java.util.List.of("send_message","message_history","claim_message_event","ack_message_event"))
+            repository.call(op,actor,Map.of());
+        server.verify();verify(clients,never()).asUser(any());
+    }
     @Test void onlyNamedRpcWithVerifiedActorIsSent() {
         RestClient.Builder builder = RestClient.builder().baseUrl("https://unused.invalid");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();

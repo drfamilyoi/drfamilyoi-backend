@@ -18,12 +18,13 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.Date;
 
@@ -90,7 +91,28 @@ public class FcmClient {
             log.warn("[fcm] dead token, dropping: {}", status);
             return false;
         }
-        throw new IllegalStateException("fcm send failed (HTTP " + status + ")");
+        throw new RetryableFailure(status, retryAfterSeconds(response.getHeaders().getFirst("Retry-After")));
+    }
+
+    /** Sanitized failure, retaining only provider retry timing (never the provider body). */
+    public static final class RetryableFailure extends IllegalStateException {
+        private final int retryAfterSeconds;
+        public RetryableFailure(int status, int retryAfterSeconds) {
+            super("fcm send failed (HTTP " + status + ")");
+            this.retryAfterSeconds = Math.max(0,retryAfterSeconds);
+        }
+        public int retryAfterSeconds() { return retryAfterSeconds; }
+    }
+    static int retryAfterSeconds(String value) {
+        if (value == null) return 0;
+        try { return Math.max(0,Integer.parseInt(value)); }
+        catch (NumberFormatException ignored) {
+            try {
+                long seconds = Duration.between(java.time.Instant.now(),
+                        ZonedDateTime.parse(value,DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).getSeconds()+1;
+                return (int)Math.min(Integer.MAX_VALUE,Math.max(0,seconds));
+            } catch (RuntimeException e) { return 0; }
+        }
     }
 
     boolean isUnregistered(String body) {
@@ -149,8 +171,7 @@ public class FcmClient {
                 .body(form)
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    throw new IllegalStateException("google oauth " + res.getStatusCode().value() + ": "
-                            + new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8));
+                    throw new IllegalStateException("google oauth failed (HTTP " + res.getStatusCode().value() + ")");
                 })
                 .body(JsonNode.class);
 
