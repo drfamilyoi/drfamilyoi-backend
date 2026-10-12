@@ -6,10 +6,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.ErrorResponse;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.Map;
@@ -30,6 +33,19 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpError.class)
     public ResponseEntity<Map<String, String>> handleHttpError(HttpError ex) {
         return ResponseEntity.status(ex.getStatus()).body(Map.of("error", ex.getMessage()));
+    }
+
+    // Never log the message of these: it can quote the body, which is health data.
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, String>> handleUnreadable(HttpMessageNotReadableException ex) {
+        log.debug("[bad request] {}", ex.getClass().getSimpleName());
+        return ResponseEntity.badRequest().body(Map.of("error", "malformed request body"));
+    }
+
+    @ExceptionHandler({MethodArgumentTypeMismatchException.class, MissingServletRequestParameterException.class})
+    public ResponseEntity<Map<String, String>> handleBadParameter(Exception ex) {
+        log.debug("[bad request] {}", ex.getClass().getSimpleName());
+        return ResponseEntity.badRequest().body(Map.of("error", "invalid parameter"));
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)

@@ -96,7 +96,7 @@ public class ConsultationWorkspaceService {
     }
 
     public JsonNode reviews(String actor, int page, int size) {
-        if (page < 0 || size < 1 || size > 50) throw HttpError.badRequest("page >= 0, size 1..50");
+        if (page < 0 || page > 10000 || size < 1 || size > 50) throw HttpError.badRequest("page 0..10000, size 1..50");
         return rpc.call("pharmacist_reviews", args("p_actor", actor, "p_limit", size, "p_offset", page * size));
     }
 

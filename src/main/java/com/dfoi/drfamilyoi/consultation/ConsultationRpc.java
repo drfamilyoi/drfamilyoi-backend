@@ -54,6 +54,9 @@ public class ConsultationRpc {
     }
 
     static RuntimeException refusal(PostgrestException e) {
+        // Only a plpgsql RAISE EXCEPTION (P0001) is a deliberate refusal; any other
+        // database error stays a PostgrestException (502) whatever its message says.
+        if (!"P0001".equals(e.getCode())) return e;
         String message = String.valueOf(e.getMessage());
         int colon = message.indexOf(':');
         HttpStatus status = switch (colon < 0 ? "" : message.substring(0, colon)) {
