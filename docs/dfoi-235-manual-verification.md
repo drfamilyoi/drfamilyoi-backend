@@ -226,3 +226,79 @@ Exact titles verified from Jira:
 - DFOI-234: [BE] Scheduled Jobs Infrastructure. Supplies reliable scheduled execution despite Render sleeping.
 
 All changes in this publication follow-up are confined to drfamilyoi-backend and drfamilyoi-mobile as requested.
+
+## 2026-10-12 Firebase credential and disposable-account follow-up
+
+Huy supplied the private service-account file locally and authorized read-only Supabase checks plus generated dummy
+accounts for testing. Configured FCM_SERVICE_ACCOUNT_JSON in ignored backend .env only; project drfamilyoi-fa28.
+No credential output, mobile credential copy, migration, deployed environment change or global scheduled sweep.
+
+Actual FcmClient key parsing/OAuth exchange passed. Firebase HTTP v1 validate_only request with the consultation data
+fields/channel and a synthetic topic returned200. This establishes service-account send permission and payload validation,
+not physical delivery. [Firebase validation-only semantics](https://firebase.google.com/docs/reference/fcm/rest/v1/projects.messages/send).
+
+Created three real disposable Auth accounts; login/approval/duty setup and create/read/foreign404/cancel/repeat-cancel
+tests passed:18 HTTP assertions including setup/cleanup. A synthetic invalid device token reached real Firebase;
+durable request/cancellation still succeeded. Both logical outbox events had one attempt, null outcome and undelivered
+state, preserving retry. Auth/SQL fixtures removed; final read-only verification showed zero fixture Auth/profiles,
+original six sessions and zero outbox events. Local backend stopped.
+
+Current branch codex/dfoi-237-consultation-decisions contains later239 edits. They were preserved; no production-source
+fix, commit/push or deployment was made in this follow-up. Ignored evidence: target/dfoi235-fcm-fixture-evidence.json.
+Real device/token/mobile receipt and routing remain pending. DFOI-51 and234 remain teammate dependencies; parent47
+is not Done. General read-only Supabase checks are now allowed; migrations remain Huy-manual and this disposable
+fixture permission is not authorization for unrelated production mutations.
+
+### Finalized publication and reuse scope, 2026-10-12
+
+Huy renewed the documentation-finalization request after the previous cancelled/reverted documentation publication.
+This documentation-only update publishes the Firebase follow-up on the existing backend branch
+codex/dfoi-237-consultation-decisions, preserving published237 implementation9afe242 and mobile4e3040c.
+Final documentation commit/push hashes are recorded in the shared IMPLEMENTATION-STATUS.md and project memory.
+The existing revert7af11b6 remains in history; no force push or revert of unrelated work.
+
+Configuration method: keep the downloaded service-account JSON outside both repositories, validate its type/project,
+serialize its contents as one JSON line into FCM_SERVICE_ACCOUNT_JSON in backend .env (Git-ignored). Never put the
+JSON, tokens or private key into mobile, tracked files or logs. Runtime binding is jobs.fcm-service-account-json in
+application.yaml / JobsProperties. This is local setup only; Render's environment has not been changed or verified.
+
+The18 previously executed HTTP assertions comprise three Auth creates, three password logins, pharmacist application/
+approval/duty fixture setup, synthetic token setup, request creation, own read, outsider404, cancel, repeat cancel,
+and three Auth deletes. Outbox/cleanup assertions were separate SQL checks, not extra HTTP assertions. These were
+request/cancel tests, not accept/reject or chat-message Firebase-delivery tests. No live test was repeated for finalization.
+
+Important code-version limit: the follow-up ran with existing local239 edits, including FcmClient's explicit
+UNREGISTERED detection. Its generic invalid-token failure remained retryable; the published237 FcmClient treats
+generic400/404 as DEAD_TOKEN. The239 refinement is unrelated work, excluded from this documentation commit. The
+new credential/OAuth/payload evidence does not make that refinement published or prove237's old error handling identical.
+
+DFOI-237 accept/reject notifications reuse the existing ConsultationNotificationService, FcmClient/Notification,
+consultation_requests channel and request_events outbox. Migration064 already extends ACTIVE/REJECTED events;
+do not add them again or change the existing decisions/inbox/On-Duty rule. After a committed winning transition,
+trySession attempts the patient notification: CONSULTATION_STATE with string data session_id,event_id,status,
+recipient_role,route_id. ACTIVE routes to patient.consultationChat; REJECTED to patient.consultationRequest.
+Preserve lease/ack and unique(session_id,recipient_id,status); one logical event is not exactly-once device delivery.
+Next verification must use a real patient device token: verify one event for the winning accept/reject, correct route/
+channel/data, generic content, no event from losing/repeated decisions, send/ack failures, event-ID dedupe/refetch,
+and foreground/background/cold-launch receipt. Accept/cancel/expiry races must retain already verified237 semantics.
+NO_DEVICE is not sent; SENT is provider acceptance, not phone receipt. Expiry-on409 relies on the later job to drain events.
+
+DFOI-239 chat notifications reuse the same JobsProperties/FcmClient credential and Notification transport, but NOT
+the request-state outbox/status payload. Its current local implementation uses ConsultationChatNotificationService,
+private message_events and dedicated consultation_chat_api claim_message_event/ack_message_event operations.
+After durable save, tryMessage claims its exact message event. Channel consultation_messages; type CONSULTATION_MESSAGE;
+string data session_id,message_id,event_id=message_id,sequence,sender_id,recipient_role,route_id; routes
+patient.consultationChat/pharmacist.consultationChat. Sender name/preview and exact-POST-replay retry semantics remain
+as documented in the current239 contract; no autonomous retry, GET push side effect or chat cron is added here.
+Migration065 remains PREPARED, not applied; this follow-up does not verify chat SQL/API/provider delivery.
+Future checks must cover one event per UUID send/replay, duplicate/raced POSTs, correct recipient/data/preview/channel,
+terminal no-device/UNREGISTERED and rotated-token handling, retry/Retry-After/lease recovery, saved-success despite FCM
+failure, ACTIVE/ownership checks, device lifecycle/refetch and latency. Generic400/404/configuration failures must not
+be mistaken for an unregistered device when validating the239 refinement. Phone lifecycle requires mobile240/241.
+
+Changed tracked repository file in this follow-up: docs/dfoi-235-manual-verification.md only. Local-only changes:
+ignored .env and target/FirebaseCredentialCheck.java, target/fcm-check/, target/dfoi235-fcm-fixtures.py,
+target/dfoi235-fcm-fixture-evidence.json and test readiness outputs. None is staged/published. Shared contract/status,
+project memory/workload are local handoff documentation outside GitHub repositories. No mobile repository changes.
+DFOI-51 eligibility/DFOI-234 scheduling remain teammate dependencies; parent47/27 remain open. No merge, deploy,
+Jira mutation, migration, Supabase operation or repeated live test during this documentation finalization.
