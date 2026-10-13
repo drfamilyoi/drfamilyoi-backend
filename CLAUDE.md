@@ -40,9 +40,34 @@ Secrets live in the Render dashboard only. New deployments use
 The old `SUPABASE_SERVICE_ROLE_KEY` environment variable is accepted only as a
 temporary compatibility fallback for deployments still using the legacy key.
 
-**The reminder cron lives in Supabase**, not here: a `pg_cron` + `pg_net` job
-POSTs `/jobs/reminders` every 10 minutes with `X-Cron-Secret`. When the host
-changes, that job's URL and secret must change with it (`cron.job` table).
+## Scheduled jobs (DFOI-234, decision D3)
+
+**Every scheduler lives in Supabase**, not here: `@Scheduled` stops when the
+free tier sleeps. A `pg_cron` job calls `net.http_post` on a `/jobs/...`
+endpoint with `X-Cron-Secret` and `timeout_milliseconds := 60000`, and the
+call itself wakes Render. One pattern for every job, including jobs that only
+touch the database: they still go through an endpoint so all jobs log the same
+way and can be triggered by hand the same way. Push jobs must, since Firebase
+Admin lives here.
+
+| `cron.job` | Schedule (UTC) | Endpoint |
+|---|---|---|
+| `drfamilyoi-reminders` | `*/10 * * * *` | `POST /jobs/reminders` — also keeps Render awake |
+| `payouts-compute` | `30 17 * * *` (00:30 VN) | `POST /jobs/payouts/compute[?period=YYYY-MM]` |
+| `payouts-overdue` | `0 2 * * *` (09:00 VN) | `POST /jobs/payouts/overdue` |
+
+Adding a job: endpoint behind `cronAuthorised(secret)` (401 otherwise, fails
+closed when `CRON_SECRET` is unset), body wrapped in `JobRun.run("<name>", ...)`,
+the work idempotent per window (claim rows in SQL, like `claim_due_reminders`),
+then `select cron.schedule('<name>', '<cron>', $$ select net.http_post(...) $$);`
+copied from an existing row of `cron.job`. When the host or secret changes,
+every row's URL and secret change with it.
+
+Where a run is logged: Render's log, one `[job] <name> start= end= ms= result=`
+or `error=` line (`JobRun`); `cron.job_run_details` (did pg_cron fire);
+`net._http_response` (status and response body, which has the row counts).
+Manual run for a demo: the same POST with the secret, e.g. from the SQL editor
+`select net.http_post(...)` copied from `cron.job`, or curl.
 
 ## The schema is in the Flutter repo
 

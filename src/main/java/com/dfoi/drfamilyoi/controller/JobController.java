@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import org.slf4j.Logger;
@@ -34,7 +35,7 @@ public class JobController {
         if (!reminders.cronAuthorised(secret)) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
         }
-        return ResponseEntity.ok(reminders.run());
+        return ResponseEntity.ok(JobRun.run("reminders", reminders::run));
     }
 
     /**
