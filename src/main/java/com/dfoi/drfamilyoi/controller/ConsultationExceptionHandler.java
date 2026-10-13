@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @Order(-1)
-@RestControllerAdvice(assignableTypes = {ConsultationController.class, ConsultationJobController.class, ConsultationChatController.class})
+@RestControllerAdvice(assignableTypes = {ConsultationController.class, ConsultationJobController.class, ConsultationChatController.class, BookingController.class})
 public class ConsultationExceptionHandler {
     @ExceptionHandler(ConsultationFailure.class)
     public ResponseEntity<ApiResponse> failed(ConsultationFailure e) {
