@@ -55,6 +55,7 @@ Admin lives here.
 | `drfamilyoi-reminders` | `*/10 * * * *` | `POST /jobs/reminders` â€” also keeps Render awake |
 | `payouts-compute` | `30 17 * * *` (00:30 VN) | `POST /jobs/payouts/compute[?period=YYYY-MM]` |
 | `payouts-overdue` | `0 2 * * *` (09:00 VN) | `POST /jobs/payouts/overdue` |
+| `consultation-expiry` | `*/5 * * * *` | `POST /jobs/consultations/expiry` — expires unanswered requests (15 min) and drains request push retries (DFOI-47/237) |
 
 Adding a job: endpoint behind `cronAuthorised(secret)` (401 otherwise, fails
 closed when `CRON_SECRET` is unset), body wrapped in `JobRun.run("<name>", ...)`,
