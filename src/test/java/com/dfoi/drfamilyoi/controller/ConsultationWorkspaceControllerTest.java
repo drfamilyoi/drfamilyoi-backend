@@ -88,60 +88,18 @@ class ConsultationWorkspaceControllerTest {
         return "Bearer t";
     }
 
-    private static final String MESSAGE_JSON = "{\"id\":\"" + MSG + "\",\"sessionId\":\"" + SESSION
-            + "\",\"senderId\":\"" + PAT + "\",\"content\":\"Chào dược sĩ\",\"createdAt\":\"2026-10-12T02:00:00+00:00\"}";
-
     @Test
     void unauthenticatedIsRefused() throws Exception {
-        mvc.perform(get("/api/v1/consultations/" + SESSION + "/messages")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/consultations/" + SESSION + "/note")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/v1/reports")).andExpect(status().isUnauthorized());
     }
 
     @Test
-    void sendForwardsTheCallerAndPushesTheOtherSide() throws Exception {
-        db.expect(once(), requestTo(RPC + "consult_send_message"))
-                .andExpect(jsonPath("$.p_actor").value(PAT))
-                .andExpect(jsonPath("$.p_session").value(SESSION))
-                .andExpect(jsonPath("$.p_id").value(MSG))
-                .andExpect(jsonPath("$.p_content").value("Chào dược sĩ"))
-                .andRespond(withSuccess("{\"message\":" + MESSAGE_JSON + ",\"created\":true,\"recipientToken\":\"tok-ph\","
-                        + "\"recipientRole\":\"PHARMACIST\",\"senderName\":\"Nguyễn Thị Lan\"}", MediaType.APPLICATION_JSON));
-
-        mvc.perform(post("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":\"" + MSG + "\",\"content\":\"Chào dược sĩ\"}"))
-                .andExpect(status().isCreated())
-                .andExpect(MockMvcResultMatchers.jsonPath("$.id").value(MSG));
-
-        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
-        verify(fcm).send(sent.capture());
-        assertEquals("tok-ph", sent.getValue().token());
-        assertEquals("Nguyễn Thị Lan", sent.getValue().title());
-        assertEquals("Chào dược sĩ", sent.getValue().body());
-        assertEquals(ConsultationWorkspaceService.MESSAGE, sent.getValue().data().get("type"));
-        assertEquals(SESSION, sent.getValue().data().get("sessionId"));
-        assertEquals("PHARMACIST", sent.getValue().data().get("role"));
-        assertEquals(ConsultationWorkspaceService.CHANNEL, sent.getValue().channel());
-        db.verify();
-    }
-
-    @Test
-    void aRetriedMessageIsNotPushedTwice() throws Exception {
-        db.expect(once(), requestTo(RPC + "consult_send_message"))
-                .andRespond(withSuccess("{\"message\":" + MESSAGE_JSON + ",\"created\":false}", MediaType.APPLICATION_JSON));
-        mvc.perform(post("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":\"" + MSG + "\",\"content\":\"Chào dược sĩ\"}"))
-                .andExpect(status().isCreated());
-        verify(fcm, never()).send(any());
-    }
-
-    @Test
     void refusalsFromTheFunctionKeepTheirMeaning() throws Exception {
-        db.expect(once(), requestTo(RPC + "consult_messages"))
+        db.expect(once(), requestTo(RPC + "consult_note_get"))
                 .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
                         .body("{\"code\":\"P0001\",\"message\":\"forbidden: not a participant\"}"));
-        mvc.perform(get("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT)))
+        mvc.perform(get("/api/v1/consultations/" + SESSION + "/note").header("Authorization", as(PAT)))
                 .andExpect(status().isForbidden())
                 .andExpect(MockMvcResultMatchers.jsonPath("$.error")
                         .value("not a participant"));
@@ -160,9 +118,6 @@ class ConsultationWorkspaceControllerTest {
     @Test
     void badIdsNeverReachTheDatabase() throws Exception {
         mvc.perform(post("/api/v1/consultations/not-a-uuid/end").header("Authorization", as(PAT)))
-                .andExpect(status().isBadRequest());
-        mvc.perform(get("/api/v1/consultations/" + SESSION + "/messages").param("after", "yesterday")
-                        .header("Authorization", as(PAT)))
                 .andExpect(status().isBadRequest());
         mvc.perform(get("/api/v1/pharmacist/reviews").param("size", "500").header("Authorization", as(PAT)))
                 .andExpect(status().isBadRequest());
@@ -252,20 +207,9 @@ class ConsultationWorkspaceControllerTest {
         db.verify();
     }
 
-    private static final String SEND_BODY = "{\"id\":\"" + MSG + "\",\"content\":\"Chào dược sĩ\"}";
-
     @Test
     void aFailedPushDoesNotFailTheWrite() throws Exception {
         when(fcm.send(any())).thenThrow(new RuntimeException("x"));
-        db.expect(once(), requestTo(RPC + "consult_send_message"))
-                .andRespond(withSuccess("{\"message\":" + MESSAGE_JSON + ",\"created\":true,\"recipientToken\":\"tok-ph\","
-                        + "\"recipientRole\":\"PHARMACIST\",\"senderName\":\"Lan\"}", MediaType.APPLICATION_JSON));
-        mvc.perform(post("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT))
-                        .contentType(MediaType.APPLICATION_JSON).content(SEND_BODY))
-                .andExpect(status().isCreated())
-                .andExpect(MockMvcResultMatchers.jsonPath("$.id").value(MSG));
-
-        db.reset();
         db.expect(once(), requestTo(RPC + "consult_end"))
                 .andRespond(withSuccess("{\"session\":{\"id\":\"" + SESSION + "\",\"status\":\"COMPLETED\"},\"ended\":true,"
                         + "\"recipientToken\":\"tok-ph\",\"recipientRole\":\"PHARMACIST\",\"enderName\":\"Lan\"}",
@@ -276,44 +220,33 @@ class ConsultationWorkspaceControllerTest {
 
     @Test
     void aDatabaseErrorThatWasNotRaisedOnPurposeIs502() throws Exception {
-        db.expect(once(), requestTo(RPC + "consult_messages"))
+        db.expect(once(), requestTo(RPC + "consult_note_get"))
                 .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
                         .body("{\"code\":\"42501\",\"message\":\"permission denied for function x\"}"));
-        mvc.perform(get("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT)))
+        mvc.perform(get("/api/v1/consultations/" + SESSION + "/note").header("Authorization", as(PAT)))
                 .andExpect(status().isBadGateway());
     }
 
     @Test
     void raisedRefusalsMapToNotFoundAndBadRequest() throws Exception {
-        db.expect(once(), requestTo(RPC + "consult_messages"))
+        db.expect(once(), requestTo(RPC + "consult_note_get"))
                 .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
                         .body("{\"code\":\"P0001\",\"message\":\"not found: session\"}"));
-        mvc.perform(get("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT)))
+        mvc.perform(get("/api/v1/consultations/" + SESSION + "/note").header("Authorization", as(PAT)))
                 .andExpect(status().isNotFound());
 
         db.reset();
-        db.expect(once(), requestTo(RPC + "consult_messages"))
+        db.expect(once(), requestTo(RPC + "consult_note_get"))
                 .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
                         .body("{\"code\":\"P0001\",\"message\":\"invalid: content empty\"}"));
-        mvc.perform(get("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT)))
+        mvc.perform(get("/api/v1/consultations/" + SESSION + "/note").header("Authorization", as(PAT)))
                 .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    void aNewMessageWithoutARecipientTokenIsNotPushed() throws Exception {
-        db.expect(once(), requestTo(RPC + "consult_send_message"))
-                .andRespond(withSuccess("{\"message\":" + MESSAGE_JSON + ",\"created\":true,\"recipientToken\":null}",
-                        MediaType.APPLICATION_JSON));
-        mvc.perform(post("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT))
-                        .contentType(MediaType.APPLICATION_JSON).content(SEND_BODY))
-                .andExpect(status().isCreated());
-        verify(fcm, never()).send(any());
     }
 
     @Test
     void emptyOrMalformedBodiesAre400() throws Exception {
         for (String body : new String[]{"", "{not json"}) {
-            mvc.perform(post("/api/v1/consultations/" + SESSION + "/messages").header("Authorization", as(PAT))
+            mvc.perform(put("/api/v1/consultations/" + SESSION + "/note").header("Authorization", as(PAT))
                             .contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest())
                     .andExpect(MockMvcResultMatchers.jsonPath("$.error").value("malformed request body"));

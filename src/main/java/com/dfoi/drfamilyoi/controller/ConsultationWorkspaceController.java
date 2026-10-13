@@ -21,12 +21,12 @@ import java.util.List;
 /**
  * An accepted consultation and what follows it (migration 065). Request / accept / reject / cancel
  * are DFOI-235/237 ({@code ConsultationController}, Huy); these paths do not overlap with them —
- * {@code /consultations/mine} is a literal segment, so it wins over his {@code /{id}}.
+ * {@code /consultations/mine} is a literal segment, so it wins over his {@code /{id}}. Chat messages
+ * ({@code /consultations/{id}/messages}) are served by {@code ConsultationChatController} (DFOI-239).
  */
 @RestController
 public class ConsultationWorkspaceController {
 
-    public record MessageBody(String id, String content) { }
     public record RatingBody(Integer rating, String feedback) { }
     public record NoteBody(String content) { }
     public record ReportBody(String topic, String reason, String sessionId, List<String> messageIds) { }
@@ -38,20 +38,6 @@ public class ConsultationWorkspaceController {
     public ConsultationWorkspaceController(ConsultationWorkspaceService consultations, ComplaintService complaints) {
         this.consultations = consultations;
         this.complaints = complaints;
-    }
-
-    // ---- chat (DFOI-48 BE, DFOI-29) ----------------------------------------------------------
-
-    @PostMapping("/api/v1/consultations/{id}/messages")
-    @ResponseStatus(HttpStatus.CREATED)
-    public JsonNode send(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @RequestBody MessageBody body) {
-        return consultations.send(jwt.getSubject(), id, body.id(), body.content());
-    }
-
-    @GetMapping("/api/v1/consultations/{id}/messages")
-    public JsonNode messages(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
-                             @RequestParam(required = false) String after) {
-        return consultations.messages(jwt.getSubject(), id, after);
     }
 
     @GetMapping("/api/v1/consultations/mine")
