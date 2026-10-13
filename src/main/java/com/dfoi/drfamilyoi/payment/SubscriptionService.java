@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,6 +44,9 @@ public class SubscriptionService {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/yyyy").withZone(VnpayGateway.VN);
     static final Duration QUERY_AFTER = Duration.ofSeconds(10);
     static final Duration QUERY_EVERY = Duration.ofSeconds(15);
+    // ponytail: a payment left PENDING past a day is no longer asked about; VNPay's own page expires after 15 min.
+    static final Duration RECONCILE_WINDOW = Duration.ofHours(24);
+    static final Duration ABANDONED_AFTER = Duration.ofHours(2);
     public static final String CHANNEL = "payments";
     public static final String TYPE = "SUBSCRIPTION_ACTIVATED";
 
@@ -141,6 +145,63 @@ public class SubscriptionService {
             out.put("startsAt", sub == null ? null : str(sub, "starts_at"));
             out.put("endsAt", sub == null ? null : str(sub, "ends_at"));
         }
+        return out;
+    }
+
+    /**
+     * {@code /jobs/payments/reconcile} (pg_cron): ask the gateway about every open payment of the last day.
+     * The status poll above only runs while the app's waiting screen is open, and the IPN can be missing
+     * (sandbox registration, Render asleep) — without this a payment completed after the user left that
+     * screen stays PENDING for good. A payment still unpaid after {@link #ABANDONED_AFTER} is closed as
+     * CANCELLED; activate_subscription still accepts a late success for it.
+     */
+    public Map<String, Object> reconcile() {
+        Instant now = Instant.now();
+        JsonNode rows = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/payments")
+                        .queryParam("select", "id,patient_id,reference,order_code,amount,status,package,gateway,created_at")
+                        .queryParam("status", "eq.PENDING")
+                        .queryParam("package", "not.is.null")
+                        .queryParam("created_at", "gte." + now.minus(RECONCILE_WINDOW))
+                        .queryParam("order", "created_at")
+                        .build())
+                .retrieve().body(JsonNode.class);
+        int checked = 0, paid = 0, failed = 0, expired = 0, pending = 0, errors = 0;
+        for (JsonNode pay : rows == null ? List.<JsonNode>of() : rows) {
+            PaymentGateway gateway = gateways.get(str(pay, "gateway")).orElse(null);
+            Instant created = OffsetDateTime.parse(pay.path("created_at").asString()).toInstant();
+            if (gateway == null || !gateway.configured() || created.plus(QUERY_AFTER).isAfter(now)) continue;
+            String ref = pay.path("reference").asString("");
+            checked++;
+            try {
+                Callback c = gateway.query(order(pay, "127.0.0.1"));
+                log.info("[payments/reconcile] {} {} -> {}", gateway.code(), ref, c.outcome());
+                if (c.outcome() == Callback.Outcome.PENDING) {
+                    if (created.plus(ABANDONED_AFTER).isAfter(now)) {
+                        pending++;
+                        continue;
+                    }
+                    rpc("fail_payment", Map.of("p_reference", ref, "p_status", "CANCELLED",
+                            "p_reason", "expired: never paid at the gateway"));
+                    expired++;
+                    continue;
+                }
+                PaymentGateway.Ack ack = settle(c);
+                if (ack != PaymentGateway.Ack.OK && ack != PaymentGateway.Ack.ALREADY_CONFIRMED) errors++;
+                else if (c.outcome() == Callback.Outcome.PAID) paid++;
+                else failed++;
+            } catch (RuntimeException e) {
+                log.warn("[payments/reconcile] {} {} query failed: {}", gateway.code(), ref, e.getMessage());
+                errors++;
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("checked", checked);
+        out.put("paid", paid);
+        out.put("failed", failed);
+        out.put("expired", expired);
+        out.put("pending", pending);
+        out.put("errors", errors);
         return out;
     }
 

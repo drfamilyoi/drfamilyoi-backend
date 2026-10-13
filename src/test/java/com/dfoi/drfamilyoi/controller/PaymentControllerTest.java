@@ -2,6 +2,7 @@ package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.payment.Callback;
 import com.dfoi.drfamilyoi.payment.Gateways;
@@ -89,6 +90,8 @@ class PaymentControllerTest {
     FcmClient fcm;
     @MockitoBean
     Gateways gateways;
+    @MockitoBean
+    ReminderJob jobs;
 
     PaymentGateway gateway;
     MockRestServiceServer db;
@@ -108,6 +111,7 @@ class PaymentControllerTest {
                 builder, JsonMapper.builder().build());
         when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
         when(fcm.send(any())).thenReturn(true);
+        when(jobs.cronAuthorised(any())).thenAnswer(inv -> "s3cret".equals(inv.getArgument(0)));
     }
 
     private String signedIn() {
@@ -335,6 +339,62 @@ class PaymentControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PAID"))
                 .andExpect(jsonPath("$.endsAt").value("2026-11-09T05:00:00+00:00"));
+        db.verify();
+    }
+
+    // ---- reconcile job ---------------------------------------------------------------------------
+
+    private static String row(String ref, String created) {
+        return "{\"id\":\"" + PAYMENT + "\",\"patient_id\":\"" + USER + "\",\"reference\":\"" + ref + "\",\"order_code\":42,"
+                + "\"amount\":399999,\"status\":\"PENDING\",\"package\":\"GOLD\",\"gateway\":\"VNPAY\","
+                + "\"created_at\":\"" + created + "\"}";
+    }
+
+    @Test
+    void reconcileNeedsTheCronSecret() throws Exception {
+        mvc.perform(post("/jobs/payments/reconcile")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/jobs/payments/reconcile").header("X-Cron-Secret", "nope")).andExpect(status().isUnauthorized());
+        db.verify();
+    }
+
+    @Test
+    void reconcileSettlesWhatTheGatewayKnowsWithoutTheApp() throws Exception {
+        String recent = Instant.now().minusSeconds(300).toString();
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andExpect(queryParam("status", "eq.PENDING"))
+                .andRespond(withSuccess("[" + row("DFOI42", recent) + "," + row("DFOI43", CREATED) + ","
+                        + row("DFOI44", recent) + "," + row("DFOI45", recent) + "]", MediaType.APPLICATION_JSON));
+        when(gateway.query(any())).thenAnswer(inv -> {
+            String ref = inv.<PaymentGateway.Order>getArgument(0).reference();
+            return switch (ref) {
+                case "DFOI42" -> new Callback(ref, 399999, "T9", Callback.Outcome.PAID);   // paid after the app stopped asking
+                case "DFOI43", "DFOI45" -> new Callback(ref, 399999, "", Callback.Outcome.PENDING);
+                default -> throw new IllegalStateException("vnpay querydr 99");
+            };
+        });
+        // DFOI42 → activated
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andExpect(queryParam("reference", "eq.DFOI42"))
+                .andRespond(withSuccess("[" + row("DFOI42", recent) + "]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/activate_subscription"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reference").value("DFOI42"))
+                .andRespond(withSuccess("\"sub-1\"", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/users")))
+                .andRespond(withSuccess("[{\"fcm_token\":\"\"}]", MediaType.APPLICATION_JSON));
+        // DFOI43: days old and still unpaid → closed, so it stops showing as waiting
+        db.expect(once(), requestTo(DB + "/rpc/fail_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reference").value("DFOI43"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("CANCELLED"))
+                .andRespond(withSuccess("\"CANCELLED\"", MediaType.APPLICATION_JSON));
+        // DFOI45: young and unpaid → left alone; DFOI44: the gateway errored → counted, the next run retries
+
+        mvc.perform(post("/jobs/payments/reconcile").header("X-Cron-Secret", "s3cret"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.checked").value(4))
+                .andExpect(jsonPath("$.paid").value(1))
+                .andExpect(jsonPath("$.expired").value(1))
+                .andExpect(jsonPath("$.pending").value(1))
+                .andExpect(jsonPath("$.errors").value(1));
         db.verify();
     }
 
