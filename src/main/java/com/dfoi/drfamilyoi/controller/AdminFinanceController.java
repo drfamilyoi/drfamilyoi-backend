@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
 import com.dfoi.drfamilyoi.payment.PayoutService;
@@ -87,13 +88,13 @@ public class AdminFinanceController {
     public ResponseEntity<?> compute(@RequestHeader(value = "X-Cron-Secret", required = false) String secret,
                                      @RequestParam(required = false) String period) {
         if (!jobs.cronAuthorised(secret)) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
-        return ResponseEntity.ok(payouts.compute(period));
+        return ResponseEntity.ok(JobRun.run("payouts-compute", () -> payouts.compute(period)));
     }
 
     @PostMapping("/jobs/payouts/overdue")
     public ResponseEntity<?> overdue(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
         if (!jobs.cronAuthorised(secret)) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
-        return ResponseEntity.ok(payouts.remindOverdue());
+        return ResponseEntity.ok(JobRun.run("payouts-overdue", payouts::remindOverdue));
     }
 
     private void admin(Jwt jwt) {

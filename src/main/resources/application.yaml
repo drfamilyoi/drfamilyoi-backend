@@ -64,6 +64,7 @@ jobs:
   reminder-window-minutes: ${REMINDER_WINDOW_MINUTES:15}
   fcm-service-account-json: ${FCM_SERVICE_ACCOUNT_JSON:}
 
-# DFOI-235: explicit dev profile AND opt-in are required. Default/production fail closed.
+# DFOI-235: the dev stub (skips the database) needs the explicit dev profile AND this opt-in.
+# Every other deployment, production included, asks consultation_covered() (migration 067).
 consultations:
   allow-in-dev: ${CONSULTATION_ALLOW_IN_DEV:false}

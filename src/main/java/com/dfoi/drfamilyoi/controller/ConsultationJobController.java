@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.common.ApiResponse;
+import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.JobsProperties;
 import com.dfoi.drfamilyoi.service.ConsultationNotificationService;
 import org.springframework.http.ResponseEntity;
@@ -21,6 +22,6 @@ public class ConsultationJobController {
         if (expected == null || expected.isBlank() || secret == null || !MessageDigest.isEqual(
                 expected.getBytes(StandardCharsets.UTF_8), secret.getBytes(StandardCharsets.UTF_8)))
             return ResponseEntity.status(401).body(ApiResponse.error(1101, "unauthorised"));
-        return ResponseEntity.ok(ApiResponse.of(0, "OK", notifications.sweep()));
+        return ResponseEntity.ok(ApiResponse.of(0, "OK", JobRun.run("consultation-expiry", notifications::sweep)));
     }
 }
