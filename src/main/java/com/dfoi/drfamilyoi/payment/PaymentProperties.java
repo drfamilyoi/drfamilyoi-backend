@@ -4,20 +4,32 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * @param consultationPriceVnd what one consultation costs. 30,000 VND, set 2026-09-11.
- *                             The pharmacist receives 70%; the commission is applied
- *                             in {@code settle_payment} (migrations/009), not here, so
- *                             the payment row always records what the patient paid.
- *                             An env var because the schema has no price column yet.
- *                             What must never happen is taking it from the client.
- * @param vnpayHashSecret      VNPay's HMAC secret; that gateway's webhook is 503 without it.
- * @param momoSecretKey        MoMo's HMAC secret; likewise.
- * @param momoAccessKey        not a secret, but part of MoMo's signed string.
+ * Gateway credentials, all from Render env (see .env.example). Prices are not here: they live
+ * in {@code subscription_packages} (Flutter repo, migration 060), so the client never sends an
+ * amount. A gateway with a blank key is simply not offered (checkout and webhook answer 503).
+ *
+ * @param payosTestAmountVnd when set, PayOS charges this instead of the package price. PayOS
+ *                           has no sandbox, so the demo pays a small real amount. Unset for launch.
  */
 @ConfigurationProperties(prefix = "payments")
 public record PaymentProperties(
-        @DefaultValue("30000") long consultationPriceVnd,
+        @DefaultValue("https://drfamilyoi-backend.onrender.com") String publicBaseUrl,
+        String vnpayTmnCode,
         String vnpayHashSecret,
+        @DefaultValue("https://sandbox.vnpayment.vn/paymentv2/vpcpay.html") String vnpayPayUrl,
+        @DefaultValue("https://sandbox.vnpayment.vn/merchant_webapi/api/transaction") String vnpayApiUrl,
+        String momoPartnerCode,
+        String momoAccessKey,
         String momoSecretKey,
-        String momoAccessKey) {
+        @DefaultValue("https://test-payment.momo.vn") String momoApiUrl,
+        String payosClientId,
+        String payosApiKey,
+        String payosChecksumKey,
+        @DefaultValue("https://api-merchant.payos.vn") String payosApiUrl,
+        Long payosTestAmountVnd) {
+
+    static boolean set(String... values) {
+        for (String v : values) if (v == null || v.isBlank()) return false;
+        return true;
+    }
 }

@@ -1,149 +1,348 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Notification;
+import com.dfoi.drfamilyoi.payment.Callback;
 import com.dfoi.drfamilyoi.payment.Gateways;
-import com.dfoi.drfamilyoi.payment.GatewayVerifierTest;
+import com.dfoi.drfamilyoi.payment.InvalidCallbackException;
+import com.dfoi.drfamilyoi.payment.PaymentGateway;
 import com.dfoi.drfamilyoi.payment.PaymentProperties;
-import com.dfoi.drfamilyoi.payment.PaymentService;
+import com.dfoi.drfamilyoi.payment.SubscriptionService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
+import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.client.ExpectedCount;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.test.web.servlet.MockMvc;
-import tools.jackson.databind.ObjectMapper;
+import org.springframework.web.client.RestClient;
+import tools.jackson.databind.json.JsonMapper;
 
-import java.util.List;
+import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.ExpectedCount.once;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.queryParam;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The HTTP edge of the money endpoints, with Supabase mocked out: what gets
- * refused before any database call, and that the webhook needs no bearer token.
+ * DFOI-51 end to end below the gateway: checkout, webhook settlement and the status poll, over a
+ * scripted PostgREST. The gateway itself is a mock; its signing is PaymentGatewaysTest's job.
  */
 @WebMvcTest(PaymentController.class)
-@Import({SecurityConfig.class, PaymentService.class, Gateways.class})
+@Import({SecurityConfig.class, SubscriptionService.class})
 @EnableConfigurationProperties(PaymentProperties.class)
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",
-        // MoMo configured, VNPay deliberately not.
-        "payments.momo-secret-key=" + GatewayVerifierTest.MOMO_SECRET,
-        "payments.momo-access-key=" + GatewayVerifierTest.MOMO_ACCESS_KEY,
+        "payments.payos-test-amount-vnd=2000",
 })
 class PaymentControllerTest {
 
-    static final String USER = "0b7d2c1e-3f4a-4b5c-8d6e-7f8a9b0c1d2e";
+    static final String USER = "00000000-0000-0000-0000-00000000000a";
+    static final String PAYMENT = "11111111-1111-1111-1111-111111111111";
+    static final String DB = "https://example.supabase.co/rest/v1";
+    static final String CREATED = "2026-10-09T05:00:00.123456+00:00";
 
     @Autowired
     MockMvc mvc;
-    @Autowired
-    ObjectMapper json;
 
     @MockitoBean
     JwtDecoder jwtDecoder;
     @MockitoBean
     SupabaseClients supabase;
+    @MockitoBean
+    FcmClient fcm;
+    @MockitoBean
+    Gateways gateways;
+
+    PaymentGateway gateway;
+    MockRestServiceServer db;
+
+    @BeforeEach
+    void setUp() {
+        gateway = mock(PaymentGateway.class);
+        when(gateway.code()).thenReturn("VNPAY");
+        when(gateway.configured()).thenReturn(true);
+        when(gateway.acknowledge(any())).thenAnswer(inv -> ResponseEntity.ok(Map.of("ack", inv.getArgument(0).toString())));
+        when(gateways.get(anyString())).thenReturn(Optional.of(gateway));
+
+        RestClient.Builder builder = RestClient.builder();
+        db = MockRestServiceServer.bindTo(builder).ignoreExpectOrder(true).build();
+        SupabaseClients real = new SupabaseClients(
+                new SupabaseProperties("https://example.supabase.co", "sb_publishable_test", "sb_secret_test"),
+                builder, JsonMapper.builder().build());
+        when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
+        when(fcm.send(any())).thenReturn(true);
+    }
 
     private String signedIn() {
-        when(jwtDecoder.decode("good")).thenReturn(
-                Jwt.withTokenValue("good").header("alg", "ES256").subject(USER).claim("aud", "authenticated").build());
-        return "Bearer good";
+        when(jwtDecoder.decode(anyString())).thenReturn(Jwt.withTokenValue("t").header("alg", "ES256")
+                .subject(USER).claim("aud", "authenticated").build());
+        return "Bearer t";
     }
 
-    // ---- webhook: no bearer token, the HMAC is the auth ----------------------
-
-    @Test
-    void webhookUnknownGatewayIs404() throws Exception {
-        mvc.perform(post("/payments/webhook/paypal").contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isNotFound())
-                .andExpect(content().json("{\"error\":\"unknown gateway\"}"));
-        verifyNoInteractions(supabase);
+    private static String paymentRow(String status, long amount) {
+        return "[{\"id\":\"" + PAYMENT + "\",\"patient_id\":\"" + USER + "\",\"reference\":\"DFOI42\",\"order_code\":42,"
+                + "\"amount\":" + amount + ",\"status\":\"" + status + "\",\"package\":\"GOLD\",\"gateway\":\"VNPAY\","
+                + "\"created_at\":\"" + CREATED + "\"}]";
     }
 
-    @Test
-    void webhookUnconfiguredGatewayIs503() throws Exception {
-        mvc.perform(get("/payments/webhook/vnpay").queryParam("vnp_SecureHash", "abc"))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(content().json("{\"error\":\"gateway not configured\"}"));
-        verifyNoInteractions(supabase);
+    private void expectPushLookups() {
+        db.expect(once(), requestTo(startsWith(DB + "/users")))
+                .andRespond(withSuccess("[{\"fcm_token\":\"tok-a\"}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/subscriptions")))
+                .andRespond(withSuccess("[{\"starts_at\":\"2026-10-09T05:00:00+00:00\",\"ends_at\":\"2026-11-09T05:00:00+00:00\"}]",
+                        MediaType.APPLICATION_JSON));
     }
 
-    @Test
-    void webhookBadSignatureIs400WithoutSayingWhy() throws Exception {
-        Map<String, Object> body = GatewayVerifierTest.momoCallback(Map.of());
-        body.put("amount", 1);
-        mvc.perform(post("/payments/webhook/momo").contentType(MediaType.APPLICATION_JSON)
-                        .content(json.writeValueAsString(body)))
-                .andExpect(status().isBadRequest())
-                .andExpect(content().json("{\"error\":\"invalid callback\"}"));
-        verifyNoInteractions(supabase);
-    }
+    // ---- checkout --------------------------------------------------------------------------------
 
     @Test
-    void webhookDeclinedPaymentIs200AndSettlesNothing() throws Exception {
-        Map<String, Object> body = GatewayVerifierTest.momoCallback(Map.of("resultCode", 1006, "message", "User denied"));
-        mvc.perform(post("/payments/webhook/momo").contentType(MediaType.APPLICATION_JSON)
-                        .content(json.writeValueAsString(body)))
-                .andExpect(status().isOk())
-                .andExpect(content().json("{\"ok\":true}"));
-        verifyNoInteractions(supabase);
-    }
+    void checkoutPricesInTheDatabaseAndReturnsTheGatewayUrl() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_user").value(USER))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_package").value("GOLD"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_gateway").value("VNPAY"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_charge_vnd").doesNotExist())
+                .andRespond(withSuccess("[{\"id\":\"" + PAYMENT + "\",\"reference\":\"DFOI42\",\"order_code\":42,"
+                        + "\"amount\":399999,\"created_at\":\"" + CREATED + "\"}]", MediaType.APPLICATION_JSON));
+        when(gateway.checkout(any())).thenReturn(new PaymentGateway.Checkout("https://vnpay/pay?x", null));
 
-    // ---- user endpoints: token required, body validated before any query ----
-
-    @Test
-    void createPaymentNeedsAToken() throws Exception {
-        mvc.perform(post("/payments").contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isUnauthorized());
-        verifyNoInteractions(supabase);
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", signedIn())
+                        .header("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"gold\",\"gateway\":\"vnpay\",\"amount\":1}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.paymentId").value(PAYMENT))
+                .andExpect(jsonPath("$.amount").value(399999))
+                .andExpect(jsonPath("$.checkoutUrl").value("https://vnpay/pay?x"));
+        db.verify();
+        ArgumentCaptor<PaymentGateway.Order> order = ArgumentCaptor.forClass(PaymentGateway.Order.class);
+        verify(gateway).checkout(order.capture());
+        assertEquals(new PaymentGateway.Order("DFOI42", 42, 399999, Instant.parse("2026-10-09T05:00:00.123456Z"), "203.0.113.7"),
+                order.getValue());
     }
 
     @Test
-    void createPaymentRejectsANonUuidSession() throws Exception {
-        mvc.perform(post("/payments").header("Authorization", signedIn())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"session_id\":\"123\",\"payment_method\":\"MOMO\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(content().json("{\"error\":\"session_id must be a uuid\"}"));
-        verifyNoInteractions(supabase);
+    void payosChargesTheTestAmount() throws Exception {
+        when(gateway.code()).thenReturn("PAYOS");
+        db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_charge_vnd").value(2000))
+                .andRespond(withSuccess("[{\"id\":\"" + PAYMENT + "\",\"reference\":\"DFOI42\",\"order_code\":42,"
+                        + "\"amount\":2000,\"created_at\":\"" + CREATED + "\"}]", MediaType.APPLICATION_JSON));
+        when(gateway.checkout(any())).thenReturn(new PaymentGateway.Checkout("https://pay.payos.vn/x", "0002"));
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"GOLD\",\"gateway\":\"PAYOS\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.qrCode").value("0002"));
+        db.verify();
     }
 
     @Test
-    void createPaymentRejectsAnUnknownMethod() throws Exception {
-        mvc.perform(post("/payments").header("Authorization", signedIn())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"session_id\":\"" + USER + "\",\"payment_method\":\"CASH\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(content().json("{\"error\":\"payment_method must be MOMO or VNPAY\"}"));
-        verifyNoInteractions(supabase);
-    }
-
-    @Test
-    void withdrawalRejectsEachMissingField() throws Exception {
+    void freeOrUnknownPackageAndUnknownGatewayAreRefusedBeforeTheDatabase() throws Exception {
         String auth = signedIn();
-        for (var c : List.of(
-                Map.entry("{\"amount\":0}", "amount must be a positive number"),
-                Map.entry("{\"amount\":100}", "bank_name is required"),
-                Map.entry("{\"amount\":100,\"bank_name\":\"VCB\"}", "bank_account_number is required"),
-                Map.entry("{\"amount\":100,\"bank_name\":\"VCB\",\"bank_account_number\":\"1\"}", "bank_account_name is required"))) {
-            mvc.perform(post("/withdrawals").header("Authorization", auth)
-                            .contentType(MediaType.APPLICATION_JSON).content(c.getKey()))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(content().json("{\"error\":\"" + c.getValue() + "\"}"));
-        }
-        verifyNoInteractions(supabase);
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"FREE\",\"gateway\":\"VNPAY\"}"))
+                .andExpect(status().isBadRequest());
+        when(gateways.get("PAYPAL")).thenReturn(Optional.empty());
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"GOLD\",\"gateway\":\"paypal\"}"))
+                .andExpect(status().isBadRequest());
+        when(gateway.configured()).thenReturn(false);
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"GOLD\",\"gateway\":\"VNPAY\"}"))
+                .andExpect(status().isServiceUnavailable());
+        mvc.perform(post("/subscriptions/checkout")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"GOLD\",\"gateway\":\"VNPAY\"}"))
+                .andExpect(status().isUnauthorized());
+        db.verify();   // nothing reached PostgREST
+    }
+
+    @Test
+    void aGatewayThatFailsAtCheckoutLeavesTheRowFailedNotPending() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
+                .andRespond(withSuccess("[{\"id\":\"" + PAYMENT + "\",\"reference\":\"DFOI42\",\"order_code\":42,"
+                        + "\"amount\":399999,\"created_at\":\"" + CREATED + "\"}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/fail_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reference").value("DFOI42"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("FAILED"))
+                .andRespond(withSuccess("\"FAILED\"", MediaType.APPLICATION_JSON));
+        when(gateway.checkout(any())).thenThrow(new IllegalStateException("momo create 13"));
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"GOLD\",\"gateway\":\"MOMO\"}"))
+                .andExpect(status().isBadGateway());
+        db.verify();
+    }
+
+    // ---- webhook ---------------------------------------------------------------------------------
+
+    @Test
+    void aBadSignatureActivatesNothing() throws Exception {
+        when(gateway.verify(anyMap(), anyMap())).thenThrow(new InvalidCallbackException("vnpay: bad signature"));
+        mvc.perform(get("/payments/webhook/vnpay").param("vnp_TxnRef", "DFOI42"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"ack\":\"BAD_SIGNATURE\"}"));
+        db.verify();
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void aVerifiedPaymentActivatesOnceAndPushes() throws Exception {
+        when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 399999, "T1", Callback.Outcome.PAID));
+        db.expect(once(), requestTo(startsWith(DB + "/payments")))
+                .andExpect(queryParam("reference", "eq.DFOI42"))
+                .andRespond(withSuccess(paymentRow("PENDING", 399999), MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/activate_subscription"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reference").value("DFOI42"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_amount").value(399999))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_gateway_txn").value("T1"))
+                .andRespond(withSuccess("\"sub-1\"", MediaType.APPLICATION_JSON));
+        expectPushLookups();
+
+        mvc.perform(post("/payments/webhook/momo").contentType(MediaType.APPLICATION_JSON).content("{\"orderId\":\"DFOI42\"}"))
+                .andExpect(content().json("{\"ack\":\"OK\"}"));
+        db.verify();
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertEquals("tok-a", sent.getValue().token());
+        assertEquals("Gói Gold Health đã kích hoạt", sent.getValue().title());
+        assertEquals("Thanh toán thành công. Hiệu lực đến 09/11/2026.", sent.getValue().body());
+        assertEquals(SubscriptionService.TYPE, sent.getValue().data().get("type"));
+    }
+
+    @Test
+    void aRepeatedCallbackIsAcknowledgedWithoutActivatingAgain() throws Exception {
+        when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 399999, "T1", Callback.Outcome.PAID));
+        db.expect(once(), requestTo(startsWith(DB + "/payments")))
+                .andRespond(withSuccess(paymentRow("PAID", 399999), MediaType.APPLICATION_JSON));
+        db.expect(ExpectedCount.never(), requestTo(DB + "/rpc/activate_subscription"));
+        mvc.perform(get("/payments/webhook/vnpay"))
+                .andExpect(content().json("{\"ack\":\"ALREADY_CONFIRMED\"}"));
+        db.verify();
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void aWrongAmountIsRefusedByTheDatabaseAndActivatesNothing() throws Exception {
+        when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 1000, "T1", Callback.Outcome.PAID));
+        db.expect(once(), requestTo(startsWith(DB + "/payments")))
+                .andRespond(withSuccess(paymentRow("PENDING", 399999), MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/activate_subscription"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"amount mismatch: expected 399999, got 1000\"}"));
+        mvc.perform(get("/payments/webhook/vnpay"))
+                .andExpect(content().json("{\"ack\":\"BAD_AMOUNT\"}"));
+        db.verify();
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void anUnknownOrderIsAcknowledgedSoTheGatewayStopsRetrying() throws Exception {
+        when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI123", 3000, "T", Callback.Outcome.PAID));
+        db.expect(once(), requestTo(startsWith(DB + "/payments"))).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/payments/webhook/payos").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(content().json("{\"ack\":\"UNKNOWN_ORDER\"}"));
+        db.verify();
+    }
+
+    @Test
+    void aCancelledPaymentIsRecordedAsCancelled() throws Exception {
+        when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 399999, "", Callback.Outcome.CANCELLED));
+        db.expect(once(), requestTo(DB + "/rpc/fail_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("CANCELLED"))
+                .andRespond(withSuccess("\"CANCELLED\"", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
+        db.verify();
+    }
+
+    @Test
+    void anUnknownGatewayIs404() throws Exception {
+        when(gateways.get("paypal")).thenReturn(Optional.empty());
+        mvc.perform(post("/payments/webhook/paypal").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isNotFound());
+    }
+
+    // ---- status poll -----------------------------------------------------------------------------
+
+    @Test
+    void someoneElsesPaymentIs404() throws Exception {
+        db.expect(once(), requestTo(startsWith(DB + "/payments")))
+                .andExpect(queryParam("id", "eq." + PAYMENT))
+                .andExpect(queryParam("patient_id", "eq." + USER))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/payments/" + PAYMENT).header("Authorization", signedIn()))
+                .andExpect(status().isNotFound());
+        db.verify();
+    }
+
+    @Test
+    void aLatePendingPaymentIsSettledByAskingTheGateway() throws Exception {
+        when(gateway.query(any())).thenReturn(new Callback("DFOI42", 399999, "T9", Callback.Outcome.PAID));
+        // read (PENDING) → settle reads by reference → activate → push → re-read (PAID) → subscription
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andExpect(queryParam("id", "eq." + PAYMENT))
+                .andRespond(withSuccess(paymentRow("PENDING", 399999), MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andExpect(queryParam("reference", "eq.DFOI42"))
+                .andRespond(withSuccess(paymentRow("PENDING", 399999), MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/activate_subscription"))
+                .andRespond(withSuccess("\"sub-1\"", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/users")))
+                .andRespond(withSuccess("[{\"fcm_token\":\"\"}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andExpect(queryParam("id", "eq." + PAYMENT))
+                .andRespond(withSuccess(paymentRow("PAID", 399999), MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/subscriptions")))
+                .andRespond(withSuccess("[{\"starts_at\":\"2026-10-09T05:00:00+00:00\",\"ends_at\":\"2026-11-09T05:00:00+00:00\"}]",
+                        MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/payments/" + PAYMENT).header("Authorization", signedIn()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID"))
+                .andExpect(jsonPath("$.endsAt").value("2026-11-09T05:00:00+00:00"));
+        db.verify();
+    }
+
+    @Test
+    void theReturnPageNeedsNoLoginAndProvesNothing() throws Exception {
+        mvc.perform(get("/payments/return").param("vnp_ResponseCode", "00"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("quay lại ứng dụng")));
+        db.verify();
     }
 }

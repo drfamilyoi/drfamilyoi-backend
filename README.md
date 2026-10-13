@@ -70,9 +70,17 @@ Production eligibility, real FCM/device delivery and durable external scheduling
 | `GET /me` | bearer | The end-to-end smoke test: JWKS verify → forwarded token → RLS. Your own row and nothing else means it works. |
 | `POST /ai/chat` | bearer | S28. A small agent: Gemini function calling with a forced `find_drugs` lookup (migrations 025/026 in the Flutter repo) and `find_foods` (032) under the caller's own token, the answer checked by `Verifier`. Answers `{reply, risk, citations, unverified, actions, trace}` plus `schedule` when the user asked for a reminder (DFOI-46; the app opens S19 with it, nothing is saved here). Stateless; the client sends the transcript. Capped at 30/user/hour in memory. |
 | `POST /ai/medication-check` | bearer | S19 → S23 and S24 (DFOI-42, DFOI-60). `{"name": "Augmentin"}`, or `{}` for the active plans alone (omit `name`; a present `name` must be a non-blank string ≤200 chars, else 400 — `null` is a 400). One `find_drugs` call, then the verifier's conflict net against the profile's allergies and chronic conditions and every pair of drugs, including the curated pairs of migration 044; with a `name`, only the conflicts involving that drug come back (the plans' own pairs are S24's) and `risk` follows the kept ones. No Gemini call: works without `GEMINI_API_KEY`, not capped; any failed read is a 502 `check unavailable` (the curated table alone falls back to empty). Answers `{risk, conflicts[{type, risk, drugs, about, evidence, message, source?}], checked, unverified, ingredients, uncheckedProfile, foods}`; `foods` are `FOOD` notes from 044 (Warfarin ↔ foods rich in vitamin K) that never count toward `risk`. `unverified` includes names find_drugs ignored; `uncheckedProfile` is profile allergies/conditions too short to match safely (e.g. "Sữa", "Gan") — nothing was checked for them, the app asks the user to write them more specifically. |
-| `POST /payments` | bearer | Opens a `PENDING` payment for a consultation. Price from `CONSULTATION_PRICE_VND`, never the client. |
-| `GET\|POST /payments/webhook/{vnpay\|momo}` | HMAC | The gateway's IPN. Unauthenticated — the signature is the authentication. Idempotent. |
-| `POST /withdrawals` | bearer | A pharmacist cashing out. Balance check is in `request_withdrawal`. |
+| `POST /subscriptions/checkout` | bearer | DFOI-51. `{package: FAMILY\|GOLD, gateway: VNPAY\|MOMO\|PAYOS}` → 201 `{paymentId, reference, package, gateway, amount, checkoutUrl, qrCode}`. The price comes from `create_subscription_payment` (060), never the client; with `PAYOS_TEST_AMOUNT_VND` set, PayOS charges that instead. A gateway without keys is 503; a gateway that refuses the order leaves the row FAILED and answers 502. |
+| `GET /payments/{id}` | bearer | The app's pending screen: `{status: PENDING\|PAID\|FAILED\|CANCELLED, package, gateway, amount, reference, startsAt?, endsAt?}`, the caller's own payments only (404 otherwise). Still PENDING 10 s after checkout → asks the gateway itself (at most every 15 s per payment), so a lost or late callback still activates. |
+| `GET\|POST /payments/webhook/{vnpay\|momo\|payos}` | signature | The gateways' IPN/webhook. Unauthenticated: the HMAC is checked first, then `activate_subscription` (idempotent, amount-checked) or `fail_payment`. Answers in each gateway's format: VNPay `RspCode` 00/01/02/04/97/99, MoMo 204, PayOS 200. Activation pushes "Gói … đã kích hoạt" (channel `payments`, data `type=SUBSCRIPTION_ACTIVATED`). |
+| `GET /payments/return` | none | Where every gateway sends the user back: a static "quay lại ứng dụng" page. Never proof of payment. |
+| `GET /admin/payments` | bearer, admin | DFOI-16. Subscription payments (060), newest first: `from`/`to` (YYYY-MM-DD, Vietnam days), `status`, `package`, `gateway`, `q` (reference, or the payer's email/name), `page`/`size` (≤100). `{content[], page, size, total, totalPages}`, paged by PostgREST (`count=exact`). Read-only. |
+| `GET /admin/payments/{id}` | bearer, admin | One payment with its payer, gateway transaction id, failure reason and the period it bought (`coveredFrom`/`coveredTo`). |
+| `GET /admin/payouts` | bearer, admin | DFOI-17. Monthly pharmacist payouts (062 `pharmacist_payout_status`): `period=YYYY-MM`, `status=PENDING\|OVERDUE\|PAID` (OVERDUE derived from the due date), paged. The payments page's "payouts" tab is this with `status=PAID`. |
+| `GET /admin/payouts/{id}` | bearer, admin | The payout, the pharmacist's **verified** bank account to transfer into (a pending change is not used), and the paying calls of that month. |
+| `POST /admin/payouts/{id}/paid` | bearer, admin | Record a manual transfer: `record_payout_paid` (062) snapshots the bank account, stamps who and when, and locks the row. 409 when already paid, 422 without a verified account. Pushes "Đã thanh toán kỳ tháng …" to the pharmacist. |
+| `POST /jobs/payouts/compute` | `X-Cron-Secret` | `compute_monthly_payouts`: one PENDING payout per pharmacist with payable calls in the month that just ended (Vietnam time), due on the 5th. Idempotent; `?period=YYYY-MM` is the manual/demo trigger; an open month is 400. Daily from `pg_cron` (062's footer). |
+| `POST /jobs/payouts/overdue` | `X-Cron-Secret` | Daily: while any payout is OVERDUE, one push to every ADMIN with a device (`{overdue, totalVnd, notified}`). The admin web shows the same as a banner. |
 | `GET /api/v1/auth/pharmacist/session` | bearer | DFOI-169. Where a signed-in pharmacist stands: `{user: {id, role, pharmacistStatus: NONE\|PENDING\|REJECTED\|APPROVED\|SUSPENDED, fullName, email, avatarUrl, reason}}`. Always 200 for a valid token; the 403 gate (`PharmacistService.requireApproved`) is for consultation endpoints. |
 | `POST /api/v1/pharmacist-applications` | bearer | DFOI-170. Multipart application (013/019 fields + CCHN, CCCD, portrait, extra certificates). Every check, BR-14 included, runs before any upload; files go to `pharmacist-docs/<uid>/` under the caller's token and are removed again if the insert fails. 201 `{applicationId, status}`, 409 if one is already active, 413 over 5 MB a file. |
 | `GET /admin/pharmacist-applications?status=` | bearer, admin | Applications for review (default `PENDING`). |
@@ -82,9 +90,11 @@ Production eligibility, real FCM/device delivery and durable external scheduling
 | `POST /health-reports/temporary` | bearer | Stores one validated PDF per user in a private Supabase Storage bucket for 10 minutes and returns a public, unguessable backend download URL. |
 | `GET /health-reports/download/{token}` | none | Downloads the temporary PDF with attachment and no-store headers until it expires. |
 
-No balance arithmetic happens in Java. Every money move is a Postgres function
-(`settle_payment`, `request_withdrawal`) in the Flutter repo's `migrations/`,
-which is also the source of truth for the schema. There is no schema in this
+No money arithmetic happens in Java. Prices, subscription activation and
+pharmacist payouts are Postgres tables and functions in the Flutter repo's
+`migrations/` (060–062), which is also the source of truth for the schema. The
+per-consultation `POST /payments` and `POST /withdrawals` were removed on
+2026-10-09 with the old wallet model. There is no schema in this
 repo and there should not be one.
 
 Error responses are `{"error": "..."}` with a meaningful status; 401s say only
@@ -140,7 +150,7 @@ supabase/    SupabaseClients — asUser / asAdmin, PostgrestException
 controller/  one thin class per endpoint group
 service/     application/business orchestration services, incl. AiService, PharmacistService
 report/      health-report persistence ports and Supabase adapters
-payment/     MoMo + VNPay verifiers (pure), PaymentService
+payment/     DFOI-51: PaymentGateway adapters (VNPay, MoMo, PayOS) + their pure verifiers, SubscriptionService
 ai/          SpendCap, SystemPrompt, GeminiClient, AgentLoop + Verifier (the harness), ScheduleVerifier, FoodCitations, CurrentPlan
 jobs/        ReminderJob, FcmClient (service-account JWT via Nimbus)
 exception/   HttpError -> {"error"}; GlobalExceptionHandler

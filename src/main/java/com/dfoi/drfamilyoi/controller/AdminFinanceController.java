@@ -1,0 +1,102 @@
+package com.dfoi.drfamilyoi.controller;
+
+import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.jobs.ReminderJob;
+import com.dfoi.drfamilyoi.payment.AdminPaymentService;
+import com.dfoi.drfamilyoi.payment.PayoutService;
+import com.dfoi.drfamilyoi.service.PharmacistService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
+
+/**
+ * Money, admin side: DFOI-16 (subscription payments, read-only) and DFOI-17 (monthly pharmacist
+ * payouts), plus the two payout jobs the Supabase {@code pg_cron} calls with {@code X-Cron-Secret}.
+ */
+@RestController
+public class AdminFinanceController {
+
+    private final AdminPaymentService payments;
+    private final PayoutService payouts;
+    private final PharmacistService pharmacists;
+    private final ReminderJob jobs;
+
+    public AdminFinanceController(AdminPaymentService payments, PayoutService payouts,
+                                  PharmacistService pharmacists, ReminderJob jobs) {
+        this.payments = payments;
+        this.payouts = payouts;
+        this.pharmacists = pharmacists;
+        this.jobs = jobs;
+    }
+
+    @GetMapping("/admin/payments")
+    public Map<String, Object> listPayments(@AuthenticationPrincipal Jwt jwt,
+                                            @RequestParam(required = false) String from,
+                                            @RequestParam(required = false) String to,
+                                            @RequestParam(required = false) String status,
+                                            @RequestParam(name = "package", required = false) String pkg,
+                                            @RequestParam(required = false) String gateway,
+                                            @RequestParam(required = false) String q,
+                                            @RequestParam(defaultValue = "0") int page,
+                                            @RequestParam(defaultValue = "20") int size) {
+        admin(jwt);
+        return payments.list(from, to, status, pkg, gateway, q, page, size);
+    }
+
+    @GetMapping("/admin/payments/{id}")
+    public Map<String, Object> payment(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        admin(jwt);
+        return payments.detail(id);
+    }
+
+    /** {@code period=YYYY-MM}, {@code status=PENDING|OVERDUE|PAID}. */
+    @GetMapping("/admin/payouts")
+    public Map<String, Object> listPayouts(@AuthenticationPrincipal Jwt jwt,
+                                           @RequestParam(required = false) String period,
+                                           @RequestParam(required = false) String status,
+                                           @RequestParam(defaultValue = "0") int page,
+                                           @RequestParam(defaultValue = "20") int size) {
+        admin(jwt);
+        return payouts.list(period, status, page, size);
+    }
+
+    @GetMapping("/admin/payouts/{id}")
+    public Map<String, Object> payout(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        admin(jwt);
+        return payouts.detail(id);
+    }
+
+    /** The admin has transferred the amount by hand. One-time: a second call is 409. */
+    @PostMapping("/admin/payouts/{id}/paid")
+    public Map<String, Object> recordPaid(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        admin(jwt);
+        return payouts.recordPaid(id, jwt.getSubject());
+    }
+
+    /** Daily from pg_cron; also the manual trigger for a demo ({@code ?period=2026-09}). */
+    @PostMapping("/jobs/payouts/compute")
+    public ResponseEntity<?> compute(@RequestHeader(value = "X-Cron-Secret", required = false) String secret,
+                                     @RequestParam(required = false) String period) {
+        if (!jobs.cronAuthorised(secret)) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        return ResponseEntity.ok(payouts.compute(period));
+    }
+
+    @PostMapping("/jobs/payouts/overdue")
+    public ResponseEntity<?> overdue(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
+        if (!jobs.cronAuthorised(secret)) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        return ResponseEntity.ok(payouts.remindOverdue());
+    }
+
+    private void admin(Jwt jwt) {
+        if (!pharmacists.isAdmin(jwt.getSubject())) throw new HttpError(HttpStatus.FORBIDDEN, "Admin role only");
+    }
+}
