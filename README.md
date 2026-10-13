@@ -35,6 +35,35 @@ JWT signing keys, not the legacy shared HS256 secret. Dashboard → Auth → JWT
 
 ## Endpoints
 
+DFOI-239 prepares authenticated GET/POST `/api/v1/consultations/{id}/messages` through
+mobile migration066 (Huy applied2026-10-12; agent read-only structural verification PASS). Participant-only history
+uses a per-session sequence cursor `after=0`, not a timestamp; new TEXT sends require ACTIVE.
+UUID retries preserve exact content and return the saved message/current session state.
+Chat push uses a distinct durable message event/channel after commit, with best-effort
+attempts and exact-POST-driven retries, no cron. See the
+[DFOI-239 contract and manual SQL/API/race/device steps](docs/dfoi-239-manual-verification.md).
+77 isolated checks pass after reusing published237 Firebase fix137a779; hosted structural and
+rollback checks PASS. Separately authorized disposable local API run:59 HTTP checks and20
+response assertions PASS, exact fixture cleanup verified0 and baseline restored. Concurrency
+DEFERRED/PENDING; real phone/mobile routing/deployed latency/actual244 integration pending.
+Publication branch: codex/dfoi-239-consultation-chat. Shared handoff records final commit hashes.
+
+DFOI-235 consultation request endpoints are prepared under `/api/v1/consultations`.
+They use the authenticated server-only RPC in mobile migration063, as a narrow exception to ordinary JWT-forwarded reads.
+Creation fails closed until a real eligibility provider is connected (explicit development opt-in only).
+The expiry hook `/jobs/consultations/expiry` needs an external durable trigger; none is provisioned by this implementation.
+See [execution and verification results](docs/dfoi-235-manual-verification.md).
+DFOI-237 adds authenticated `GET /api/v1/consultations/pending` and
+`POST /api/v1/consultations/{id}/{accept|reject}` through incremental mobile migration064.
+The pending inbox is oldest first with a createdAt/id cursor and server waiting seconds.
+Accept requires current On Duty; all three operations reject suspended/unapproved accounts.
+Migration064 is applied per Huy; authorized read-only hosted structure/grant/expiry checks pass.
+Hosted structure/ACL, rollback behavior and101 local live API/race checks passed.
+Real FCM/device and deployed verification remain pending; see the
+[DFOI-237 contract, changed files and manual verification steps](docs/dfoi-237-manual-verification.md).
+Hosted SQL verification and local backend integrations with real Supabase Auth/database passed with Huy's explicit authorization.
+Production eligibility, real FCM/device delivery and durable external scheduling remain pending.
+
 | | | |
 |---|---|---|
 | `GET /health` | none | Render's ping. No auth, no database. |

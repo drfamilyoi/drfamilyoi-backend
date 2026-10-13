@@ -1,0 +1,22 @@
+package com.dfoi.drfamilyoi.controller;
+
+import com.dfoi.drfamilyoi.common.ApiResponse;
+import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+
+@Order(-1)
+@RestControllerAdvice(assignableTypes = {ConsultationController.class, ConsultationJobController.class, ConsultationChatController.class})
+public class ConsultationExceptionHandler {
+    @ExceptionHandler(ConsultationFailure.class)
+    public ResponseEntity<ApiResponse> failed(ConsultationFailure e) {
+        return ResponseEntity.status(e.status()).body(ApiResponse.error(e.code(), e.getMessage()));
+    }
+    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
+    public ResponseEntity<ApiResponse> invalid(Exception e) {
+        return ResponseEntity.badRequest().body(ApiResponse.error(4001, "invalid request"));
+    }
+}

@@ -18,12 +18,13 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.Date;
 
@@ -84,13 +85,44 @@ public class FcmClient {
 
         if (response.getStatusCode().is2xxSuccessful()) return true;
         int status = response.getStatusCode().value();
-        // 404 UNREGISTERED / 400 on a malformed token: the app was uninstalled or
-        // the token rotated. Not our problem to retry.
-        if (status == 404 || status == 400) {
+        // HTTP400/404 also describe payload/project failures, not just dead devices.
+        // Only the explicit Firebase UNREGISTERED detail ends recipient retries.
+        if (isUnregistered(response.getBody())) {
             log.warn("[fcm] dead token, dropping: {}", status);
             return false;
         }
-        throw new IllegalStateException("fcm " + status + ": " + response.getBody());
+        throw new RetryableFailure(status, retryAfterSeconds(response.getHeaders().getFirst("Retry-After")));
+    }
+
+    /** Sanitized failure, retaining only provider retry timing (never the provider body). */
+    public static final class RetryableFailure extends IllegalStateException {
+        private final int retryAfterSeconds;
+        public RetryableFailure(int status, int retryAfterSeconds) {
+            super("fcm send failed (HTTP " + status + ")");
+            this.retryAfterSeconds = Math.max(0,retryAfterSeconds);
+        }
+        public int retryAfterSeconds() { return retryAfterSeconds; }
+    }
+    static int retryAfterSeconds(String value) {
+        if (value == null) return 0;
+        try { return Math.max(0,Integer.parseInt(value)); }
+        catch (NumberFormatException ignored) {
+            try {
+                long seconds = Duration.between(java.time.Instant.now(),
+                        ZonedDateTime.parse(value,DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).getSeconds()+1;
+                return (int)Math.min(Integer.MAX_VALUE,Math.max(0,seconds));
+            } catch (RuntimeException e) { return 0; }
+        }
+    }
+
+    boolean isUnregistered(String body) {
+        try {
+            if (body == null) return false;
+            for (JsonNode detail : json.readTree(body).path("error").path("details"))
+                if (detail.path("@type").asString().equals("type.googleapis.com/google.firebase.fcm.v1.FcmError")
+                        && detail.path("errorCode").asString().equals("UNREGISTERED")) return true;
+        } catch (RuntimeException ignored) { /* Unknown provider failures remain retryable. */ }
+        return false;
     }
 
     /** Parsed on each use rather than at boot: the service must come up without the key. */
@@ -139,8 +171,7 @@ public class FcmClient {
                 .body(form)
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    throw new IllegalStateException("google oauth " + res.getStatusCode().value() + ": "
-                            + new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8));
+                    throw new IllegalStateException("google oauth failed (HTTP " + res.getStatusCode().value() + ")");
                 })
                 .body(JsonNode.class);
 

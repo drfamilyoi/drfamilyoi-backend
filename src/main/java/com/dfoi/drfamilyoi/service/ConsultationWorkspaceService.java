@@ -9,20 +9,18 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
-import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.Map;
 
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.uuid;
 
 /**
- * One accepted consultation, both sides: text chat (DFOI-48 BE, DFOI-29), end and rating (DFOI-49),
- * the pharmacist's private note (DFOI-30) and their reviews page (DFOI-31). Every rule lives in
+ * One accepted consultation, both sides: end and rating (DFOI-49),
+ * the pharmacist's private note (DFOI-30) and their reviews page (DFOI-31). Text chat is {@code ConsultationChatController} (DFOI-239), not here. Every rule lives in
  * migration 065; this class validates the shape of the request, calls it, and pushes.
  *
  * Push goes out in the same request as the write — no polling job (DFOI-48). A failed push never
- * fails the write: the open chat screen also re-reads every 5 s.
+ * fails the write: a missed push is harmless.
  */
 @Service
 public class ConsultationWorkspaceService {
@@ -30,7 +28,6 @@ public class ConsultationWorkspaceService {
     private static final Logger log = LoggerFactory.getLogger(ConsultationWorkspaceService.class);
     /** Android channel the app creates at startup (push_notification_service.dart). */
     public static final String CHANNEL = "consultations";
-    public static final String MESSAGE = "CONSULT_MESSAGE";
     public static final String ENDED = "CONSULT_ENDED";
 
     private final ConsultationRpc rpc;
@@ -39,31 +36,6 @@ public class ConsultationWorkspaceService {
     public ConsultationWorkspaceService(ConsultationRpc rpc, FcmClient fcm) {
         this.rpc = rpc;
         this.fcm = fcm;
-    }
-
-    /** The app makes up {@code id}; sending it again returns the first message and pushes nothing. */
-    public JsonNode send(String actor, String session, String id, String content) {
-        JsonNode r = rpc.call("consult_send_message", args("p_actor", actor, "p_session", uuid(session, "consultation id"),
-                "p_id", uuid(id, "message id"), "p_content", content));
-        if (r.path("created").asBoolean(false)) {
-            push(r.path("recipientToken").asString(""), r.path("senderName").asString("Tin nhắn mới"),
-                    preview(r.path("message").path("content").asString("")), MESSAGE, session,
-                    r.path("recipientRole").asString(""));
-        }
-        return r.path("message");
-    }
-
-    /** {@code after}: ISO instant; only messages from then on (the app drops duplicates by id). */
-    public JsonNode messages(String actor, String session, String after) {
-        String from = null;
-        if (after != null && !after.isBlank()) {
-            try {
-                from = Instant.parse(after).toString();
-            } catch (DateTimeParseException e) {
-                throw HttpError.badRequest("after must be an ISO instant");
-            }
-        }
-        return rpc.call("consult_messages", args("p_actor", actor, "p_session", uuid(session, "consultation id"), "p_after", from));
     }
 
     /** {@code status=ACTIVE} to resume (DFOI-29 AC5), {@code COMPLETED} to link one to a complaint. */
