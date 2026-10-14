@@ -75,7 +75,8 @@ public class SubscriptionService {
         args.put("p_user", userId);
         args.put("p_package", pkg);
         args.put("p_gateway", gateway.code());
-        args.put("p_charge_vnd", gateway.code().equals("PAYOS") ? props.payosTestAmountVnd() : null);
+        args.put("p_charge_vnd", gateway.code().equals("PAYOS") && props.payosTestDivisor() != null
+                ? Math.ceilDiv(price(pkg), props.payosTestDivisor()) : null);
         JsonNode row = rpc("create_subscription_payment", args).get(0);
         PaymentGateway.Order order = order(row, clientIp);
 
@@ -319,6 +320,16 @@ public class SubscriptionService {
     private static String str(JsonNode node, String field) {
         JsonNode v = node.get(field);
         return v == null || v.isNull() ? null : v.asString();
+    }
+
+    /** The package's list price (060); only the PayOS test divisor needs it before checkout. */
+    private long price(String pkg) {
+        JsonNode rows = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/subscription_packages").queryParam("select", "price_vnd")
+                        .queryParam("code", "eq." + pkg).build())
+                .retrieve().body(JsonNode.class);
+        if (rows == null || rows.size() != 1) throw new IllegalStateException("no price for " + pkg);
+        return rows.get(0).path("price_vnd").asLong();
     }
 
     private JsonNode rpc(String function, Map<String, Object> args) {
