@@ -58,6 +58,7 @@ Admin lives here.
 | `consultation-expiry` | `*/5 * * * *` | `POST /jobs/consultations/expiry` — expires unanswered requests (15 min) and drains request push retries (DFOI-47/237) |
 | `payments-reconcile` | `*/5 * * * *` | `POST /jobs/payments/reconcile` — asks the gateway about every PENDING subscription payment of the last 24 h and settles it; unpaid after 2 h → CANCELLED. Without it a payment finished after the app left its waiting screen stays PENDING (the IPN never arrived on the sandbox, 13/10) |
 | `bookings-expiry` | `*/5 * * * *` | `POST /jobs/bookings/expiry` — expires booking requests nobody answered (DFOI-232) and pushes the patient |
+| `missed-doses` | `*/5 * * * *` | `POST /jobs/missed-doses` — calls `claim_missed_dose_alerts(30)` (039): doses 30 min overdue become MISSED and each caregiver gets an FCM (channel `missed_doses`, `type=MISSED_DOSE`, `patientId`, `logId`). The claim is atomic, so no repeat alerts; a crash after it loses that push (DFOI-44/293) |
 
 Adding a job: endpoint behind `cronAuthorised(secret)` (401 otherwise, fails
 closed when `CRON_SECRET` is unset), body wrapped in `JobRun.run("<name>", ...)`,
