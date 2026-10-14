@@ -76,7 +76,7 @@ public class SubscriptionService {
         args.put("p_package", pkg);
         args.put("p_gateway", gateway.code());
         args.put("p_charge_vnd", gateway.code().equals("PAYOS") && props.payosTestDivisor() != null
-                ? Math.ceilDiv(price(pkg), props.payosTestDivisor()) : null);
+                ? price(pkg) / props.payosTestDivisor() : null);
         JsonNode row = rpc("create_subscription_payment", args).get(0);
         PaymentGateway.Order order = order(row, clientIp);
 

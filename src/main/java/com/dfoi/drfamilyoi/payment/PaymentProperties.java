@@ -8,7 +8,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * in {@code subscription_packages} (Flutter repo, migration 060), so the client never sends an
  * amount. A gateway with a blank key is simply not offered (checkout and webhook answer 503).
  *
- * @param payosTestDivisor when set, PayOS charges the package price divided by this (rounded up):
+ * @param payosTestDivisor when set, PayOS charges the package price divided by this (whole đồng, remainder dropped):
  *                         PayOS has no sandbox, so the demo pays a small real amount. Unset for launch.
  */
 @ConfigurationProperties(prefix = "payments")
