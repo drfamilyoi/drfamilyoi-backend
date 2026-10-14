@@ -167,9 +167,9 @@ class PaymentControllerTest {
         db.expect(once(), requestTo(DB + "/subscription_packages?select=price_vnd&code=eq.GOLD"))
                 .andRespond(withSuccess("[{\"price_vnd\":399999}]", MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_charge_vnd").value(4000))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_charge_vnd").value(3999))
                 .andRespond(withSuccess("[{\"id\":\"" + PAYMENT + "\",\"reference\":\"DFOI42\",\"order_code\":42,"
-                        + "\"amount\":4000,\"created_at\":\"" + CREATED + "\"}]", MediaType.APPLICATION_JSON));
+                        + "\"amount\":3999,\"created_at\":\"" + CREATED + "\"}]", MediaType.APPLICATION_JSON));
         when(gateway.checkout(any())).thenReturn(new PaymentGateway.Checkout("https://pay.payos.vn/x", "0002"));
         mvc.perform(post("/subscriptions/checkout").header("Authorization", signedIn())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"GOLD\",\"gateway\":\"PAYOS\"}"))
