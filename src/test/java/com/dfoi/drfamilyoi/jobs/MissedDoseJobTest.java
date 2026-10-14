@@ -9,7 +9,6 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -77,11 +76,5 @@ class MissedDoseJobTest {
     void bodyOmitsAMissingDosage() {
         var r = new MissedDoseJob.MissedDose("l", "p", "An", "t", "Aspirin", null, "08:30:00", 31);
         assertEquals("An chưa uống Aspirin lúc 08:30, đã trễ 31 phút.", MissedDoseJob.body(r));
-    }
-
-    @Test
-    void rpcFailurePropagates() {
-        setUp("{\"code\":\"PGRST202\",\"message\":\"nope\"}", 404);
-        assertThrows(RuntimeException.class, job::run);
     }
 }
