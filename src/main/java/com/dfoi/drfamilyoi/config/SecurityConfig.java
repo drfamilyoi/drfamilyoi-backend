@@ -60,6 +60,8 @@ public class SecurityConfig {
                         // its HMAC, the cron by X-Cron-Secret. Each handler checks
                         // its own credential before doing anything.
                         .requestMatchers("/payments/webhook/**", "/jobs/**").permitAll()
+                        // ZegoCloud's room callbacks (DFOI-255): signed with ZEGO_CALLBACK_SECRET.
+                        .requestMatchers(HttpMethod.POST, "/zego/callback").permitAll()
                         // Where gateways send the user back: a static "go back to the app" page.
                         .requestMatchers(HttpMethod.GET, "/payments/return").permitAll()
                         .anyRequest().authenticated()

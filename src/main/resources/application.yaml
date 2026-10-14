@@ -68,3 +68,10 @@ jobs:
 # Every other deployment, production included, asks consultation_covered() (migration 067).
 consultations:
   allow-in-dev: ${CONSULTATION_ALLOW_IN_DEV:false}
+
+# Calls in a consultation (DFOI-255, ZegoCloud). Without the app id and server secret the call
+# endpoints answer 503; without the callback secret /zego/callback does. ZEGO_APP_SIGN is never read.
+zego:
+  app-id: ${ZEGO_APP_ID:}
+  server-secret: ${ZEGO_SERVER_SECRET:}
+  callback-secret: ${ZEGO_CALLBACK_SECRET:}
