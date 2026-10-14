@@ -70,6 +70,11 @@ public class ConsultationWorkspaceController {
         return consultations.saveNote(jwt.getSubject(), id, body.content());
     }
 
+    @GetMapping("/api/v1/consultations/{id}/emr")
+    public JsonNode emr(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return consultations.emr(jwt.getSubject(), id);
+    }
+
     @GetMapping("/api/v1/pharmacist/reviews")
     public JsonNode reviews(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue = "0") int page,
                             @RequestParam(defaultValue = "20") int size) {

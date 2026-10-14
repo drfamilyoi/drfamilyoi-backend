@@ -208,6 +208,10 @@ a food's `citation` verbatim when the reply names that food. `AiService`
   `record_payout_paid()`. There is no wallet, no per-consultation fee and no
   withdrawal endpoint any more — `settle_payment` / `request_withdrawal` are
   dead. A rate change is a new migration, not an edit to 062.
+- **Patient EMR for the pharmacist** (DFOI-242, migration 071, needs to be run first):
+  `GET /api/v1/consultations/{id}/emr` calls `consult_emr(p_actor, p_session)`. Only the
+  session's pharmacist while it is ACTIVE (else 403, unknown session 404); every success
+  writes one `emr_access_logs` row. Sections are empty (`null` / `[]`), never an error.
 - **Storage paths start with the owner's uuid**: `<bucket>/<uid>/<file>`, in
   all four buckets (`avatars`, `certificates`, `prescriptions`,
   `pharmacist-docs`). Anything else is an opaque RLS permission error.
