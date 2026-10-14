@@ -50,7 +50,7 @@ payments:
   payos-api-key: ${PAYOS_API_KEY:}
   payos-checksum-key: ${PAYOS_CHECKSUM_KEY:}
   payos-api-url: ${PAYOS_API_URL:https://api-merchant.payos.vn}
-  payos-test-amount-vnd: ${PAYOS_TEST_AMOUNT_VND:}
+  payos-test-divisor: ${PAYOS_TEST_DIVISOR:}
 
 # The assistant. Without GEMINI_API_KEY, POST /ai/chat answers 503.
 ai:
