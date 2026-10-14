@@ -2,13 +2,13 @@ package com.dfoi.drfamilyoi.call;
 
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -18,7 +18,7 @@ import java.util.Optional;
  * ({@code room_login} / {@code room_logout}), {@code timestamp} (seconds), {@code nonce}, {@code signature},
  * {@code room_id}, {@code user_account} (the user id the client logged in with), {@code login_time} /
  * {@code logout_time} (milliseconds). The docs say "JSON, UrlDecode it" while their sample reads
- * {@code $_POST}, so the controller accepts both and values are URL-decoded here.
+ * {@code $_POST}, so the controller accepts both and hands over decoded values.
  *
  * Signature: {@code sha1(join(sort([callbackSecret, timestamp, nonce])))}, lowercase hex. It covers only
  * those three values, not the body — hence the freshness window: a captured signature is useless after it.
@@ -47,10 +47,10 @@ public final class ZegoCallback {
         }
         String expected = signature(secret, timestamp, nonce);
         return MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
-                signature.toLowerCase().getBytes(StandardCharsets.US_ASCII));
+                signature.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII));
     }
 
-    static String signature(String secret, String timestamp, String nonce) {
+    public static String signature(String secret, String timestamp, String nonce) {
         String[] parts = {secret, timestamp, nonce};
         Arrays.sort(parts); // PHP sort(SORT_STRING): byte order, the same as String order for ASCII
         try {
@@ -72,7 +72,7 @@ public final class ZegoCallback {
         String user = field(fields, "user_account");
         if (kind == null || !isUuid(room) || !isUuid(user)) return Optional.empty();
         Instant at = millis(field(fields, kind.equals("login") ? "login_time" : "logout_time"));
-        return Optional.of(new Event(room.toLowerCase(), user.toLowerCase(), kind, at));
+        return Optional.of(new Event(room.toLowerCase(Locale.ROOT), user.toLowerCase(Locale.ROOT), kind, at));
     }
 
     private static boolean isUuid(String s) {
@@ -90,11 +90,6 @@ public final class ZegoCallback {
 
     private static String field(Map<String, String> fields, String name) {
         String v = fields.get(name);
-        if (v == null) return null;
-        try {
-            return URLDecoder.decode(v, StandardCharsets.UTF_8).strip();
-        } catch (IllegalArgumentException e) {
-            return v.strip();
-        }
+        return v == null ? null : v.strip();
     }
 }

@@ -65,10 +65,11 @@ class ZegoCallbackTest {
                 "login_time", "1663740623660", "logout_time", "1663740627986", "reason", "0")).orElseThrow();
         assertEquals(new ZegoCallback.Event(ROOM, USER, "logout", Instant.ofEpochMilli(1663740627986L)), logout);
 
-        // URL-encoded values (the docs: "UrlDecode it") and a missing time
-        var encoded = ZegoCallback.event(Map.of("event", "room%5Flogin", "room_id", ROOM, "user_account", USER))
-                .orElseThrow();
-        assertEquals(null, encoded.at());
+        // a missing time: call_event uses its own clock
+        var untimed = ZegoCallback.event(Map.of("event", "room_login", "room_id", ROOM.toUpperCase(),
+                "user_account", USER)).orElseThrow();
+        assertEquals(ROOM, untimed.callId());
+        assertEquals(null, untimed.at());
     }
 
     @Test

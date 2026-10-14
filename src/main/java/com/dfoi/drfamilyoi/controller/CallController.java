@@ -16,7 +16,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -57,7 +60,7 @@ public class CallController {
     @PostMapping("/zego/callback")
     public ResponseEntity<Map<String, Object>> callback(HttpServletRequest request) throws IOException {
         Map<String, String> fields = new HashMap<>();
-        String type = String.valueOf(request.getContentType()).toLowerCase();
+        String type = String.valueOf(request.getContentType()).toLowerCase(Locale.ROOT);
         if (type.contains("json")) {
             JsonNode body;
             try {
@@ -67,14 +70,24 @@ public class CallController {
             }
             if (body != null && body.isObject()) {
                 body.properties().forEach(e -> {
-                    if (e.getValue().isValueNode()) fields.put(e.getKey(), e.getValue().asString());
+                    if (e.getValue().isValueNode() && !e.getValue().isNull()) fields.put(e.getKey(), urlDecoded(e.getValue().asString()));
                 });
             }
         } else {
+            // Form parameters arrive already decoded by the servlet container.
             request.getParameterMap().forEach((k, v) -> { if (v.length > 0) fields.put(k, v[0]); });
         }
         HttpStatus status = calls.callback(fields);
         return ResponseEntity.status(status)
                 .body(status.is2xxSuccessful() ? Map.of("code", 0) : Map.of("error", "invalid signature"));
+    }
+
+    /** The JSON values are URL-encoded ("UrlDecode it", ZegoCloud's callback docs). */
+    private static String urlDecoded(String value) {
+        try {
+            return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return value;
+        }
     }
 }

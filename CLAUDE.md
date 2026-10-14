@@ -199,6 +199,9 @@ a food's `citation` verbatim when the reply names that food. `AiService`
 **Migration 072 (`072_consultation_calls.sql`, Flutter repo) must run before
 this code is deployed**: it adds `call_records.caller_id` and the four
 service_role functions below. Without it every call endpoint is a 502.
+Before running it, `select session_id from call_records where ended_at is null
+group by 1 having count(*) > 1;` must return 0 rows (072 adds a partial unique
+index on open calls per session).
 
 | Endpoint | Does |
 |---|---|
@@ -209,7 +212,9 @@ service_role functions below. Without it every call endpoint is a 502.
 
 - Room = call id, ZegoCloud user id = our user uuid. The token is **token04**
   (`call/ZegoToken`, a port of `ZEGOCLOUD/zego_server_assistant`), one hour,
-  with a privilege payload that only logs in to that one room.
+  issued for one room (room_id = call id). ZegoCloud enforces that room
+  privilege only if room/stream authentication is enabled for the project
+  (console / ZegoCloud support); until then a token is not a hard per-call limit.
 - **Duration is never the app's word.** `connected_at` is set only by the
   room-login callback of the callee; `ended_at` by the first of a room-logout
   callback, `/end`, or the consultation leaving ACTIVE (trigger in 072). The
@@ -220,9 +225,19 @@ service_role functions below. Without it every call endpoint is a 502.
 - Callback: `signature == sha1(sort([ZEGO_CALLBACK_SECRET, timestamp, nonce]).join(""))`,
   lowercase hex, and `timestamp` within 10 minutes (the signature does not cover
   the body, so a captured one must go stale). Bad → 401, nothing written.
-  Accepts JSON or form posts; values are URL-decoded. A room id or
+  Accepts JSON or form posts; JSON values are URL-decoded (form values already
+  are, by the servlet), JSON nulls are skipped. A room id or
   `user_account` that is not a uuid, or any other event, is answered 200 and
   ignored. Answers `{"code":0}`.
+- Residual risks, accepted:
+  - The callback signature does not cover the body: a replay within the 10-minute
+    window needs a captured timestamp/nonce/signature triple.
+  - `CALL_ENDED` is pushed only on `/end`. Ends via the logout callback, the
+    session-end trigger or the stale-ring close push nothing, so the app must
+    time out ringing itself.
+  - A logout during a network drop ends the call; this can only shorten it.
+  - A ZegoCloud logout time earlier than an app `/end` now wins (SQL), and a late
+    login callback is still accepted if it is before the end.
 - Env: `ZEGO_APP_ID`, `ZEGO_SERVER_SECRET` (32 chars) — without them the call
   endpoints answer 503 before touching the database. `ZEGO_CALLBACK_SECRET` —
   without it `/zego/callback` answers 503. `ZEGO_APP_SIGN` exists on Render but

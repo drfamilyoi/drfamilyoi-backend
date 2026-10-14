@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.call.ZegoCallback;
 import com.dfoi.drfamilyoi.call.ZegoProperties;
 import com.dfoi.drfamilyoi.call.ZegoTokenTest;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
@@ -108,8 +109,8 @@ class CallControllerTest {
                 .andExpect(jsonPath("$.p_session").value(SESSION))
                 .andExpect(jsonPath("$.p_type").value("VIDEO"))
                 .andRespond(withSuccess("""
-                        {"call_id":"%s","session_id":"%s","type":"VIDEO","caller_id":"%s","callee_id":"%s",
-                         "caller_name":"Nguyễn Thị Lan","callee_token":"tok-ph"}""".formatted(CALL, SESSION, PAT, PH),
+                        {"call_id":"%s","session_id":"%s","type":"VIDEO",
+                         "caller_name":"Nguyễn Thị Lan","callee_token":"tok-ph"}""".formatted(CALL, SESSION),
                         MediaType.APPLICATION_JSON));
         String body = mvc.perform(post("/api/v1/consultations/" + SESSION + "/calls").header("Authorization", as(PAT))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"type\":\"VIDEO\"}"))
@@ -145,8 +146,8 @@ class CallControllerTest {
     void aFailedPushNeverFailsTheCall() throws Exception {
         when(fcm.send(any())).thenThrow(new IllegalStateException("fcm down"));
         db.expect(once(), requestTo(RPC + "call_start")).andRespond(withSuccess("""
-                {"call_id":"%s","session_id":"%s","type":"VOICE","caller_id":"%s","callee_id":"%s",
-                 "caller_name":"DS Mai","callee_token":"tok-pat"}""".formatted(CALL, SESSION, PH, PAT),
+                {"call_id":"%s","session_id":"%s","type":"VOICE",
+                 "caller_name":"DS Mai","callee_token":"tok-pat"}""".formatted(CALL, SESSION),
                 MediaType.APPLICATION_JSON));
         mvc.perform(post("/api/v1/consultations/" + SESSION + "/calls").header("Authorization", as(PH))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"type\":\"VOICE\"}"))
@@ -188,7 +189,7 @@ class CallControllerTest {
                 .andExpect(jsonPath("$.p_actor").value(PH))
                 .andExpect(jsonPath("$.p_call").value(CALL))
                 .andRespond(withSuccess("""
-                        {"call_id":"%s","session_id":"%s","type":"VOICE","caller_id":"%s"}""".formatted(CALL, SESSION, PAT),
+                        {"call_id":"%s","session_id":"%s","type":"VOICE"}""".formatted(CALL, SESSION),
                         MediaType.APPLICATION_JSON));
         String body = mvc.perform(post("/api/v1/calls/" + CALL + "/join").header("Authorization", as(PH)))
                 .andExpect(status().isOk())
@@ -207,7 +208,7 @@ class CallControllerTest {
                 .andExpect(jsonPath("$.p_actor").value(PH))
                 .andRespond(withSuccess("""
                         {"call_id":"%s","ended_at":"2026-10-14T03:00:00+00:00","ended":true,
-                         "other_user_id":"%s","other_token":"tok-pat"}""".formatted(CALL, PAT), MediaType.APPLICATION_JSON));
+                         "other_token":"tok-pat"}""".formatted(CALL), MediaType.APPLICATION_JSON));
         mvc.perform(post("/api/v1/calls/" + CALL + "/end").header("Authorization", as(PH)))
                 .andExpect(status().isOk())
                 .andExpect(MockMvcResultMatchers.jsonPath("$.callId").value(CALL))
@@ -222,8 +223,8 @@ class CallControllerTest {
 
         db.reset();
         db.expect(once(), requestTo(RPC + "call_end")).andRespond(withSuccess("""
-                {"call_id":"%s","ended_at":"2026-10-14T03:00:00+00:00","ended":false,"other_user_id":"%s",
-                 "other_token":null}""".formatted(CALL, PAT), MediaType.APPLICATION_JSON));
+                {"call_id":"%s","ended_at":"2026-10-14T03:00:00+00:00","ended":false,
+                 "other_token":null}""".formatted(CALL), MediaType.APPLICATION_JSON));
         mvc.perform(post("/api/v1/calls/" + CALL + "/end").header("Authorization", as(PAT)))
                 .andExpect(status().isOk());
         verify(fcm).send(any()); // still the one from before
@@ -232,14 +233,7 @@ class CallControllerTest {
     // ---- ZegoCloud callback ------------------------------------------------------------------
 
     static String signature(long ts) {
-        try {
-            String[] p = {"fake-callback-secret", String.valueOf(ts), "350176"};
-            java.util.Arrays.sort(p);
-            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1")
-                    .digest(String.join("", p).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+        return ZegoCallback.signature("fake-callback-secret", String.valueOf(ts), "350176");
     }
 
     @Test
@@ -259,6 +253,21 @@ class CallControllerTest {
                         .formatted(ts, signature(ts), CALL, PH)))
                 .andExpect(status().isOk())
                 .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0));
+        db.verify();
+    }
+
+    @Test
+    void callbackUrlDecodesJsonValuesAndSkipsNulls() throws Exception {
+        long ts = Instant.now().getEpochSecond();
+        db.expect(once(), requestTo(RPC + "call_event"))
+                .andExpect(jsonPath("$.p_event").value("login"))
+                .andExpect(jsonPath("$.p_at").doesNotExist())
+                .andRespond(withSuccess("null", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/zego/callback").contentType(MediaType.APPLICATION_JSON).content("""
+                        {"event":"room%%5Flogin","timestamp":"%d","nonce":"350176","signature":"%s",
+                         "room_id":"%s","user_account":"%s","login_time":null,"callback_data":null}"""
+                        .formatted(ts, signature(ts), CALL, PH)))
+                .andExpect(status().isOk());
         db.verify();
     }
 
