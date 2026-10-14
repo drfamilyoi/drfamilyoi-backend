@@ -100,7 +100,9 @@ public final class PayosGateway implements PaymentGateway {
     @Override
     public ResponseEntity<?> acknowledge(Ack ack) {
         return switch (ack) {
-            case BAD_SIGNATURE -> ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("success", false));
+            // The dashboard's "confirm webhook" test call (sample data, VQRIO123) does not carry a signature
+            // our checksum key verifies, and PayOS refuses the URL unless it gets a 2xx. Nothing is settled.
+            case BAD_SIGNATURE -> ResponseEntity.ok(Map.of("success", false));
             case ERROR -> ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("success", false));
             default -> ResponseEntity.ok(Map.of("success", true));
         };

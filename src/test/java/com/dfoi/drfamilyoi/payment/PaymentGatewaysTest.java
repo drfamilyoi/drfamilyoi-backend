@@ -245,5 +245,7 @@ class PaymentGatewaysTest {
         assertEquals(Callback.Outcome.CANCELLED, g.query(ORDER).outcome());
         assertEquals(200, g.acknowledge(PaymentGateway.Ack.UNKNOWN_ORDER).getStatusCode().value(),
                 "PayOS's dashboard test call must get a 2xx");
+        assertEquals(Map.of("success", false), g.acknowledge(PaymentGateway.Ack.BAD_SIGNATURE).getBody(),
+                "an unverified call is answered 200 (PayOS's URL check) but never settled");
     }
 }
