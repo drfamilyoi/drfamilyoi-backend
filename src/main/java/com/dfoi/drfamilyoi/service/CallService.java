@@ -26,7 +26,7 @@ import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.uuid;
  * (Flutter repo): who may call, one open call per session, and the only writes to {@code call_records}.
  *
  * The app gets a token for exactly one room (the call id) and can end a call, never prolong it.
- * {@code connected_at} comes only from ZegoCloud's own room-login callback for the callee, and
+ * {@code connected_at} comes only from ZegoCloud's own room-login callbacks, once both sides are in, and
  * {@code ended_at} from the first of: a room-logout callback, the app hanging up, the consultation ending —
  * so the payable duration ({@code payable_calls}, migration 061) is never the client's word.
  */

@@ -215,13 +215,21 @@ index on open calls per session).
   issued for one room (room_id = call id). ZegoCloud enforces that room
   privilege only if room/stream authentication is enabled for the project
   (console / ZegoCloud support); until then a token is not a hard per-call limit.
-- **Duration is never the app's word.** `connected_at` is set only by the
-  room-login callback of the callee; `ended_at` by the first of a room-logout
-  callback, `/end`, or the consultation leaving ACTIVE (trigger in 072). The
-  app can shorten a call, never lengthen it. `payable_calls` (061) does the rest.
-- A ringing call nobody joined stops blocking new calls after 90 s (the next
-  `call_start` closes it). A connected call whose logout callback was lost
-  stays open until `/end` or the consultation ends.
+- **Duration is never the app's word.** `call_event` records each side's
+  room-login callback (`caller_joined_at`, `callee_joined_at`); `connected_at`
+  is the later of the two, set only once **both** exist and only within 90 s of
+  `started_at` — one side alone in the room never counts. `ended_at` is the
+  first of a room-logout callback, `/end`, or the consultation leaving ACTIVE
+  (trigger in 072). The app can shorten a call, never lengthen it.
+  `payable_calls` (061) does the rest. The app's 45 s ring timeout is UX only,
+  not a payout control.
+- A call not connected within 90 s counts as closed at `started_at + 90 s`:
+  `/join` answers 409 (`call has ended`) for it, a late login closes it at that
+  time instead of connecting it, and `call_start` / `/end` / the session-end
+  trigger stamp that time too. (The 409 itself writes nothing — a raise rolls
+  the RPC back — so the next writer persists the close.) A connected call
+  whose logout callback was lost stays open until `/end` or the consultation
+  ends.
 - Callback: `signature == sha1(sort([ZEGO_CALLBACK_SECRET, timestamp, nonce]).join(""))`,
   lowercase hex, and `timestamp` within 10 minutes (the signature does not cover
   the body, so a captured one must go stale). Bad → 401, nothing written.
@@ -238,6 +246,17 @@ index on open calls per session).
   - A logout during a network drop ends the call; this can only shorten it.
   - A ZegoCloud logout time earlier than an app `/end` now wins (SQL), and a late
     login callback is still accepted if it is before the end.
+  - **Collusion.** A pharmacist who controls a GOLD patient account (GOLD also
+    covers up to 7 family members via `consultation_covered`, 067) can farm
+    30.000₫ per real ≥ 60 s call with themselves. No per-pair cap yet. Later:
+    cap payable sessions per (pharmacist, patient) pair in
+    `compute_monthly_payouts` (062), and have the admin review the top pairs
+    before `record_payout_paid`. On production `PAYOS_TEST_DIVISOR` and
+    `CONSULTATION_ALLOW_IN_DEV` must be unset, or GOLD is near-free.
+  - A crashed client's logout callback arrives only after ZegoCloud's heartbeat
+    timeout, so a short call can be recorded ~60–90 s long (and become payable).
+  - Tokens last one hour and are never renewed (no `renewToken` in the app);
+    what a call longer than that does at expiry is untested.
 - Env: `ZEGO_APP_ID`, `ZEGO_SERVER_SECRET` (32 chars) — without them the call
   endpoints answer 503 before touching the database. `ZEGO_CALLBACK_SECRET` —
   without it `/zego/callback` answers 503. `ZEGO_APP_SIGN` exists on Render but
