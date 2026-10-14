@@ -218,18 +218,22 @@ index on open calls per session).
 - **Duration is never the app's word.** `call_event` records each side's
   room-login callback (`caller_joined_at`, `callee_joined_at`); `connected_at`
   is the later of the two, set only once **both** exist and only within 90 s of
-  `started_at` — one side alone in the room never counts. `ended_at` is the
+  `started_at` — one side alone in the room never counts (but a side that
+  crashed stays in the room until ZegoCloud's heartbeat timeout, so the other
+  side joining inside that window does connect). `ended_at` is the
   first of a room-logout callback, `/end`, or the consultation leaving ACTIVE
   (trigger in 072). The app can shorten a call, never lengthen it.
   `payable_calls` (061) does the rest. The app's 45 s ring timeout is UX only,
   not a payout control.
 - A call not connected within 90 s counts as closed at `started_at + 90 s`:
   `/join` answers 409 (`call has ended`) for it, a late login closes it at that
-  time instead of connecting it, and `call_start` / `/end` / the session-end
-  trigger stamp that time too. (The 409 itself writes nothing — a raise rolls
+  time instead of connecting it (a call never connects on a login after 90 s),
+  and `call_start` / `/end` / the session-end trigger stamp that time too. If the
+  login callbacks are delayed more than ~60–90 s, those writers can truncate a
+  real call at `started_at + 90 s` — accepted. (The 409 itself writes nothing — a raise rolls
   the RPC back — so the next writer persists the close.) A connected call
-  whose logout callback was lost stays open until `/end` or the consultation
-  ends.
+  whose logout callbacks are lost stays open until `/end` or the consultation
+  ends, and is then stamped `now()`, so it counts its full length.
 - Callback: `signature == sha1(sort([ZEGO_CALLBACK_SECRET, timestamp, nonce]).join(""))`,
   lowercase hex, and `timestamp` within 10 minutes (the signature does not cover
   the body, so a captured one must go stale). Bad → 401, nothing written.
@@ -254,7 +258,8 @@ index on open calls per session).
     before `record_payout_paid`. On production `PAYOS_TEST_DIVISOR` and
     `CONSULTATION_ALLOW_IN_DEV` must be unset, or GOLD is near-free.
   - A crashed client's logout callback arrives only after ZegoCloud's heartbeat
-    timeout, so a short call can be recorded ~60–90 s long (and become payable).
+    timeout, so a short call can be recorded ~60–90 s long (and become payable);
+    the same applies before connect (see the one-side-alone rule above).
   - Tokens last one hour and are never renewed (no `renewToken` in the app);
     what a call longer than that does at expiry is untested.
 - Env: `ZEGO_APP_ID`, `ZEGO_SERVER_SECRET` (32 chars) — without them the call
