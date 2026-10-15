@@ -17,8 +17,23 @@ public record Notification(String token, String title, String body, Map<String, 
         this(token, title, body, data, REMINDERS);
     }
 
+    /**
+     * No tray notification, only {@code data} for the app's handler — e.g. {@code CALL_ENDED}, which dismisses a
+     * still-ringing incoming call instead of showing a second notification.
+     */
+    public static Notification dataOnly(String token, Map<String, String> data) {
+        return new Notification(token, "", "", data, null);
+    }
+
+    public boolean isDataOnly() {
+        return title.isEmpty() && body.isEmpty();
+    }
+
     /** The FCM v1 message body. Pure, so the shape is testable without a network. */
     public Map<String, Object> toMessage() {
+        if (isDataOnly()) {
+            return Map.of("message", Map.of("token", token, "data", data, "android", Map.of("priority", "HIGH")));
+        }
         return Map.of("message", Map.of(
                 "token", token,
                 "notification", Map.of("title", title, "body", body),

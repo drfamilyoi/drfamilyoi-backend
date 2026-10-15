@@ -1,0 +1,126 @@
+package com.dfoi.drfamilyoi.service;
+
+import com.dfoi.drfamilyoi.call.ZegoCallback;
+import com.dfoi.drfamilyoi.call.ZegoProperties;
+import com.dfoi.drfamilyoi.call.ZegoToken;
+import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
+import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Notification;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+
+import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
+import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.uuid;
+
+/**
+ * Voice / video calls in a consultation (DFOI-56, DFOI-255), over ZegoCloud. Every rule is in migration 072
+ * (Flutter repo): who may call, one open call per session, and the only writes to {@code call_records}.
+ *
+ * The app gets a token for exactly one room (the call id) and can end a call, never prolong it.
+ * {@code connected_at} comes only from ZegoCloud's own room-login callbacks, once both sides are in, and
+ * {@code ended_at} from the first of: a room-logout callback, the app hanging up, the consultation ending —
+ * so the payable duration ({@code payable_calls}, migration 061) is never the client's word.
+ */
+@Service
+public class CallService {
+
+    private static final Logger log = LoggerFactory.getLogger(CallService.class);
+    /** Android channel the app creates at startup. */
+    public static final String CHANNEL = "calls";
+    public static final String INCOMING = "INCOMING_CALL";
+    public static final String ENDED = "CALL_ENDED";
+
+    private final ConsultationRpc rpc;
+    private final FcmClient fcm;
+    private final ZegoProperties zego;
+
+    public CallService(ConsultationRpc rpc, FcmClient fcm, ZegoProperties zego) {
+        this.rpc = rpc;
+        this.fcm = fcm;
+        this.zego = zego;
+    }
+
+    /** Caller starts a call: a token for them, a push for the other side. */
+    public Map<String, Object> start(String actor, String session, String type) {
+        requireConfigured();
+        JsonNode r = rpc.call("call_start", args("p_actor", actor, "p_session", uuid(session, "consultation id"),
+                "p_type", type));
+        String callId = r.path("call_id").asString();
+        String callType = r.path("type").asString();
+        String callerName = r.path("caller_name").asString("");
+        String name = callerName.isBlank() ? "Bên kia" : callerName;
+        push(new Notification(r.path("callee_token").asString(""), "Cuộc gọi đến",
+                name + " đang gọi " + ("VIDEO".equals(callType) ? "video" : "thoại") + " cho bạn",
+                Map.of("type", INCOMING, "callId", callId, "sessionId", r.path("session_id").asString(),
+                        "callType", callType, "callerName", name), CHANNEL), INCOMING);
+        return joinInfo(callId, r.path("session_id").asString(), callType, actor);
+    }
+
+    /** The callee answers, or either side asks again for a token (app restarted, token expired). */
+    public Map<String, Object> join(String actor, String call) {
+        requireConfigured();
+        JsonNode r = rpc.call("call_join", args("p_actor", actor, "p_call", uuid(call, "call id")));
+        return joinInfo(r.path("call_id").asString(), r.path("session_id").asString(), r.path("type").asString(), actor);
+    }
+
+    /** Hang up or decline. Idempotent; the other side gets a data-only push to stop ringing. */
+    public Map<String, Object> end(String actor, String call) {
+        JsonNode r = rpc.call("call_end", args("p_actor", actor, "p_call", uuid(call, "call id")));
+        if (r.path("ended").asBoolean(false)) {
+            push(Notification.dataOnly(r.path("other_token").asString(""),
+                    Map.of("type", ENDED, "callId", r.path("call_id").asString())), ENDED);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("callId", r.path("call_id").asString());
+        out.put("endedAt", r.path("ended_at").asString(null));
+        return out;
+    }
+
+    /**
+     * ZegoCloud's server callback. 401 on a bad signature, before anything is read or written; 2xx for every
+     * verified callback, recorded or not (anything else makes ZegoCloud retry). A database failure is a 5xx on
+     * purpose: then the retry is wanted.
+     */
+    public HttpStatus callback(Map<String, String> fields) {
+        if (!zego.callbackConfigured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "calls not available");
+        if (!ZegoCallback.verify(zego.callbackSecret(), fields, Instant.now())) return HttpStatus.UNAUTHORIZED;
+        Optional<ZegoCallback.Event> event = ZegoCallback.event(fields);
+        event.ifPresent(e -> rpc.call("call_event", args("p_call", e.callId(), "p_user", e.userId(),
+                "p_event", e.kind(), "p_at", e.at() == null ? null : e.at().toString())));
+        return HttpStatus.OK;
+    }
+
+    private Map<String, Object> joinInfo(String callId, String sessionId, String type, String userId) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("callId", callId);
+        out.put("sessionId", sessionId);
+        out.put("type", type);
+        out.put("roomId", callId);
+        out.put("appId", zego.appId());
+        out.put("userId", userId);
+        out.put("token", ZegoToken.forRoom(zego.appId(), zego.serverSecret(), userId, callId));
+        return out;
+    }
+
+    private void requireConfigured() {
+        if (!zego.configured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "calls not available");
+    }
+
+    private void push(Notification n, String type) {
+        if (n.token().isBlank()) return;
+        try {
+            fcm.send(n);
+        } catch (RuntimeException e) {
+            log.warn("[call/push] {} {}", type, e.getClass().getSimpleName());
+        }
+    }
+}

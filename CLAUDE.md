@@ -195,6 +195,82 @@ a food's `citation` verbatim when the reply names that food. `AiService`
 - Known gap: a brand name the model never looked up is not checked —
   `monograph_names()` only has active ingredients.
 
+## Calls in a consultation (DFOI-56 / DFOI-255, ZegoCloud)
+
+**Migration 072 (`072_consultation_calls.sql`, Flutter repo) must run before
+this code is deployed**: it adds `call_records.caller_id` and the four
+service_role functions below. Without it every call endpoint is a 502.
+Before running it, `select session_id from call_records where ended_at is null
+group by 1 having count(*) > 1;` must return 0 rows (072 adds a partial unique
+index on open calls per session).
+
+| Endpoint | Does |
+|---|---|
+| `POST /api/v1/consultations/{id}/calls` `{type: VOICE\|VIDEO}` | `call_start`: participant of an ACTIVE session only (403 otherwise), one open call per session (409). 201 `{callId, sessionId, type, roomId, appId, userId, token}`, then push `INCOMING_CALL` to the other side (channel `calls`, data `callId, sessionId, callType, callerName`). A failed push never fails the call |
+| `POST /api/v1/calls/{callId}/join` | `call_join`: the callee answers, or either side asks for a fresh token. Same body as above. 409 once the call has ended |
+| `POST /api/v1/calls/{callId}/end` | `call_end`: hang up / decline, idempotent. `{callId, endedAt}`; the first end sends a **data-only** `CALL_ENDED` push (`callId`) so a ringing phone stops |
+| `POST /zego/callback` | ZegoCloud's server callback, unauthenticated in `SecurityConfig`, checked by signature |
+
+- Room = call id, ZegoCloud user id = our user uuid. The token is **token04**
+  (`call/ZegoToken`, a port of `ZEGOCLOUD/zego_server_assistant`), one hour,
+  issued for one room (room_id = call id). ZegoCloud enforces that room
+  privilege only if room/stream authentication is enabled for the project
+  (console / ZegoCloud support); until then a token is not a hard per-call limit.
+- **Duration is never the app's word.** `call_event` records each side's
+  room-login callback (`caller_joined_at`, `callee_joined_at`); `connected_at`
+  is the later of the two, set only once **both** exist and only within 90 s of
+  `started_at` — one side alone in the room never counts (but a side that
+  crashed stays in the room until ZegoCloud's heartbeat timeout, so the other
+  side joining inside that window does connect). `ended_at` is the
+  first of a room-logout callback, `/end`, or the consultation leaving ACTIVE
+  (trigger in 072). The app can shorten a call, never lengthen it.
+  `payable_calls` (061) does the rest. The app's 45 s ring timeout is UX only,
+  not a payout control.
+- A call not connected within 90 s counts as closed at `started_at + 90 s`:
+  `/join` answers 409 (`call has ended`) for it, a late login closes it at that
+  time instead of connecting it (a call never connects on a login after 90 s),
+  and `call_start` / `/end` / the session-end trigger stamp that time too. If the
+  login callbacks are delayed more than ~60–90 s, those writers can truncate a
+  real call at `started_at + 90 s` — accepted. (The 409 itself writes nothing — a raise rolls
+  the RPC back — so the next writer persists the close.) A connected call
+  whose logout callbacks are lost stays open until `/end` or the consultation
+  ends, and is then stamped `now()`, so it counts its full length.
+- Callback: `signature == sha1(sort([ZEGO_CALLBACK_SECRET, timestamp, nonce]).join(""))`,
+  lowercase hex, and `timestamp` within 10 minutes (the signature does not cover
+  the body, so a captured one must go stale). Bad → 401, nothing written.
+  Accepts JSON or form posts; JSON values are URL-decoded (form values already
+  are, by the servlet), JSON nulls are skipped. A room id or
+  `user_account` that is not a uuid, or any other event, is answered 200 and
+  ignored. Answers `{"code":0}`.
+- Residual risks, accepted:
+  - The callback signature does not cover the body: a replay within the 10-minute
+    window needs a captured timestamp/nonce/signature triple.
+  - `CALL_ENDED` is pushed only on `/end`. Ends via the logout callback, the
+    session-end trigger or the stale-ring close push nothing, so the app must
+    time out ringing itself.
+  - A logout during a network drop ends the call; this can only shorten it.
+  - A ZegoCloud logout time earlier than an app `/end` now wins (SQL), and a late
+    login callback is still accepted if it is before the end.
+  - **Collusion.** A pharmacist who controls a GOLD patient account (GOLD also
+    covers up to 7 family members via `consultation_covered`, 067) can farm
+    30.000₫ per real ≥ 60 s call with themselves. No per-pair cap yet. Later:
+    cap payable sessions per (pharmacist, patient) pair in
+    `compute_monthly_payouts` (062), and have the admin review the top pairs
+    before `record_payout_paid`. On production `PAYOS_TEST_DIVISOR` and
+    `CONSULTATION_ALLOW_IN_DEV` must be unset, or GOLD is near-free.
+  - A crashed client's logout callback arrives only after ZegoCloud's heartbeat
+    timeout, so a short call can be recorded ~60–90 s long (and become payable);
+    the same applies before connect (see the one-side-alone rule above).
+  - Tokens last one hour and are never renewed (no `renewToken` in the app);
+    what a call longer than that does at expiry is untested.
+- Env: `ZEGO_APP_ID`, `ZEGO_SERVER_SECRET` (32 chars) — without them the call
+  endpoints answer 503 before touching the database. `ZEGO_CALLBACK_SECRET` —
+  without it `/zego/callback` answers 503. `ZEGO_APP_SIGN` exists on Render but
+  is **never read here and never sent to a client**.
+- ZegoCloud console → project → Callback configuration: URL
+  `https://drfamilyoi-backend.onrender.com/zego/callback`, events **room login**
+  and **room logout**. Without them no call ever counts as connected.
+
 ## Rules that outlive the port
 
 - **`users.role` is never written from here** except through
