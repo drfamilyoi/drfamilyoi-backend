@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.jobs.JobRun;
+import com.dfoi.drfamilyoi.jobs.MissedDoseJob;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import org.slf4j.Logger;
@@ -26,8 +27,27 @@ public class JobController {
 
     private final ReminderJob reminders;
 
-    public JobController(ReminderJob reminders) {
+    private final MissedDoseJob missedDoses;
+
+    public JobController(ReminderJob reminders, MissedDoseJob missedDoses) {
         this.reminders = reminders;
+        this.missedDoses = missedDoses;
+    }
+
+    /** DFOI-44: pushes caregivers about doses 30 minutes overdue. pg_cron calls it every 5 minutes. */
+    @PostMapping("/jobs/missed-doses")
+    public ResponseEntity<?> missedDoses(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
+        if (!reminders.cronAuthorised(secret)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        }
+        try {
+            return ResponseEntity.ok(JobRun.run("missed-doses", missedDoses::run));
+        } catch (PostgrestException e) {
+            log.error("[jobs/missed-doses] claim failed: {} {}", e.getCode(), e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
+                    "error", "could not claim missed doses",
+                    "db", Map.of("message", e.getMessage(), "code", e.getCode())));
+        }
     }
 
     @PostMapping("/jobs/reminders")

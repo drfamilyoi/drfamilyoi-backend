@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.jobs.MissedDoseJob;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import org.junit.jupiter.api.Test;
@@ -37,6 +38,8 @@ class JobControllerTest {
     JwtDecoder jwtDecoder;
     @MockitoBean
     ReminderJob job;
+    @MockitoBean
+    MissedDoseJob missed;
 
     @Test
     void refusesWithoutTheSecretAndNeverRuns() throws Exception {
@@ -73,5 +76,31 @@ class JobControllerTest {
                 .andExpect(status().isBadGateway())
                 .andExpect(content().json("{\"error\":\"could not claim reminders\","
                         + "\"db\":{\"code\":\"PGRST202\",\"message\":\"Could not find the function public.claim_due_reminders\"}}"));
+    }
+
+    @Test
+    void missedDosesRefusesWithoutTheSecret() throws Exception {
+        when(job.cronAuthorised(null)).thenReturn(false);
+        mvc.perform(post("/jobs/missed-doses")).andExpect(status().isUnauthorized());
+        verify(missed, never()).run();
+    }
+
+    @Test
+    void missedDosesRunsWithTheSecret() throws Exception {
+        when(job.cronAuthorised("s3cret")).thenReturn(true);
+        when(missed.run()).thenReturn(new MissedDoseJob.Outcome(2, 1, 1, 0));
+        mvc.perform(post("/jobs/missed-doses").header("X-Cron-Secret", "s3cret"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"claimed\":2,\"sent\":1,\"dead\":1,\"failed\":0}"));
+    }
+
+    @Test
+    void missedDosesFailedClaimIs502() throws Exception {
+        when(job.cronAuthorised(anyString())).thenReturn(true);
+        when(missed.run()).thenThrow(new PostgrestException(HttpStatus.NOT_FOUND, "PGRST202", "no function"));
+        mvc.perform(post("/jobs/missed-doses").header("X-Cron-Secret", "s3cret"))
+                .andExpect(status().isBadGateway())
+                .andExpect(content().json("{\"error\":\"could not claim missed doses\","
+                        + "\"db\":{\"code\":\"PGRST202\",\"message\":\"no function\"}}"));
     }
 }
