@@ -116,6 +116,37 @@ class ConsultationWorkspaceControllerTest {
     }
 
     @Test
+    void emrPassesJsonThroughAndKeepsRefusals() throws Exception {
+        db.expect(once(), requestTo(RPC + "consult_emr"))
+                .andExpect(jsonPath("$.p_actor").value(PAT))
+                .andExpect(jsonPath("$.p_session").value(SESSION))
+                .andRespond(withSuccess("{\"patient\":{\"full_name\":\"Lan\"},\"allergies\":[],\"vitals\":[]}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(get("/api/v1/consultations/" + SESSION + "/emr").header("Authorization", as(PAT)))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.patient.full_name").value("Lan"));
+
+        db.reset();
+        db.expect(once(), requestTo(RPC + "consult_emr"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"forbidden: session is not active\"}"));
+        mvc.perform(get("/api/v1/consultations/" + SESSION + "/emr").header("Authorization", as(PAT)))
+                .andExpect(status().isForbidden());
+
+        db.reset();
+        db.expect(once(), requestTo(RPC + "consult_emr"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"not found: session\"}"));
+        mvc.perform(get("/api/v1/consultations/" + SESSION + "/emr").header("Authorization", as(PAT)))
+                .andExpect(status().isNotFound());
+
+        db.reset();
+        mvc.perform(get("/api/v1/consultations/not-a-uuid/emr").header("Authorization", as(PAT)))
+                .andExpect(status().isBadRequest());
+        db.verify();
+    }
+
+    @Test
     void badIdsNeverReachTheDatabase() throws Exception {
         mvc.perform(post("/api/v1/consultations/not-a-uuid/end").header("Authorization", as(PAT)))
                 .andExpect(status().isBadRequest());

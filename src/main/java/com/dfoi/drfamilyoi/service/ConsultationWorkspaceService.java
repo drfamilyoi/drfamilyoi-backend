@@ -67,6 +67,11 @@ public class ConsultationWorkspaceService {
                 "p_content", content));
     }
 
+    /** DFOI-242: the patient's EMR for the session's pharmacist; migration 071 checks and logs. */
+    public JsonNode emr(String actor, String session) {
+        return rpc.call("consult_emr", args("p_actor", actor, "p_session", uuid(session, "consultation id")));
+    }
+
     public JsonNode reviews(String actor, int page, int size) {
         if (page < 0 || page > 10000 || size < 1 || size > 50) throw HttpError.badRequest("page 0..10000, size 1..50");
         return rpc.call("pharmacist_reviews", args("p_actor", actor, "p_limit", size, "p_offset", page * size));
