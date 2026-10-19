@@ -33,6 +33,7 @@ class ConsultationDecisionControllerTest {
     @MockitoBean ConsultationRepository repository;
     @MockitoBean ConsultationEligibility eligibility;
     @MockitoBean ConsultationNotificationService notifications;
+    @MockitoBean ConsultationCoverageService coverage;
     @BeforeEach void setup() {
         // Deliberately wrong editable role metadata: actor is verified subject, DB decides role/status.
         when(decoder.decode("pharmacist")).thenReturn(Jwt.withTokenValue("pharmacist").header("alg","RS256")
