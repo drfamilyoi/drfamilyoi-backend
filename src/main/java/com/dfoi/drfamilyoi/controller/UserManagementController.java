@@ -8,10 +8,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
 
@@ -45,6 +42,26 @@ public class UserManagementController {
             @PathVariable String id) {
         checkAdminRole(jwt);
         return userManagement.getPatientDetail(id);
+    }
+
+    @Operation(summary = "Cấm tài khoản người dùng PATIENT (UC-81)")
+    @PostMapping("/admin/users/{id}/ban")
+    public Map<String, Object> banUser(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id,
+            @RequestBody(required = false) Map<String, String> body) {
+        checkAdminRole(jwt);
+        String reason = body != null ? body.get("reason") : null;
+        return userManagement.banUser(jwt.getSubject(), id, reason);
+    }
+
+    @Operation(summary = "Gỡ cấm tài khoản người dùng PATIENT (UC-81)")
+    @PostMapping("/admin/users/{id}/unban")
+    public Map<String, Object> unbanUser(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id) {
+        checkAdminRole(jwt);
+        return userManagement.unbanUser(jwt.getSubject(), id);
     }
 
     private void checkAdminRole(Jwt jwt) {

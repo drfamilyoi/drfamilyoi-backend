@@ -45,7 +45,8 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http,
+                                           org.springframework.beans.factory.ObjectProvider<BannedUserFilter> bannedFilterProvider) throws Exception {
         AuthenticationEntryPoint unauthorized = SecurityConfig::unauthorized;
         http
                 .csrf(csrf -> csrf.disable())
@@ -71,7 +72,30 @@ public class SecurityConfig {
                         .authenticationEntryPoint(unauthorized)
                 )
                 .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized));
+
+        BannedUserFilter bannedFilter = bannedFilterProvider.getIfAvailable();
+        if (bannedFilter != null) {
+            http.addFilterAfter(bannedFilter, org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter.class);
+        }
+
         return http.build();
+    }
+
+    /**
+     * Ngăn Spring Boot tự động đăng ký BannedUserFilter vào root servlet filter chain
+     * (để filter chỉ chạy bên trong Spring Security sau BearerTokenAuthenticationFilter).
+     */
+    @Bean
+    public org.springframework.boot.web.servlet.FilterRegistrationBean<BannedUserFilter> bannedUserFilterRegistration(
+            org.springframework.beans.factory.ObjectProvider<BannedUserFilter> filterProvider) {
+        BannedUserFilter filter = filterProvider.getIfAvailable();
+        if (filter == null) {
+            return null;
+        }
+        org.springframework.boot.web.servlet.FilterRegistrationBean<BannedUserFilter> registration =
+                new org.springframework.boot.web.servlet.FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
     }
 
     /**
