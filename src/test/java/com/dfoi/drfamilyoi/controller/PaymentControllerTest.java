@@ -444,4 +444,29 @@ class PaymentControllerTest {
                 .andExpect(jsonPath("$.packages[0]").value("Gold Health"));
         db.verify();
     }
+
+    @Test
+    void expiryJobWithAWrongSecretIs401() throws Exception {
+        mvc.perform(post("/jobs/subscriptions/expiry").header("X-Cron-Secret", "nope")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void cancelWithANonStringReasonIs400() throws Exception {
+        for (String body : new String[]{"{\"reason\":{\"a\":1}}", "{\"reason\":5}"}) {
+            mvc.perform(post("/subscriptions/cancel").header("Authorization", signedIn())
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void cancelWithNothingActiveIs409() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/cancel_subscription"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"conflict: no active subscription\"}"));
+        mvc.perform(post("/subscriptions/cancel").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isConflict());
+        db.verify();
+    }
 }

@@ -64,10 +64,10 @@ public class SubscriptionLifecycle {
 
     /** {@code POST /subscriptions/cancel}: immediate, no refund (DFOI-295 D4). */
     public Map<String, Object> cancel(String userId, String reason) {
-        if (reason != null && reason.length() > 500) throw HttpError.badRequest("reason too long");
+        if (reason != null && reason.codePointCount(0, reason.length()) > 500) throw HttpError.badRequest("reason too long");
         JsonNode r = cancelRpc(userId, reason, false);
         push(r.path("token").asString(""),
-                "Đã huỷ gói " + r.path("subscriptions").path(0).path("packageName").asString(""),
+                "Đã huỷ gói " + String.join(", ", new java.util.LinkedHashSet<>(texts(r.path("subscriptions"), "packageName"))),
                 "Bạn đang dùng gói Miễn phí từ hôm nay. Gói đã huỷ không được hoàn tiền.",
                 Map.of("type", CANCELLED), SubscriptionService.CHANNEL);
         notifyBookings(r.path("bookings"));
@@ -140,10 +140,12 @@ public class SubscriptionLifecycle {
     }
 
     private JsonNode rpc(String function, Map<String, Object> args) {
-        return supabase.asAdmin().post()
+        JsonNode body = supabase.asAdmin().post()
                 .uri("/rest/v1/rpc/" + function)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(args)
                 .retrieve().body(JsonNode.class);
+        if (body == null) throw new IllegalStateException(function + " returned no body");
+        return body;
     }
 }

@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.SubscriptionLifecycle;
@@ -85,6 +86,7 @@ public class PaymentController {
     @PostMapping("/subscriptions/cancel")
     public Map<String, Object> cancel(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) Map<String, Object> body) {
         Object reason = body == null ? null : body.get("reason");
+        if (reason != null && !(reason instanceof String)) throw HttpError.badRequest("reason must be a string");
         return lifecycle.cancel(jwt.getSubject(), reason == null ? null : reason.toString());
     }
 

@@ -103,6 +103,11 @@ class SubscriptionLifecycleTest {
         ArgumentCaptor<Notification> n = ArgumentCaptor.forClass(Notification.class);
         verify(fcm, times(3)).send(n.capture());
         assertEquals("Đã huỷ gói Gold Health", n.getAllValues().get(0).title());
+        assertEquals("tok-p", n.getAllValues().get(1).token());
+        assertEquals("bookings", n.getAllValues().get(1).channel());
+        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1"), n.getAllValues().get(1).data());
+        assertEquals("tok-ph", n.getAllValues().get(2).token());
+        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1"), n.getAllValues().get(2).data());
         assertEquals(Map.of("type", "SUBSCRIPTION_CANCELLED"), n.getAllValues().get(0).data());
     }
 
@@ -121,5 +126,47 @@ class SubscriptionLifecycleTest {
         HttpError e = assertThrows(HttpError.class, () -> lifecycle.cancel("U", "x".repeat(501)));
         assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
         db.verify(); // no request expected, none made
+    }
+
+    @Test
+    void aFailingPushAfterTheCancelCommittedStillReturnsTheImpact() {
+        when(fcm.send(any())).thenThrow(new RuntimeException("fcm down"));
+        db.expect(requestTo(RPC + "cancel_subscription"))
+                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gold Health\"}],\"lockedMembers\":[],"
+                        + "\"frozenGroups\":[],\"bookings\":[" + BOOKING + "],\"token\":\"tok-u\"}", MediaType.APPLICATION_JSON));
+        Map<String, Object> out = lifecycle.cancel("U", null);
+        assertEquals(List.of("Gold Health"), out.get("packages"));
+        assertEquals(1, out.get("bookingsCancelled"));
+    }
+
+    @Test
+    void cancelTitleJoinsDistinctPackageNames() {
+        db.expect(requestTo(RPC + "cancel_subscription"))
+                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gia đình\"},{\"packageName\":\"Gold Health\"},"
+                        + "{\"packageName\":\"Gold Health\"}],\"lockedMembers\":[],\"frozenGroups\":[],\"bookings\":[],"
+                        + "\"token\":\"tok-u\"}", MediaType.APPLICATION_JSON));
+        lifecycle.cancel("U", null);
+        ArgumentCaptor<Notification> n = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(n.capture());
+        assertEquals("Đã huỷ gói Gia đình, Gold Health", n.getValue().title());
+    }
+
+    @Test
+    void anInvalidErrorFromTheDatabaseIs400() {
+        db.expect(requestTo(RPC + "cancel_subscription")).andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"code\":\"P0001\",\"message\":\"invalid: reason too long\"}"));
+        HttpError e = assertThrows(HttpError.class, () -> lifecycle.cancel("U", "x"));
+        assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+    }
+
+    @Test
+    void aBlankTokenIsNotCountedAsNotified() {
+        db.expect(requestTo(RPC + "claim_subscription_expiries"))
+                .andRespond(withSuccess("{\"expired\":[{\"userId\":\"U\",\"packageName\":\"Gold Health\","
+                        + "\"currentName\":\"Miễn phí\",\"token\":\"  \"},{\"userId\":\"V\",\"packageName\":\"Gia đình\","
+                        + "\"currentName\":\"Miễn phí\",\"token\":null}],\"bookings\":[]}", MediaType.APPLICATION_JSON));
+        assertEquals(Map.of("expired", 2, "notified", 0, "bookingsCancelled", 0), lifecycle.expire());
+        verify(fcm, never()).send(any());
     }
 }
