@@ -4,8 +4,9 @@ spring:
   config:
     # Local runs read the ignored ./.env. On Render, a Secret File named .env
     # is mounted at /etc/secrets/.env (the image runs from /, not the repo).
-    # Plain KEY=value lines, no quotes. Real environment variables win over both.
-    import: optional:file:.env[.properties],optional:file:/etc/secrets/.env[.properties]
+    # Preserve JSON/PEM backslashes; Java .properties parsing corrupts Firebase keys.
+    # One KEY=value per line; optional matching quotes. Real environment variables win.
+    import: optional:file:.env[.env],optional:file:/etc/secrets/.env[.env]
   servlet:
     multipart:
       max-file-size: 5MB

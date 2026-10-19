@@ -5,12 +5,15 @@ import com.dfoi.drfamilyoi.consultation.ConsultationRepository;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import org.springframework.stereotype.Service;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 import java.util.Map;
 import java.util.UUID;
 
 @Service
 public class ConsultationNotificationService {
+    private static final Logger log = LoggerFactory.getLogger(ConsultationNotificationService.class);
     public static final String CHANNEL = "consultation_requests";
     private final ConsultationRepository repository;
     private final FcmClient fcm;
@@ -20,7 +23,9 @@ public class ConsultationNotificationService {
     /** Durable request/transition success never depends on provider or outbox delivery success. */
     public void trySession(UUID session) {
         try { deliver(Map.of("sessionId", session, "limit", 4)); }
-        catch (RuntimeException ignored) { /* leased events become retryable after 2 minutes */ }
+        catch (RuntimeException failure) {
+            log.warn("Consultation notification attempt deferred: {}", failure.getClass().getSimpleName());
+        }
     }
     /** External infrastructure must trigger this endpoint; there is deliberately no in-process timer. */
     public Map<String, Integer> sweep() {
@@ -54,7 +59,10 @@ public class ConsultationNotificationService {
                                 "route_id", event.path("routeId").asString()), CHANNEL));
                 ack(event, sent ? "SENT" : "DEAD_TOKEN");
                 if (sent) delivered++;
-            } catch (RuntimeException ignored) { /* Do not log tokens, provider bodies or health data. Retry lease. */ }
+            } catch (RuntimeException failure) {
+                // Never log exception messages, tokens, provider bodies or request text.
+                log.warn("Consultation notification delivery deferred: {}", failure.getClass().getSimpleName());
+            }
         }
         return delivered;
     }
