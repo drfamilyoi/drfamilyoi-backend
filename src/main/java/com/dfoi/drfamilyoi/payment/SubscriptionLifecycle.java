@@ -109,13 +109,12 @@ public class SubscriptionLifecycle {
         for (JsonNode b : bookings) {
             String id = b.path("bookingId").asString("");
             String time = time(b.path("startsAt").asString(null));
-            Map<String, String> data = Map.of("type", BOOKING_CANCELLED, "bookingId", id);
             push(b.path("patientToken").asString(""), "Lịch hẹn đã bị huỷ",
                     b.path("pharmacistName").asString("Dược sĩ") + " · " + time + " · Gói Gold đã kết thúc",
-                    data, BOOKINGS_CHANNEL);
+                    Map.of("type", BOOKING_CANCELLED, "bookingId", id, "role", "PATIENT"), BOOKINGS_CHANNEL);
             push(b.path("pharmacistToken").asString(""), "Lịch hẹn đã bị huỷ",
                     b.path("patientName").asString("Bệnh nhân") + " · " + time + " · bệnh nhân không còn gói Gold",
-                    data, BOOKINGS_CHANNEL);
+                    Map.of("type", BOOKING_CANCELLED, "bookingId", id, "role", "PHARMACIST"), BOOKINGS_CHANNEL);
         }
         return bookings.size();
     }

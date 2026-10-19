@@ -74,7 +74,8 @@ class SubscriptionLifecycleTest {
         assertEquals("DS Mai · 09:00 20/10 · Gói Gold đã kết thúc", sent.get(1).body());
         assertEquals("tok-ph", sent.get(2).token());
         assertEquals("Bà Lan · 09:00 20/10 · bệnh nhân không còn gói Gold", sent.get(2).body());
-        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1"), sent.get(2).data());
+        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1", "role", "PHARMACIST"), sent.get(2).data());
+        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1", "role", "PATIENT"), sent.get(1).data());
         assertEquals("bookings", sent.get(2).channel());
         db.verify();
     }
@@ -105,9 +106,9 @@ class SubscriptionLifecycleTest {
         assertEquals("Đã huỷ gói Gold Health", n.getAllValues().get(0).title());
         assertEquals("tok-p", n.getAllValues().get(1).token());
         assertEquals("bookings", n.getAllValues().get(1).channel());
-        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1"), n.getAllValues().get(1).data());
+        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1", "role", "PATIENT"), n.getAllValues().get(1).data());
         assertEquals("tok-ph", n.getAllValues().get(2).token());
-        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1"), n.getAllValues().get(2).data());
+        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1", "role", "PHARMACIST"), n.getAllValues().get(2).data());
         assertEquals(Map.of("type", "SUBSCRIPTION_CANCELLED"), n.getAllValues().get(0).data());
     }
 
