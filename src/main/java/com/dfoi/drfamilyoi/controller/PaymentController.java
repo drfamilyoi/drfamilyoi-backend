@@ -2,6 +2,7 @@ package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
+import com.dfoi.drfamilyoi.payment.SubscriptionLifecycle;
 import com.dfoi.drfamilyoi.payment.SubscriptionService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
@@ -34,10 +35,12 @@ public class PaymentController {
     private static final Pattern IP = Pattern.compile("[0-9a-fA-F:.]{3,45}");
 
     private final SubscriptionService subscriptions;
+    private final SubscriptionLifecycle lifecycle;
     private final ReminderJob jobs;
 
-    public PaymentController(SubscriptionService subscriptions, ReminderJob jobs) {
+    public PaymentController(SubscriptionService subscriptions, SubscriptionLifecycle lifecycle, ReminderJob jobs) {
         this.subscriptions = subscriptions;
+        this.lifecycle = lifecycle;
         this.jobs = jobs;
     }
 
@@ -70,6 +73,28 @@ public class PaymentController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
         }
         return ResponseEntity.ok(JobRun.run("payments-reconcile", subscriptions::reconcile));
+    }
+
+    /** DFOI-295: what cancelling would do (groups frozen, members locked, bookings cancelled). Changes nothing. */
+    @GetMapping("/subscriptions/cancel-preview")
+    public Map<String, Object> cancelPreview(@AuthenticationPrincipal Jwt jwt) {
+        return lifecycle.preview(jwt.getSubject());
+    }
+
+    /** DFOI-295: {@code {"reason": "…"}} (optional). Immediate, no refund; 409 when nothing is active. */
+    @PostMapping("/subscriptions/cancel")
+    public Map<String, Object> cancel(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) Map<String, Object> body) {
+        Object reason = body == null ? null : body.get("reason");
+        return lifecycle.cancel(jwt.getSubject(), reason == null ? null : reason.toString());
+    }
+
+    /** DFOI-233, pg_cron every 5 minutes: tell downgraded users once, cancel bookings no longer covered. */
+    @PostMapping("/jobs/subscriptions/expiry")
+    public ResponseEntity<?> expiry(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
+        if (!jobs.cronAuthorised(secret)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        }
+        return ResponseEntity.ok(JobRun.run("subscriptions-expiry", lifecycle::expire));
     }
 
     /** Where every gateway sends the user back. Never proof of payment: the app asks {@code /payments/{id}}. */

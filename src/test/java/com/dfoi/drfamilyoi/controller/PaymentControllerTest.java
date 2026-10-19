@@ -9,6 +9,7 @@ import com.dfoi.drfamilyoi.payment.Gateways;
 import com.dfoi.drfamilyoi.payment.InvalidCallbackException;
 import com.dfoi.drfamilyoi.payment.PaymentGateway;
 import com.dfoi.drfamilyoi.payment.PaymentProperties;
+import com.dfoi.drfamilyoi.payment.SubscriptionLifecycle;
 import com.dfoi.drfamilyoi.payment.SubscriptionService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
@@ -65,7 +66,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * scripted PostgREST. The gateway itself is a mock; its signing is PaymentGatewaysTest's job.
  */
 @WebMvcTest(PaymentController.class)
-@Import({SecurityConfig.class, SubscriptionService.class})
+@Import({SecurityConfig.class, SubscriptionService.class, SubscriptionLifecycle.class})
 @EnableConfigurationProperties(PaymentProperties.class)
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
@@ -405,6 +406,42 @@ class PaymentControllerTest {
         mvc.perform(get("/payments/return").param("vnp_ResponseCode", "00"))
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("quay lại ứng dụng")));
+        db.verify();
+    }
+
+    // ---- DFOI-233 / DFOI-295 ---------------------------------------------------------------------
+
+    @Test
+    void expiryJobNeedsTheCronSecret() throws Exception {
+        mvc.perform(post("/jobs/subscriptions/expiry")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void expiryJobRunsTheClaim() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/claim_subscription_expiries"))
+                .andRespond(withSuccess("{\"expired\":[],\"bookings\":[]}", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/jobs/subscriptions/expiry").header("X-Cron-Secret", "s3cret"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.expired").value(0));
+        db.verify();
+    }
+
+    @Test
+    void cancelPreviewNeedsALogin() throws Exception {
+        mvc.perform(get("/subscriptions/cancel-preview")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void cancelSendsTheReasonAsTyped() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/cancel_subscription"))
+                .andExpect(MockRestRequestMatchers.content().json(
+                        "{\"p_user\":\"" + USER + "\",\"p_reason\":\"Đổi ý\",\"p_dry_run\":false}"))
+                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gold Health\"}],\"lockedMembers\":[],"
+                        + "\"frozenGroups\":[],\"bookings\":[],\"token\":null}", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/subscriptions/cancel").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Đổi ý\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.packages[0]").value("Gold Health"));
         db.verify();
     }
 }
