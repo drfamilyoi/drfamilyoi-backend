@@ -26,6 +26,11 @@ public class ConsultationController {
             @RequestParam(required=false) String afterId) {
         return ApiResponse.of(0, "OK", service.directory(jwt, limit, afterId));
     }
+    @GetMapping("/pharmacists/{id}")
+    public ApiResponse pharmacistProfile(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+            @RequestParam(defaultValue="0") int offset) {
+        return ApiResponse.of(0, "OK", service.pharmacistProfile(jwt, id, offset));
+    }
     @GetMapping
     public ApiResponse list(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue="20") int limit,
             @RequestParam(required=false) String afterId, @RequestParam(required=false) String status) {

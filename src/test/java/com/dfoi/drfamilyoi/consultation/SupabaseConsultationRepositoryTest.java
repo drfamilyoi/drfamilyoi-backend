@@ -15,6 +15,16 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 /** HTTP is intercepted by MockRestServiceServer: no real socket, Supabase or auth fetch. */
 class SupabaseConsultationRepositoryTest {
+    @Test void customerProfileUsesOnlyDedicatedRestrictedRpc() {
+        RestClient.Builder builder=RestClient.builder().baseUrl("https://unused.invalid");
+        MockRestServiceServer server=MockRestServiceServer.bindTo(builder).build();
+        var clients=mock(SupabaseClients.class); when(clients.asAdmin()).thenReturn(builder.build());
+        server.expect(requestTo("https://unused.invalid/rest/v1/rpc/consultation_profile_api"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"code\":0,\"data\":{}}",MediaType.APPLICATION_JSON));
+        assertEquals(0,new SupabaseConsultationRepository(clients).call("profile",UUID.randomUUID(),Map.of()).path("code").asInt());
+        server.verify();
+    }
     @Test void chatOperationsUseOnlyNarrowChatRpc() {
         RestClient.Builder builder=RestClient.builder().baseUrl("https://unused.invalid");
         MockRestServiceServer server=MockRestServiceServer.bindTo(builder).build();
