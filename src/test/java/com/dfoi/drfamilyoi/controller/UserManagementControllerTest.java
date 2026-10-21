@@ -36,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(UserManagementController.class)
-@Import({SecurityConfig.class, UserManagementService.class, BannedUserFilter.class})
+@Import({SecurityConfig.class, UserManagementService.class})
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",
