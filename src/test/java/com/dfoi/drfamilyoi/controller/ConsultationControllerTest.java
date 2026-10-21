@@ -4,6 +4,7 @@ import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.*;
 import com.dfoi.drfamilyoi.service.ConsultationNotificationService;
 import com.dfoi.drfamilyoi.service.ConsultationRequestService;
+import com.dfoi.drfamilyoi.service.ConsultationCoverageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +38,7 @@ class ConsultationControllerTest {
     @MockitoBean ConsultationRepository repository;
     @MockitoBean ConsultationEligibility eligibility;
     @MockitoBean ConsultationNotificationService notifications;
+    @MockitoBean ConsultationCoverageService coverage;
     @BeforeEach void setup() {
         when(decoder.decode("patient")).thenReturn(Jwt.withTokenValue("patient").header("alg","RS256")
                 .subject(PATIENT.toString()).build());
