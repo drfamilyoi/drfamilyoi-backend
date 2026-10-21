@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.dto.response;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** Explicit API DTOs; never serialize database rows or notification tokens. */
@@ -10,7 +11,12 @@ public final class ConsultationDtos {
     private ConsultationDtos() { }
     public enum Status { PENDING, ACTIVE, REJECTED, CANCELLED, EXPIRED, COMPLETED }
     public record Pharmacist(UUID id, String name, List<String> specialties, BigDecimal rating,
-                             int ratingCount, boolean onDuty) { }
+                             int ratingCount, boolean onDuty, Integer yearsExperience) { }
+    public record PublicReview(int rating, String feedback, Instant ratedAt) { }
+    public record PublicPharmacistProfile(UUID id, String name, String avatarUrl, String bio,
+            String workplace, List<String> specialties, List<String> languages, Integer yearsExperience,
+            boolean onDuty, BigDecimal rating, long ratingCount, Map<String, Long> histogram,
+            List<PublicReview> reviews, Integer nextOffset) { }
     public record Session(UUID id, UUID patientId, UUID pharmacistId, String patientName, String pharmacistName,
                           String topic, String requestNote, Status status, Instant createdAt, Instant acceptedAt,
                           Instant endedAt, UUID endedBy, UUID cancelledBy, Instant expiresAt) { }

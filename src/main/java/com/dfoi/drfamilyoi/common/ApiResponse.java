@@ -2,7 +2,6 @@ package com.dfoi.drfamilyoi.common;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.Instant;
@@ -11,13 +10,15 @@ import java.time.format.DateTimeFormatter;
 
 @Getter
 @Setter
-@NoArgsConstructor
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public class ApiResponse {
     private int code;
     private String message;
     private Object data;
     private String timestamp;
+
+    public ApiResponse() {
+    }
 
     public ApiResponse(int code, String message, Object data, String timestamp) {
         this.code = code;

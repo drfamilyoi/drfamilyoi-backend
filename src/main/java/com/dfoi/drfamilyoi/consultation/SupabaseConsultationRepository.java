@@ -19,7 +19,7 @@ public class SupabaseConsultationRepository implements ConsultationRepository {
     public SupabaseConsultationRepository(SupabaseClients clients) { this.clients = clients; }
 
     @Override public JsonNode call(String operation, UUID actor, Map<String, Object> arguments) {
-        if (!OPERATIONS.contains(operation) && !CHAT_OPERATIONS.contains(operation))
+        if (!OPERATIONS.contains(operation) && !CHAT_OPERATIONS.contains(operation) && !"profile".equals(operation))
             throw new IllegalArgumentException("unsupported consultation operation");
         Map<String, Object> body = new HashMap<>();
         body.put("p_operation", operation);
@@ -28,7 +28,8 @@ public class SupabaseConsultationRepository implements ConsultationRepository {
         // Explicit exception to ordinary asUser forwarding: migration 063 exposes only this
         // service_role-only RPC, with actor/ownership checks inside one database transaction.
         // No generic table query or caller-controlled RPC name is available through this port.
-        String rpc = CHAT_OPERATIONS.contains(operation) ? "consultation_chat_api" : "consultation_request_api";
+        String rpc = "profile".equals(operation) ? "consultation_profile_api"
+                : CHAT_OPERATIONS.contains(operation) ? "consultation_chat_api" : "consultation_request_api";
         return clients.asAdmin().post().uri("/rest/v1/rpc/" + rpc)
                 .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
     }

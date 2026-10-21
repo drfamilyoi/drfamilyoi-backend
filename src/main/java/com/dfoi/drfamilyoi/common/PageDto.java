@@ -1,14 +1,12 @@
 package com.dfoi.drfamilyoi.common;
 
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.util.List;
 
 @Getter
 @Setter
-@NoArgsConstructor
 public class PageDto {
     private int size;
     private int number;
@@ -17,6 +15,9 @@ public class PageDto {
     private boolean first;
     private boolean last;
     private List<?> content;
+
+    public PageDto() {
+    }
 
     public PageDto(int size, int number, int totalPages, long totalElements,
                    boolean first, boolean last, List<?> content) {
