@@ -24,7 +24,10 @@ import java.nio.charset.StandardCharsets;
  *   <li>{@link #asAdmin()} is {@code service_role} and bypasses RLS completely.
  *       It is only for operations that act as the system: payment webhooks, the
  *       reminder cron, the pharmacist-role flip, and private temporary-report
- *       storage/cleanup. If you are reaching for it
+ *       storage/cleanup, plus the narrow consultation eligibility metadata reads
+ *       derived from a verified actor and trusted family links (DFOI-301). Those
+ *       reads reconcile with consultation_covered and never return Host rows.
+ *       If you are reaching for it
  *       because a user query came back empty, stop — an empty result is usually
  *       RLS telling the truth (or one of the tables that still has RLS on with
  *       zero policies; check {@code pg_policies} first).</li>

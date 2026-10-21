@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.common.ApiResponse;
 import com.dfoi.drfamilyoi.dto.request.ConsultationRequest;
 import com.dfoi.drfamilyoi.service.ConsultationRequestService;
+import com.dfoi.drfamilyoi.service.ConsultationCoverageService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -12,11 +13,23 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/consultations")
 public class ConsultationController {
     private final ConsultationRequestService service;
-    public ConsultationController(ConsultationRequestService service) { this.service = service; }
+    private final ConsultationCoverageService coverage;
+    public ConsultationController(ConsultationRequestService service, ConsultationCoverageService coverage) {
+        this.service = service; this.coverage = coverage;
+    }
+    @GetMapping("/eligibility")
+    public ApiResponse eligibility(@AuthenticationPrincipal Jwt jwt) {
+        return ApiResponse.of(0, "OK", coverage.eligibility(jwt));
+    }
     @GetMapping("/pharmacists")
     public ApiResponse directory(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue="20") int limit,
             @RequestParam(required=false) String afterId) {
         return ApiResponse.of(0, "OK", service.directory(jwt, limit, afterId));
+    }
+    @GetMapping("/pharmacists/{id}")
+    public ApiResponse pharmacistProfile(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+            @RequestParam(defaultValue="0") int offset) {
+        return ApiResponse.of(0, "OK", service.pharmacistProfile(jwt, id, offset));
     }
     @GetMapping
     public ApiResponse list(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue="20") int limit,

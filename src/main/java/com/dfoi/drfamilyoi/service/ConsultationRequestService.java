@@ -26,6 +26,11 @@ public class ConsultationRequestService {
     public Directory directory(Jwt jwt, int limit, String afterId) {
         return convert(call("directory", actor(jwt), page(limit, afterId)), Directory.class);
     }
+    public PublicPharmacistProfile pharmacistProfile(Jwt jwt, String id, int offset) {
+        if (offset < 0 || offset > 10000) throw invalid("invalid review offset");
+        return convert(call("profile", actor(jwt), Map.of("id", uuid(id), "offset", offset)),
+                PublicPharmacistProfile.class);
+    }
     public Sessions list(Jwt jwt, int limit, String afterId, String status) {
         Map<String, Object> args = page(limit, afterId);
         if (status != null) {

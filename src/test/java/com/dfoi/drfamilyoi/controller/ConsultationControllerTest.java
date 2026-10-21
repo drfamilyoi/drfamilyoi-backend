@@ -4,6 +4,7 @@ import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.*;
 import com.dfoi.drfamilyoi.service.ConsultationNotificationService;
 import com.dfoi.drfamilyoi.service.ConsultationRequestService;
+import com.dfoi.drfamilyoi.service.ConsultationCoverageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +38,7 @@ class ConsultationControllerTest {
     @MockitoBean ConsultationRepository repository;
     @MockitoBean ConsultationEligibility eligibility;
     @MockitoBean ConsultationNotificationService notifications;
+    @MockitoBean ConsultationCoverageService coverage;
     @BeforeEach void setup() {
         when(decoder.decode("patient")).thenReturn(Jwt.withTokenValue("patient").header("alg","RS256")
                 .subject(PATIENT.toString()).build());
@@ -66,11 +68,36 @@ class ConsultationControllerTest {
     }
     @Test void directoryKeepsOffDutyAndExplicitFields() throws Exception {
         success("directory",Map.of("items",List.of(Map.of("id",PHARMACIST,"name","Test pharmacist",
-                "specialties",List.of("Medication"),"rating",4.5,"ratingCount",2,"onDuty",false)),"serverNow",CREATED));
+                "specialties",List.of("Medication"),"rating",4.5,"ratingCount",2,"onDuty",false,"yearsExperience",6)),"serverNow",CREATED));
         mvc.perform(get("/api/v1/consultations/pharmacists").header("Authorization","Bearer patient"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].onDuty").value(false))
                 .andExpect(jsonPath("$.data.items[0].rating").value(4.5))
+                .andExpect(jsonPath("$.data.items[0].yearsExperience").value(6))
                 .andExpect(jsonPath("$.data.items[0].token").doesNotExist());
+    }
+    @Test void customerProfileIncludesAnonymousReviewsAndBindsVerifiedActor() throws Exception {
+        Map<String,Object> profile = new HashMap<>();
+        profile.put("id",PHARMACIST); profile.put("name","Public pharmacist");
+        profile.put("specialties",List.of("Clinical")); profile.put("languages",List.of("Vietnamese"));
+        profile.put("yearsExperience",6); profile.put("rating",4.5); profile.put("ratingCount",2);
+        profile.put("onDuty",true); profile.put("histogram",Map.of("5",1,"4",1));
+        profile.put("reviews",List.of(Map.of("rating",5,"feedback","Helpful advice","ratedAt",CREATED)));
+        success("profile",profile);
+        mvc.perform(get("/api/v1/consultations/pharmacists/"+PHARMACIST).param("offset","20")
+                .header("Authorization","Bearer patient")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.name").value("Public pharmacist"))
+                .andExpect(jsonPath("$.data.reviews[0].feedback").value("Helpful advice"))
+                .andExpect(jsonPath("$.data.reviews[0].patientId").doesNotExist())
+                .andExpect(jsonPath("$.data.reviews[0].sessionId").doesNotExist());
+        verify(repository).call("profile",PATIENT,Map.of("id",PHARMACIST,"offset",20));
+    }
+    @Test void customerProfileRejectsAnonymousAndInvalidParameters() throws Exception {
+        mvc.perform(get("/api/v1/consultations/pharmacists/"+PHARMACIST)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/consultations/pharmacists/bad").header("Authorization","Bearer patient"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/consultations/pharmacists/"+PHARMACIST).param("offset","-1")
+                .header("Authorization","Bearer patient")).andExpect(status().isBadRequest());
+        verifyNoInteractions(repository);
     }
     @Test void createDerivesActorAndSavesBeforeNotification() throws Exception {
         success("create",detail("PENDING",CREATED));
