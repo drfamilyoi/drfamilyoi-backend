@@ -72,13 +72,11 @@ public class CallService {
         return joinInfo(r.path("call_id").asString(), r.path("session_id").asString(), r.path("type").asString(), actor);
     }
 
-    /** Hang up or decline. Idempotent; the other side gets a data-only push to stop ringing. */
+    /** Hang up or decline. Idempotent; the other side gets a data-only push to stop ringing, unless already told. */
     public Map<String, Object> end(String actor, String call) {
-        JsonNode r = rpc.call("call_end", args("p_actor", actor, "p_call", uuid(call, "call id")));
-        if (r.path("ended").asBoolean(false)) {
-            push(Notification.dataOnly(r.path("other_token").asString(""),
-                    Map.of("type", ENDED, "callId", r.path("call_id").asString())), ENDED);
-        }
+        String callId = uuid(call, "call id");
+        JsonNode r = rpc.call("call_end", args("p_actor", actor, "p_call", callId));
+        pushEnded(r, callId);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("callId", r.path("call_id").asString());
         out.put("endedAt", r.path("ended_at").asString(null));
@@ -94,9 +92,19 @@ public class CallService {
         if (!zego.callbackConfigured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "calls not available");
         if (!ZegoCallback.verify(zego.callbackSecret(), fields, Instant.now())) return HttpStatus.UNAUTHORIZED;
         Optional<ZegoCallback.Event> event = ZegoCallback.event(fields);
-        event.ifPresent(e -> rpc.call("call_event", args("p_call", e.callId(), "p_user", e.userId(),
-                "p_event", e.kind(), "p_at", e.at() == null ? null : e.at().toString())));
+        event.ifPresent(e -> pushEnded(rpc.call("call_event", args("p_call", e.callId(), "p_user", e.userId(),
+                "p_event", e.kind(), "p_at", e.at() == null ? null : e.at().toString())), e.callId()));
         return HttpStatus.OK;
+    }
+
+    /**
+     * {@code other_token} is present only for whichever of {@code call_end} / a room-logout callback claimed
+     * {@code end_notified_at} first (migration 074), so the other side hears {@code CALL_ENDED} exactly once
+     * however the two race (DFOI-306).
+     */
+    private void pushEnded(JsonNode r, String callId) {
+        if (r == null) return;
+        push(Notification.dataOnly(r.path("other_token").asString(""), Map.of("type", ENDED, "callId", callId)), ENDED);
     }
 
     private Map<String, Object> joinInfo(String callId, String sessionId, String type, String userId) {

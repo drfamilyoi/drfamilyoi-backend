@@ -1,17 +1,27 @@
 package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.call.ZegoCallback;
 import com.dfoi.drfamilyoi.call.ZegoProperties;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Notification;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Instant;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 /** Without ZegoCloud keys: 503 before the database is touched, so no call row exists that nobody can join. */
@@ -19,6 +29,8 @@ class CallServiceTest {
 
     static final String PAT = "00000000-0000-0000-0000-00000000000a";
     static final String ID = "10000000-0000-0000-0000-000000000001";
+    static final String SECRET = "callback-secret";
+    static final ObjectMapper JSON = JsonMapper.builder().build();
 
     @Test
     void unconfiguredAnswers503AndWritesNothing() {
@@ -39,5 +51,64 @@ class CallServiceTest {
     void aSecretOfTheWrongLengthIsNotConfigured() {
         assertEquals(false, new ZegoProperties(1L, "too-short", "x").configured());
         assertEquals(true, new ZegoProperties(1L, "0123456789abcdef0123456789abcdef", null).configured());
+    }
+
+    // DFOI-306: call_end and ZegoCloud's room-logout callback race to close an unanswered call. Whichever
+    // claims end_notified_at (migration 074) returns other_token; the push follows the token, not "ended".
+
+    @Test
+    void logoutCallbackThatClaimsTheNoticePushesCallEnded() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call(eq("call_event"), any())).thenReturn(JSON.readTree("{\"other_token\":\"tok-ph\"}"));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET));
+
+        assertEquals(HttpStatus.OK, calls.callback(logout()));
+        verify(fcm).send(Notification.dataOnly("tok-ph", Map.of("type", CallService.ENDED, "callId", ID)));
+    }
+
+    @Test
+    void endAfterTheLogoutCallbackDoesNotPushAgain() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call(eq("call_event"), any())).thenReturn(JSON.readTree("{\"other_token\":null}"));
+        when(rpc.call(eq("call_end"), any())).thenReturn(JSON.readTree(
+                "{\"call_id\":\"" + ID + "\",\"ended\":false,\"other_token\":null}"));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET));
+
+        calls.callback(logout());
+        calls.end(PAT, ID);
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void endPushesWheneverItClaimsTheNoticeEvenIfLogoutClosedTheCall() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call(eq("call_end"), any())).thenReturn(JSON.readTree(
+                "{\"call_id\":\"" + ID + "\",\"ended\":false,\"other_token\":\"tok-ph\"}"));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, null));
+
+        calls.end(PAT, ID);
+        verify(fcm).send(Notification.dataOnly("tok-ph", Map.of("type", CallService.ENDED, "callId", ID)));
+    }
+
+    @Test
+    void loginCallbackPushesNothing() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call(eq("call_event"), any())).thenReturn(JSON.readTree("{}"));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET));
+
+        Map<String, String> fields = new java.util.HashMap<>(logout());
+        fields.put("event", "room_login");
+        calls.callback(fields);
+        verify(fcm, never()).send(any());
+    }
+
+    private static Map<String, String> logout() {
+        String ts = String.valueOf(Instant.now().getEpochSecond());
+        return Map.of("event", "room_logout", "room_id", ID, "user_account", PAT,
+                "timestamp", ts, "nonce", "n1", "signature", ZegoCallback.signature(SECRET, ts, "n1"));
     }
 }
