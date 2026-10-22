@@ -46,7 +46,7 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
-                                           org.springframework.beans.factory.ObjectProvider<BannedUserFilter> bannedFilterProvider) throws Exception {
+                                           org.springframework.beans.factory.ObjectProvider<com.dfoi.drfamilyoi.service.UserManagementService> userManagement) throws Exception {
         AuthenticationEntryPoint unauthorized = SecurityConfig::unauthorized;
         http
                 .csrf(csrf -> csrf.disable())
@@ -73,29 +73,12 @@ public class SecurityConfig {
                 )
                 .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized));
 
-        BannedUserFilter bannedFilter = bannedFilterProvider.getIfAvailable();
-        if (bannedFilter != null) {
-            http.addFilterAfter(bannedFilter, org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter.class);
-        }
+        // Not a bean on purpose: a Filter bean is pulled into every @WebMvcTest slice and would also be
+        // registered a second time as a servlet filter. It lives only inside this chain, after the JWT check.
+        http.addFilterAfter(new BannedUserFilter(userManagement),
+                org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter.class);
 
         return http.build();
-    }
-
-    /**
-     * Ngăn Spring Boot tự động đăng ký BannedUserFilter vào root servlet filter chain
-     * (để filter chỉ chạy bên trong Spring Security sau BearerTokenAuthenticationFilter).
-     */
-    @Bean
-    public org.springframework.boot.web.servlet.FilterRegistrationBean<BannedUserFilter> bannedUserFilterRegistration(
-            org.springframework.beans.factory.ObjectProvider<BannedUserFilter> filterProvider) {
-        BannedUserFilter filter = filterProvider.getIfAvailable();
-        if (filter == null) {
-            return null;
-        }
-        org.springframework.boot.web.servlet.FilterRegistrationBean<BannedUserFilter> registration =
-                new org.springframework.boot.web.servlet.FilterRegistrationBean<>(filter);
-        registration.setEnabled(false);
-        return registration;
     }
 
     /**

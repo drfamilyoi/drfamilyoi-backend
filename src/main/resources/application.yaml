@@ -9,7 +9,7 @@ spring:
     import: optional:file:.env[.env],optional:file:/etc/secrets/.env[.env]
   servlet:
     multipart:
-      max-file-size: 5MB
+      max-file-size: 20MB
       # A pharmacist application carries ~6 photos (DFOI-170); each is still 5MB max.
       max-request-size: 40MB
 

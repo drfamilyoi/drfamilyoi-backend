@@ -10,7 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
@@ -19,12 +19,11 @@ import java.io.IOException;
  * Filter kiểm tra tài khoản bị cấm (Banned User Enforcement).
  * Nếu người dùng đang bị cấm (banned_at != null) mà cố gắng gọi API, lập tức trả về 403 Forbidden.
  */
-@Component
 public class BannedUserFilter extends OncePerRequestFilter {
 
-    private final UserManagementService userManagement;
+    private final ObjectProvider<UserManagementService> userManagement;
 
-    public BannedUserFilter(UserManagementService userManagement) {
+    public BannedUserFilter(ObjectProvider<UserManagementService> userManagement) {
         this.userManagement = userManagement;
     }
 
@@ -37,9 +36,10 @@ public class BannedUserFilter extends OncePerRequestFilter {
         if (authentication != null && authentication.getPrincipal() instanceof Jwt jwt) {
             String userId = jwt.getSubject();
             String path = request.getRequestURI();
+            UserManagementService users = userManagement.getIfAvailable();
 
             // Cho phép các endpoint admin đi tiếp (Admin có cơ chế kiểm tra quyền riêng)
-            if (!path.startsWith("/admin/") && userManagement.isBanned(userId)) {
+            if (users != null && !path.startsWith("/admin/") && users.isBanned(userId)) {
                 response.setStatus(HttpStatus.FORBIDDEN.value());
                 response.setContentType(MediaType.APPLICATION_JSON_VALUE);
                 response.setCharacterEncoding("UTF-8");
