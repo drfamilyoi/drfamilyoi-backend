@@ -180,7 +180,8 @@ a food's `citation` verbatim when the reply names that food. `AiService`
   runs, a read error falls back to monographs alone instead of a 502.
 - Schedule drafts: an update or delete always carries the plan's own name (the
   assistant does not rename plans) and only S19-faithful values: duration
-  presets 5/7/14/30/60/90, dose 1–20 as an integer. For an update the app merges
+  1–365 whole days (DFOI-280; S19 has a free field, no default — a draft
+  without one leaves it for the user), dose 1–20 as an integer. For an update the app merges
   the draft onto the plan's current values, and `alarm_times` is the full set
   after the edit.
 - `FoodCitations` matches food names keeping diacritics. A reply that quotes

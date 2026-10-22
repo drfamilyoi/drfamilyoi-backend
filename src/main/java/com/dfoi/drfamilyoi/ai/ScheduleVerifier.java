@@ -24,8 +24,8 @@ public final class ScheduleVerifier {
             List.of("Viên nén", "Viên nang", "Gói bột", "Siro / Dung dịch", "Thuốc tiêm", "Thuốc bôi / nhỏ giọt");
     static final List<String> MEALS =
             List.of("Sau ăn", "Trước ăn", "Trong khi ăn", "Trước khi ngủ", "Không phụ thuộc bữa ăn");
-    /** S19's duration presets: any other number shows as 30 in the form but saves raw, so it would not round-trip. */
-    static final List<Integer> DURATIONS = List.of(5, 7, 14, 30, 60, 90);
+    /** S19's free "số ngày uống" field takes 1-365 (DFOI-280; it was a 5/7/14/30/60/90 dropdown before). */
+    static final int MAX_DAYS = 365;
     /** S19 saves "N viên": only a bare 1-20 or "N viên" survives that faithfully ("5 ml", "1/2", "0.5" would not). */
     private static final Pattern DOSE = Pattern.compile("^\\s*([1-9]|1\\d|20)\\s*(viên)?\\s*$", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     /** S19's ceiling on doses per day. */
@@ -93,13 +93,13 @@ public final class ScheduleVerifier {
                 times.isEmpty() ? null : times, days, meal);
     }
 
-    /** 7, 7.0 and "7" are all 7; anything that is not a preset is null. */
+    /** 7, 7.0 and "7" are all 7; anything outside 1-365 is null, and S19 leaves the field for the user. */
     private static Integer days(JsonNode d) {
         double v;
         if (d.isNumber()) v = d.asDouble();
         else if (d.isString() && d.asString("").trim().matches("\\d{1,3}")) v = Integer.parseInt(d.asString("").trim());
         else return null;
-        return v == Math.rint(v) && DURATIONS.contains((int) v) ? (int) v : null;
+        return v == Math.rint(v) && v >= 1 && v <= MAX_DAYS ? (int) v : null;
     }
 
     /** "8:00" → "08:00", sorted, no repeats. One bad time drops the draft: never a schedule missing a dose. */

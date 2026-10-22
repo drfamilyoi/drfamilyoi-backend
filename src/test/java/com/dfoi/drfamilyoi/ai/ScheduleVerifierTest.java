@@ -50,9 +50,10 @@ class ScheduleVerifierTest {
 
     @Test
     void onlyDurationsS19SavesFaithfullyAreKept() {
-        // S19's presets are 5/7/14/30/60/90; anything else shows as 30 but saves the raw number.
-        String[][] cases = {{"7", "7"}, {"7.0", "7"}, {"\"7\"", "7"}, {"\" 14 \"", "14"}, {"10", null}, {"7.5", null},
-                {"\"7 ngày\"", null}, {"\"abc\"", null}, {"true", null}, {"365", null}};
+        // S19's field takes any whole number of days 1-365 (DFOI-280); the rest is left for the user to type.
+        String[][] cases = {{"7", "7"}, {"7.0", "7"}, {"\"7\"", "7"}, {"\" 14 \"", "14"}, {"10", "10"}, {"1", "1"},
+                {"365", "365"}, {"0", null}, {"366", null}, {"-7", null}, {"7.5", null},
+                {"\"7 ngày\"", null}, {"\"abc\"", null}, {"true", null}};
         for (String[] c : cases) {
             AiReply r = attach("{\"op\": \"create\", \"name\": \"X\", \"alarm_times\": [\"08:00\"], \"duration_days\": " + c[0] + "}");
             assertEquals(c[1] == null ? null : Integer.valueOf(c[1]), r.schedule().durationDays(), c[0]);
