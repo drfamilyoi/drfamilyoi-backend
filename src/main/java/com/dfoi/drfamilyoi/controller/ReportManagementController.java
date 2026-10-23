@@ -27,7 +27,7 @@ public class ReportManagementController {
         this.pharmacists = pharmacists;
     }
 
-    @Operation(summary = "Lấy danh sách và thống kê khiếu nại (kèm tìm kiếm, lọc theo trạng thái/chủ đề và phân trang)")
+    @Operation(summary = "Lấy danh sách và thống kê khiếu nại (kèm tìm kiếm, lọc theo trạng thái/chủ đề, sắp xếp và phân trang)")
     @GetMapping("/admin/reports")
     public Map<String, Object> getReports(
             @AuthenticationPrincipal Jwt jwt,
@@ -35,9 +35,11 @@ public class ReportManagementController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String topic,
             @RequestParam(defaultValue = "1") Integer page,
-            @RequestParam(defaultValue = "10") Integer size) {
+            @RequestParam(defaultValue = "10") Integer size,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortDir) {
         checkAdminRole(jwt);
-        return reportManagement.getReports(search, status, topic, page, size);
+        return reportManagement.getReports(search, status, topic, page, size, sortBy, sortDir);
     }
 
     @Operation(summary = "Lấy chi tiết một khiếu nại (kèm bằng chứng đính kèm và giao dịch thanh toán liên quan)")

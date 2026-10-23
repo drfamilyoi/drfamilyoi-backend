@@ -20,6 +20,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
+import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -200,5 +202,105 @@ class ReportManagementControllerTest {
 
         mvc.perform(get("/admin/reports/" + REPORT_ID).header("Authorization", as(ADMIN)))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void listReportsDefaultOrderingIsLiloWithOldestFirstAndNewestLast() throws Exception {
+        String reportJson = """
+                [
+                  {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "reference": "KN000001",
+                    "created_at": "2026-10-01T10:00:00Z",
+                    "status": "OPEN",
+                    "topic": "CONSULTATION",
+                    "reason": "Old complaint"
+                  },
+                  {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "reference": "KN000002",
+                    "created_at": "2026-10-21T10:00:00Z",
+                    "status": "OPEN",
+                    "topic": "CONSULTATION",
+                    "reason": "New complaint submitted by customer"
+                  }
+                ]
+                """;
+
+        db.expect(requestTo(allOf(
+                containsString("/rest/v1/reports"),
+                containsString("order=created_at.asc"),
+                containsString("id.asc")
+        ))).andRespond(withSuccess(reportJson, MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/reports").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reports", hasSize(2)))
+                .andExpect(jsonPath("$.reports[0].reference", is("KN000001")))
+                .andExpect(jsonPath("$.reports[1].reference", is("KN000002")));
+    }
+
+    @Test
+    void listReportsDeterministicTieBreakerOnEqualTimestamps() throws Exception {
+        String reportJson = """
+                [
+                  {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "reference": "KN-TIE-A",
+                    "created_at": "2026-10-21T10:00:00Z",
+                    "status": "OPEN"
+                  },
+                  {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "reference": "KN-TIE-B",
+                    "created_at": "2026-10-21T10:00:00Z",
+                    "status": "OPEN"
+                  }
+                ]
+                """;
+
+        db.expect(requestTo(allOf(
+                containsString("/rest/v1/reports"),
+                containsString("order=created_at.asc"),
+                containsString("id.asc")
+        ))).andRespond(withSuccess(reportJson, MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/reports").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reports", hasSize(2)))
+                .andExpect(jsonPath("$.reports[0].id", is("11111111-1111-1111-1111-111111111111")))
+                .andExpect(jsonPath("$.reports[1].id", is("22222222-2222-2222-2222-222222222222")));
+    }
+
+    @Test
+    void listReportsExplicitSortRespected() throws Exception {
+        db.expect(requestTo(allOf(
+                containsString("/rest/v1/reports"),
+                containsString("order=created_at.desc"),
+                containsString("id.asc")
+        ))).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/reports")
+                        .param("sortBy", "created_at")
+                        .param("sortDir", "desc")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reports", hasSize(0)));
+    }
+
+    @Test
+    void listReportsRejectsInvalidSortColumn() throws Exception {
+        mvc.perform(get("/admin/reports")
+                        .param("sortBy", "invalid_column;--")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void listReportsRejectsInvalidSortDirection() throws Exception {
+        mvc.perform(get("/admin/reports")
+                        .param("sortDir", "invalid_dir")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isBadRequest());
     }
 }
