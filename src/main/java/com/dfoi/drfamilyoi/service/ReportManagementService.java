@@ -26,6 +26,7 @@ public class ReportManagementService {
 
     private static final ParameterizedTypeReference<List<Map<String, Object>>> ROWS = new ParameterizedTypeReference<>() {};
     private static final Pattern UUID_PATTERN = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static final Set<String> SORTABLE = Set.of("created_at", "updated_at", "status", "topic", "reference", "id");
 
     private final SupabaseClients supabase;
 
@@ -34,7 +35,7 @@ public class ReportManagementService {
     }
 
     /**
-     * Lấy danh sách khiếu nại kèm thống kê, tìm kiếm, lọc theo trạng thái/chủ đề và phân trang.
+     * Lấy danh sách khiếu nại kèm thống kê, tìm kiếm, lọc theo trạng thái/chủ đề và phân trang (mặc định LILO: created_at.asc,id.asc).
      *
      * @param search Từ khóa tìm kiếm (mã tham chiếu KN..., lý do, tên/email/sđt người gửi)
      * @param status Trạng thái lọc (ALL, OPEN, IN_PROGRESS, RESOLVED)
@@ -43,6 +44,32 @@ public class ReportManagementService {
      * @param size   Số lượng mỗi trang (mặc định 10)
      */
     public Map<String, Object> getReports(String search, String status, String topic, Integer page, Integer size) {
+        return getReports(search, status, topic, page, size, null, null);
+    }
+
+    /**
+     * Lấy danh sách khiếu nại kèm thống kê, tìm kiếm, lọc, sắp xếp (mặc định LILO: created_at.asc,id.asc) và phân trang.
+     *
+     * @param search Từ khóa tìm kiếm
+     * @param status Trạng thái lọc
+     * @param topic  Chủ đề lọc
+     * @param page   Trang hiện tại
+     * @param size   Số lượng mỗi trang
+     * @param sortBy Cột sắp xếp (mặc định created_at)
+     * @param sortDir Chiều sắp xếp (mặc định asc: LILO - khiếu nại mới nằm ở cuối)
+     */
+    public Map<String, Object> getReports(String search, String status, String topic, Integer page, Integer size, String sortBy, String sortDir) {
+        String column = (sortBy == null || sortBy.isBlank()) ? "created_at" : sortBy.trim();
+        if (!SORTABLE.contains(column)) {
+            throw HttpError.badRequest("sortBy phải là một trong: " + String.join(", ", new java.util.TreeSet<>(SORTABLE)));
+        }
+        String dir = (sortDir == null || sortDir.isBlank()) ? "asc" : sortDir.trim().toLowerCase();
+        if (!dir.equals("asc") && !dir.equals("desc")) {
+            throw HttpError.badRequest("sortDir phải là asc hoặc desc");
+        }
+
+        String orderParam = "id".equals(column) ? "id." + dir : column + "." + dir + ",id.asc";
+
         try {
             int currentPage = (page == null || page < 1) ? 1 : page;
             int pageSize = (size == null || size < 1) ? 10 : size;
@@ -54,7 +81,7 @@ public class ReportManagementService {
                                     + "reporter:users!reports_reporter_id_fkey(id,full_name,email,phone,avatar_url,role),"
                                     + "session:consultation_sessions!reports_session_id_fkey(id,topic,status,rating,feedback,created_at,ended_at,"
                                     + "pharmacist:users!consultation_sessions_pharmacist_id_fkey(id,full_name,email,phone,avatar_url))")
-                            .queryParam("order", "created_at.desc")
+                            .queryParam("order", orderParam)
                             .build())
                     .accept(MediaType.APPLICATION_JSON)
                     .retrieve()
