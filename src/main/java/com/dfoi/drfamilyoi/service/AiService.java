@@ -9,6 +9,7 @@ import com.dfoi.drfamilyoi.ai.FoodCitations;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.HealthProfile;
 import com.dfoi.drfamilyoi.ai.InteractionTable;
+import com.dfoi.drfamilyoi.ai.PrescriptionPrompt;
 import com.dfoi.drfamilyoi.ai.ScheduleVerifier;
 import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.ai.SystemPrompt;
@@ -16,6 +17,7 @@ import com.dfoi.drfamilyoi.ai.Verifier;
 import com.dfoi.drfamilyoi.dto.request.ChatMessage;
 import com.dfoi.drfamilyoi.dto.response.AiReply;
 import com.dfoi.drfamilyoi.dto.response.MedicationCheck;
+import com.dfoi.drfamilyoi.dto.response.PrescriptionOcr;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -26,9 +28,11 @@ import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -40,9 +44,9 @@ import java.util.function.Function;
 /**
  * Backs {@code POST /ai/chat} — the assistant behind S28, which holds the metered
  * Gemini key that cannot ship in an APK — and {@code POST /ai/medication-check},
- * which is model-free. The check lives here so chat and S23/S24 share one
- * Verifier conflict net; chat checks allergies only (chronic conditions are
- * for the medication check).
+ * which is model-free, and {@code POST /ai/prescription-ocr} (same key). The check lives
+ * here so chat and S23/S24 share one Verifier conflict net; chat checks allergies
+ * only (chronic conditions are for the medication check).
  *
  * Every read — profile, current meds, the drug lookups (migration 025) — goes
  * through the caller's own token, so RLS still decides what this service can see.
@@ -56,6 +60,9 @@ public class AiService {
     private static final ParameterizedTypeReference<List<HealthProfile>> PROFILES = new ParameterizedTypeReference<>() {};
     static final long KNOWN_TTL_MS = 60L * 60 * 1000;
     static final int MAX_DRUG_NAME = 200;
+    /** A phone photo resized by the app is ~1 MB; Gemini takes up to 20 MB inline. */
+    static final long MAX_IMAGE_BYTES = 8L * 1024 * 1024;
+    static final int MAX_OCR_DRUGS = 30;
 
     private final AiProperties props;
     private final SupabaseClients supabase;
@@ -111,6 +118,62 @@ public class AiService {
             log.error("[ai/chat] {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "assistant unavailable");
         }
+    }
+
+    /**
+     * {@code POST /ai/prescription-ocr} (DFOI-41): Gemini reads the drugs off a photo of a
+     * prescription. The image goes to the provider and nowhere else — never stored, never
+     * logged. Counted against the same per-user cap as chat: both spend the same key.
+     */
+    public PrescriptionOcr readPrescription(Jwt jwt, MultipartFile image) {
+        if (!props.configured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "ai is not configured");
+        if (image == null || image.isEmpty()) throw HttpError.badRequest("image is required");
+        if (image.getSize() > MAX_IMAGE_BYTES) throw new HttpError(HttpStatus.PAYLOAD_TOO_LARGE, "image over 8 MB");
+        byte[] bytes;
+        try {
+            bytes = image.getBytes();
+        } catch (IOException e) {
+            throw HttpError.badRequest("image could not be read");
+        }
+        // By content, not by the declared type: the client names the part whatever it likes.
+        String ext = PharmacistService.sniff(bytes);
+        String mime = ext == null ? null : switch (ext) {
+            case "jpg" -> "image/jpeg";
+            case "png" -> "image/png";
+            case "webp" -> "image/webp";
+            default -> null;
+        };
+        if (mime == null) throw HttpError.badRequest("image must be a JPG, PNG or WEBP");
+        if (cap.overQuota(jwt.getSubject())) throw new HttpError(HttpStatus.TOO_MANY_REQUESTS, "too many requests");
+
+        try {
+            String text = gemini.readImage(PrescriptionPrompt.SYSTEM, PrescriptionPrompt.USER, mime, bytes,
+                    PrescriptionPrompt.SCHEMA);
+            return prescription(json.readTree(text));
+        } catch (RuntimeException e) {
+            log.error("[ai/prescription-ocr] {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "ocr unavailable");
+        }
+    }
+
+    /** The model's JSON, kept only in the shape S19 accepts: a name, short strings, 1–365 days. */
+    static PrescriptionOcr prescription(JsonNode root) {
+        List<PrescriptionOcr.Drug> drugs = new ArrayList<>();
+        for (JsonNode d : root.path("drugs")) {
+            String name = text(d, "name");
+            if (name.isEmpty()) continue;
+            JsonNode days = d.path("durationDays");
+            Integer durationDays = days.isIntegralNumber() && days.asInt() >= 1 && days.asInt() <= 365 ? days.asInt() : null;
+            drugs.add(new PrescriptionOcr.Drug(name, text(d, "strength"), text(d, "perTime"), text(d, "instructions"),
+                    durationDays));
+            if (drugs.size() == MAX_OCR_DRUGS) break;
+        }
+        return new PrescriptionOcr(drugs);
+    }
+
+    private static String text(JsonNode node, String field) {
+        String s = node.path(field).isString() ? node.path(field).asString("").strip() : "";
+        return s.length() > MAX_DRUG_NAME ? s.substring(0, MAX_DRUG_NAME) : s;
     }
 
     /**

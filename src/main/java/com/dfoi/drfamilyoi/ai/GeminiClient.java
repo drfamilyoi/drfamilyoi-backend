@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -60,6 +61,33 @@ public class GeminiClient {
                         "mode", "ANY",
                         "allowedFunctionNames", allowed)));
 
+        return post(request);
+    }
+
+    /**
+     * One generateContent call over an inline image with structured output: the reply is
+     * JSON in {@code schema}'s shape. No tools. Used by the prescription reader (DFOI-41).
+     *
+     * @return the JSON text of the reply
+     * @throws RuntimeException on any provider failure, as {@link #generate}
+     */
+    public String readImage(String system, String prompt, String mimeType, byte[] image, Map<String, Object> schema) {
+        Map<String, Object> request = Map.of(
+                "systemInstruction", Map.of("parts", List.of(Map.of("text", system))),
+                "contents", List.of(Map.of("role", "user", "parts", List.of(
+                        Map.of("inlineData", Map.of("mimeType", mimeType,
+                                "data", Base64.getEncoder().encodeToString(image))),
+                        Map.of("text", prompt)))),
+                // Copying text off a photo, not reasoning: low temperature, low thinking.
+                "generationConfig", Map.of(
+                        "temperature", 0,
+                        "responseMimeType", "application/json",
+                        "responseSchema", schema,
+                        "thinkingConfig", Map.of("thinkingLevel", "low")));
+        return post(request).path("parts").path(0).path("text").asString("");
+    }
+
+    private JsonNode post(Map<String, Object> request) {
         JsonNode body = http.post()
                 .uri("/v1beta/models/{model}:generateContent", props.geminiModel())
                 .header("x-goog-api-key", props.geminiApiKey())
