@@ -33,6 +33,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -94,6 +95,7 @@ class DrugAdminControllerTest {
     void everyEndpointRefusesNonAdmin() throws Exception {
         String auth = as(USER);
         mvc.perform(get("/admin/drugs").header("Authorization", auth)).andExpect(status().isForbidden());
+        mvc.perform(get("/admin/drugs/stats").header("Authorization", auth)).andExpect(status().isForbidden());
         mvc.perform(get("/admin/drugs/" + DRUG).header("Authorization", auth)).andExpect(status().isForbidden());
         mvc.perform(put("/admin/drugs/" + DRUG).header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"ten_thuoc\":\"x\"}")).andExpect(status().isForbidden());
@@ -117,6 +119,26 @@ class DrugAdminControllerTest {
                 .andExpect(jsonPath("$.size", is(100)))             // size bị chặn ở 100
                 .andExpect(jsonPath("$.total_items", is(45)))
                 .andExpect(jsonPath("$.total_pages", is(1)));
+        db.verify();
+    }
+
+    @Test
+    void listSupportsFilteringByStatusAndClassification() throws Exception {
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        containsString("/rest/v1/commercial_drugs"),
+                        containsString("is_het_han=eq.true"),
+                        containsString("phan_loai_thuoc_enum=eq.1"))))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"id\":\"" + DRUG + "\",\"ten_thuoc\":\"Panadol\"}]", MediaType.APPLICATION_JSON)
+                        .header("Content-Range", "0-0/4886"));
+        mvc.perform(get("/admin/drugs")
+                        .param("isHetHan", "true")
+                        .param("phanLoaiThuoc", "ETC")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.total_items", is(4886)))
+                .andExpect(jsonPath("$.total_pages", is(245)));
         db.verify();
     }
 
@@ -315,5 +337,60 @@ class DrugAdminControllerTest {
                 .andReturn().getResponse().getContentAsByteArray();
         String text = new String(body, StandardCharsets.UTF_8);
         org.junit.jupiter.api.Assertions.assertTrue(text.startsWith("\uFEFFso_dang_ky,ten_thuoc,"));
+    }
+
+    @Test
+    void statsReturnsFromRpcWhenAvailable() throws Exception {
+        db.expect(requestTo(containsString("/rest/v1/rpc/get_drug_stats")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"total\":55005,\"active\":54800,\"inactive\":205,\"expired\":120}", MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/drugs/stats").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total", is(55005)))
+                .andExpect(jsonPath("$.active", is(54800)))
+                .andExpect(jsonPath("$.inactive", is(205)))
+                .andExpect(jsonPath("$.expired", is(120)))
+                .andExpect(jsonPath("$.expired_or_withdrawn", is(120)));
+        db.verify();
+    }
+
+    @Test
+    void statsFallsBackToHeadCountsWhenRpcFails() throws Exception {
+        // 1. RPC trả về 404 (chưa tạo function trong DB)
+        db.expect(requestTo(containsString("/rest/v1/rpc/get_drug_stats")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withResourceNotFound());
+
+        // 2. Fallback: HEAD đếm total
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        containsString("/rest/v1/commercial_drugs"),
+                        org.hamcrest.Matchers.not(containsString("is_active")),
+                        org.hamcrest.Matchers.not(containsString("is_het_han")))))
+                .andExpect(method(HttpMethod.HEAD))
+                .andRespond(withSuccess().header("Content-Range", "*/55005"));
+
+        // 3. Fallback: HEAD đếm active
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        containsString("/rest/v1/commercial_drugs"),
+                        containsString("is_active=eq.true"))))
+                .andExpect(method(HttpMethod.HEAD))
+                .andRespond(withSuccess().header("Content-Range", "*/54800"));
+
+        // 4. Fallback: HEAD đếm expired (chỉ is_het_han=eq.true)
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        containsString("/rest/v1/commercial_drugs"),
+                        containsString("is_het_han=eq.true"))))
+                .andExpect(method(HttpMethod.HEAD))
+                .andRespond(withSuccess().header("Content-Range", "*/120"));
+
+        mvc.perform(get("/admin/drugs/stats").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total", is(55005)))
+                .andExpect(jsonPath("$.active", is(54800)))
+                .andExpect(jsonPath("$.inactive", is(205)))
+                .andExpect(jsonPath("$.expired", is(120)))
+                .andExpect(jsonPath("$.expired_or_withdrawn", is(120)));
+        db.verify();
     }
 }

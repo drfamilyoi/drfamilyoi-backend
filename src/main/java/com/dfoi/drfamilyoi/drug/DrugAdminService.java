@@ -18,7 +18,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import org.springframework.web.util.UriBuilder;
 
 /**
  * DFOI-21: danh sách, chi tiết, sửa và bật/tắt thuốc ({@code commercial_drugs} và {@code commercial_drug_details}).
@@ -31,14 +33,20 @@ public class DrugAdminService {
 
     private static final String TABLE = "/rest/v1/commercial_drugs";
     private static final String DETAILS_TABLE = "/rest/v1/commercial_drug_details";
+    private static final String RPC_STATS = "/rest/v1/rpc/get_drug_stats";
 
     /** Chỉ các cột bảng danh sách cần (chỉ 1 bảng commercial_drugs). */
     private static final String LIST_COLUMNS = "id,ten_thuoc,hoat_chat_chinh,ham_luong,dang_bao_che,so_dang_ky,"
             + "cong_ty_dang_ky,cong_ty_san_xuat,nuoc_san_xuat,phan_loai_thuoc_enum,is_active,is_het_han,"
-            + "is_da_rut_so_dang_ky,ngay_het_han_so_dang_ky,created_at";
+            + "ngay_het_han_so_dang_ky,created_at";
 
-    /** Chi tiết một thuốc: lấy toàn bộ cột của commercial_drugs, kèm details (commercial_drug_details) và monograph (clinical_monographs). */
-    private static final String DETAIL_SELECT = "*,details:commercial_drug_details(*),"
+    /** Chi tiết một thuốc: chỉ lấy các cột hợp lệ của commercial_drugs (không đọc is_da_rut_so_dang_ky), kèm details và monograph. */
+    private static final String DETAIL_SELECT = "id,so_dang_ky,ten_thuoc,hoat_chat_chinh,ham_luong,dang_bao_che,duong_dung,"
+            + "dong_goi,tieu_chuan,tuoi_tho,ghi_chu,so_dang_ky_cu,so_quyet_dinh,ngay_cap_so_dang_ky,dot_cap,"
+            + "cong_ty_dang_ky,nuoc_dang_ky,dia_chi_dang_ky,cong_ty_san_xuat,nuoc_san_xuat,dia_chi_san_xuat,"
+            + "phan_loai_thuoc_enum,is_active,is_het_han,ma_so_ho_so_gia_han,ngay_gia_han_so_dang_ky,"
+            + "ngay_het_han_so_dang_ky,ngay_tiep_nhan_hs_gia_han,monograph_id,created_at,"
+            + "details:commercial_drug_details(*),"
             + "monograph:clinical_monographs!commercial_drugs_monograph_id_fkey("
             + "id,active_ingredient_name,pharmacological_class,indications,contraindications,side_effects,interactions,created_at)";
 
@@ -71,7 +79,9 @@ public class DrugAdminService {
     }
 
     /** {@code GET /admin/drugs}: phân trang ở server; {@code page} bắt đầu từ 1. */
-    public Map<String, Object> list(String search, Integer page, Integer size, Boolean isActive, String sortBy, String sortDir) {
+    public Map<String, Object> list(String search, Integer page, Integer size, Boolean isActive,
+                                    Boolean isHetHan, String phanLoaiThuoc,
+                                    String sortBy, String sortDir) {
         int p = page == null || page < 1 ? 1 : page;
         int s = size == null || size < 1 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
         String column = sortBy == null || sortBy.isBlank() ? "created_at" : sortBy.trim();
@@ -80,12 +90,22 @@ public class DrugAdminService {
         if (!dir.equals("asc") && !dir.equals("desc")) throw HttpError.badRequest("sortDir phải là asc hoặc desc");
         String keyword = keyword(search);
 
+        Integer phanLoaiEnum = null;
+        if (phanLoaiThuoc != null && !phanLoaiThuoc.isBlank()) {
+            String pStr = phanLoaiThuoc.trim().toUpperCase();
+            if ("ETC".equals(pStr) || "1".equals(pStr)) {
+                phanLoaiEnum = 1;
+            } else if ("OTC".equals(pStr) || "2".equals(pStr)) {
+                phanLoaiEnum = 2;
+            }
+        }
+
         ResponseEntity<JsonNode> res;
         try {
-            res = fetchPage(keyword, isActive, column, dir, s, (p - 1) * s);
+            res = fetchPage(keyword, isActive, isHetHan, phanLoaiEnum, column, dir, s, (p - 1) * s);
         } catch (PostgrestException e) {
             if (e.getStatus().value() != 416) throw e;
-            res = fetchPage(keyword, isActive, column, dir, 1, 0);   // trang vượt quá cuối: chỉ cần tổng số
+            res = fetchPage(keyword, isActive, isHetHan, phanLoaiEnum, column, dir, 1, 0);   // trang vượt quá cuối: chỉ cần tổng số
             long total = total(res);
             return page(new ArrayList<>(), p, s, total);
         }
@@ -93,13 +113,20 @@ public class DrugAdminService {
         return page(body == null ? new ArrayList<>() : body, p, s, total(res));
     }
 
-    private ResponseEntity<JsonNode> fetchPage(String keyword, Boolean isActive, String column, String dir, int limit, int offset) {
+    public Map<String, Object> list(String search, Integer page, Integer size, Boolean isActive, String sortBy, String sortDir) {
+        return list(search, page, size, isActive, null, null, sortBy, sortDir);
+    }
+
+    private ResponseEntity<JsonNode> fetchPage(String keyword, Boolean isActive, Boolean isHetHan,
+                                               Integer phanLoaiEnum, String column, String dir, int limit, int offset) {
         return supabase.asAdmin().get()
                 .uri(u -> {
                     u.path(TABLE).queryParam("select", LIST_COLUMNS)
                             .queryParam("order", column + "." + dir + ",id.asc")
                             .queryParam("limit", limit).queryParam("offset", offset);
                     if (isActive != null) u.queryParam("is_active", "eq." + isActive);
+                    if (isHetHan != null) u.queryParam("is_het_han", "eq." + isHetHan);
+                    if (phanLoaiEnum != null) u.queryParam("phan_loai_thuoc_enum", "eq." + phanLoaiEnum);
                     if (!keyword.isEmpty()) {
                         u.queryParam("or", "(ten_thuoc.ilike.*" + keyword + "*,hoat_chat_chinh.ilike.*" + keyword
                                 + "*,so_dang_ky.ilike.*" + keyword + "*)");
@@ -137,6 +164,86 @@ public class DrugAdminService {
         if (raw == null) return "";
         String s = raw.length() > MAX_KEYWORD ? raw.substring(0, MAX_KEYWORD) : raw;
         return UNSAFE_KEYWORD.matcher(s).replaceAll(" ").trim().replaceAll("\\s+", " ");
+    }
+
+    /**
+     * {@code GET /admin/drugs/stats}: Thống kê số lượng thuốc tổng quan.
+     * Ưu tiên gọi RPC function get_drug_stats (1 lần quét SQL).
+     * Nếu hàm RPC chưa được tạo trong DB, tự động fallback sang PostgREST count qua HEAD requests.
+     */
+    public Map<String, Object> stats() {
+        try {
+            JsonNode rpcResult = supabase.asAdmin().get()
+                    .uri(RPC_STATS)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(JsonNode.class);
+            if (rpcResult != null && rpcResult.isObject()) {
+                long expired = rpcResult.has("expired")
+                        ? rpcResult.path("expired").asLong(0)
+                        : rpcResult.path("expired_or_withdrawn").asLong(0);
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("total", rpcResult.path("total").asLong(0));
+                out.put("active", rpcResult.path("active").asLong(0));
+                out.put("inactive", rpcResult.path("inactive").asLong(0));
+                out.put("expired", expired);
+                out.put("expired_or_withdrawn", expired);
+                return out;
+            }
+        } catch (PostgrestException pe) {
+            log.debug("[drugs/stats] RPC get_drug_stats chưa khả dụng (status={}), dùng fallback count: {}", pe.getStatus().value(), pe.getMessage());
+        } catch (Exception e) {
+            log.debug("[drugs/stats] Không thể gọi RPC get_drug_stats, dùng fallback count: {}", e.getMessage());
+        }
+
+        return fallbackStats();
+    }
+
+    private Map<String, Object> fallbackStats() {
+        long total = countHead(null);
+        long active = countHead(u -> u.queryParam("is_active", "eq.true"));
+        long inactive = Math.max(0, total - active);
+        long expired = countHead(u -> u.queryParam("is_het_han", "eq.true"));
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("total", total);
+        out.put("active", active);
+        out.put("inactive", inactive);
+        out.put("expired", expired);
+        out.put("expired_or_withdrawn", expired);
+        return out;
+    }
+
+    private long countHead(Consumer<UriBuilder> filter) {
+        try {
+            var resp = supabase.asAdmin().head()
+                    .uri(u -> {
+                        u.path(TABLE).queryParam("select", "id");
+                        if (filter != null) filter.accept(u);
+                        return u.build();
+                    })
+                    .header("Prefer", "count=exact")
+                    .retrieve()
+                    .toBodilessEntity();
+            String range = resp.getHeaders().getFirst("Content-Range");
+            return parseContentRange(range);
+        } catch (Exception e) {
+            log.warn("[drugs/stats] Lỗi khi đếm: {}", e.getMessage());
+            return 0;
+        }
+    }
+
+    private static long parseContentRange(String contentRange) {
+        if (contentRange == null || contentRange.isEmpty()) return 0;
+        int slash = contentRange.trim().lastIndexOf('/');
+        if (slash < 0) return 0;
+        String sub = contentRange.substring(slash + 1).trim();
+        if (sub.equals("*") || sub.isBlank()) return 0;
+        try {
+            return Long.parseLong(sub);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** {@code GET /admin/drugs/{id}}: toàn bộ cột kèm details và monograph lâm sàng (nếu có). */
@@ -289,6 +396,7 @@ public class DrugAdminService {
 
     private static JsonNode normalize(JsonNode row) {
         if (row instanceof ObjectNode obj) {
+            obj.remove("is_da_rut_so_dang_ky");
             JsonNode det = obj.get("details");
             if (det != null && det.isArray()) {
                 if (!det.isEmpty()) {
@@ -324,7 +432,7 @@ public class DrugAdminService {
             throw e;
         }
         if (rows == null || rows.size() != 1) throw new HttpError(HttpStatus.NOT_FOUND, "Không tìm thấy thuốc");
-        return rows.get(0);
+        return normalize(rows.get(0));
     }
 
     private static String uuid(String id) {

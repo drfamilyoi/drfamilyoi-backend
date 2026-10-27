@@ -55,10 +55,12 @@ public class DrugAdminController {
                                     @RequestParam(required = false) Integer page,
                                     @RequestParam(required = false) Integer size,
                                     @RequestParam(required = false) Boolean isActive,
+                                    @RequestParam(required = false) Boolean isHetHan,
+                                    @RequestParam(required = false) String phanLoaiThuoc,
                                     @RequestParam(required = false) String sortBy,
                                     @RequestParam(required = false) String sortDir) {
         checkAdminRole(jwt);
-        return drugs.list(search, page, size, isActive, sortBy, sortDir);
+        return drugs.list(search, page, size, isActive, isHetHan, phanLoaiThuoc, sortBy, sortDir);
     }
 
     @Operation(summary = "Tải file CSV mẫu để nhập thuốc")
@@ -76,6 +78,13 @@ public class DrugAdminController {
                 .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename("drug_import_template.csv").build().toString())
                 .body(body);
+    }
+
+    @Operation(summary = "Lấy số liệu thống kê tổng quan về thuốc (tổng số, đang lưu hành, ngừng lưu hành, hết hạn SĐK)")
+    @GetMapping("/admin/drugs/stats")
+    public Map<String, Object> stats(@AuthenticationPrincipal Jwt jwt) {
+        checkAdminRole(jwt);
+        return drugs.stats();
     }
 
     @Operation(summary = "Chi tiết một thuốc kèm monograph lâm sàng (nếu có)")
