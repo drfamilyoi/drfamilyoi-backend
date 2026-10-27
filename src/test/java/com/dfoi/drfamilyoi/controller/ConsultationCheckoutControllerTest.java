@@ -170,12 +170,64 @@ class ConsultationCheckoutControllerTest {
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_reference").value("DFOI42"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("FAILED"))
                 .andRespond(withSuccess("\"FAILED\"", MediaType.APPLICATION_JSON));
+        when(gateway.code()).thenReturn("MOMO");
         when(gateway.checkout(any())).thenThrow(new IllegalStateException("momo create 13"));
         mvc.perform(post("/api/v1/consultations/checkout").header("Authorization", signedIn())
                         .contentType(MediaType.APPLICATION_JSON).content(body("MOMO", null)))
                 .andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.code").value(4202))
                 .andExpect(jsonPath("$.message").value("gateway unavailable"));
+        db.verify();
+    }
+
+    @Test
+    void aClientSuppliedAmountIsIgnored() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/create_consultation_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.amount").doesNotExist())
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_amount").doesNotExist())
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_charge_vnd").doesNotExist())
+                .andRespond(withSuccess(created(60000, null), MediaType.APPLICATION_JSON));
+        when(gateway.checkout(any())).thenReturn(new PaymentGateway.Checkout("https://vnpay/pay?x", null));
+        mvc.perform(post("/api/v1/consultations/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("VNPAY", null).replace("{", "{\"amount\":1,")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.amount").value(60000));
+        db.verify();
+        ArgumentCaptor<PaymentGateway.Order> order = ArgumentCaptor.forClass(PaymentGateway.Order.class);
+        verify(gateway).checkout(order.capture());
+        assertEquals(60000, order.getValue().amount());
+    }
+
+    @Test
+    void whenFailPaymentItselfErrorsTheAnswerIsStill502() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/create_consultation_payment"))
+                .andRespond(withSuccess(created(60000, null), MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/fail_payment"))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withServerError());
+        when(gateway.checkout(any())).thenThrow(new IllegalStateException("boom"));
+        mvc.perform(post("/api/v1/consultations/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content(body("VNPAY", null)))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.code").value(4202));
+        db.verify();
+    }
+
+    @Test
+    void theTopicLimitCountsCodePointsNotChars() throws Exception {
+        mvc.perform(post("/api/v1/consultations/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("VNPAY", null).replace("\" Đau đầu \"", "\"" + "😀".repeat(201) + "\"")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(4001));
+        db.expect(once(), requestTo(DB + "/rpc/create_consultation_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_topic").value("😀".repeat(200)))
+                .andRespond(withSuccess(created(60000, null), MediaType.APPLICATION_JSON));
+        when(gateway.checkout(any())).thenReturn(new PaymentGateway.Checkout("https://vnpay/pay?x", null));
+        mvc.perform(post("/api/v1/consultations/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("VNPAY", null).replace("\" Đau đầu \"", "\"" + "😀".repeat(200) + "\"")))
+                .andExpect(status().isCreated());
         db.verify();
     }
 

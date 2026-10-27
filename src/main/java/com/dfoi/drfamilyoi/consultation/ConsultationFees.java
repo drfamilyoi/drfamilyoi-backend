@@ -1,6 +1,8 @@
 package com.dfoi.drfamilyoi.consultation;
 
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -18,6 +20,7 @@ import java.util.Map;
  */
 @Component
 public class ConsultationFees {
+    private static final Logger log = LoggerFactory.getLogger(ConsultationFees.class);
     private final SupabaseClients supabase;
 
     public ConsultationFees(SupabaseClients supabase) { this.supabase = supabase; }
@@ -32,6 +35,7 @@ public class ConsultationFees {
                     .body(Map.of("p_pharmacists", List.copyOf(pharmacistIds)))
                     .retrieve().body(JsonNode.class);
         } catch (RuntimeException e) {
+            log.warn("[consultations/fees] {}", e.toString());
             throw new ConsultationFailure(502, 4008, "consultation service unavailable");
         }
         Map<String, JsonNode> out = new HashMap<>();

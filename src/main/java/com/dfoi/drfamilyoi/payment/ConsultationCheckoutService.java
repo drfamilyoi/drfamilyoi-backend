@@ -77,19 +77,21 @@ public class ConsultationCheckoutService {
         JsonNode data = create(args);
 
         // ponytail: the RPC answers camelCase; order() reads a payments row, so hand it one.
-        ObjectNode row = JsonNodeFactory.instance.objectNode();
-        row.put("reference", data.path("reference").asString(""));
-        row.put("order_code", data.path("orderCode").asLong());
-        row.put("amount", data.path("amount").asLong());
-        row.put("created_at", data.path("createdAt").asString(""));
-        PaymentGateway.Order order = SubscriptionService.order(row, clientIp);
-
+        // Built inside the try: the row is already committed, so a malformed one must fail it too.
+        String reference = data.path("reference").asString("");
+        PaymentGateway.Order order;
         PaymentGateway.Checkout checkout;
         try {
+            ObjectNode row = JsonNodeFactory.instance.objectNode();
+            row.put("reference", reference);
+            row.put("order_code", data.path("orderCode").asLong());
+            row.put("amount", data.path("amount").asLong());
+            row.put("created_at", data.path("createdAt").asString(""));
+            order = SubscriptionService.order(row, clientIp);
             checkout = gateway.checkout(order);
         } catch (RuntimeException e) {
-            log.error("[consultations/checkout] {} {}: {}", gateway.code(), order.reference(), e.getMessage());
-            SubscriptionService.failQuietly(supabase, order.reference(), "checkout: " + e.getMessage());
+            log.error("[consultations/checkout] {} {}: {}", gateway.code(), reference, e.getMessage());
+            SubscriptionService.failQuietly(supabase, reference, "checkout: " + e.getMessage());
             throw new ConsultationFailure(502, 4202, "gateway unavailable");
         }
         Map<String, Object> out = new LinkedHashMap<>();
