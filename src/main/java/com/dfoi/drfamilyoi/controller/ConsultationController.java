@@ -1,10 +1,9 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.common.ApiResponse;
-import com.dfoi.drfamilyoi.dto.request.ConsultationRequest;
+import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
 import com.dfoi.drfamilyoi.service.ConsultationRequestService;
 import com.dfoi.drfamilyoi.service.ConsultationCoverageService;
-import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
@@ -17,6 +16,8 @@ public class ConsultationController {
     public ConsultationController(ConsultationRequestService service, ConsultationCoverageService coverage) {
         this.service = service; this.coverage = coverage;
     }
+    // ponytail: unused by the DFOI-308 app (every consultation is paid, 082 makes coverage always true);
+    // remove with the next API cleanup.
     @GetMapping("/eligibility")
     public ApiResponse eligibility(@AuthenticationPrincipal Jwt jwt) {
         return ApiResponse.of(0, "OK", coverage.eligibility(jwt));
@@ -53,10 +54,13 @@ public class ConsultationController {
     public ApiResponse reject(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
         return ApiResponse.of(0, "OK", service.reject(jwt, id));
     }
+    /**
+     * DFOI-308 (D4): closed. A request is created by {@code confirm_payment} once its checkout
+     * ({@code POST /api/v1/consultations/checkout}) is paid; 4002 is what an old APK already shows.
+     */
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse create(@AuthenticationPrincipal Jwt jwt, @RequestBody ConsultationRequest body) {
-        return ApiResponse.of(0, "CONS_003", service.create(jwt, body));
+    public ApiResponse create() {
+        throw new ConsultationFailure(403, 4002, "payment required");
     }
     @PostMapping("/{id}/cancel")
     public ApiResponse cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {

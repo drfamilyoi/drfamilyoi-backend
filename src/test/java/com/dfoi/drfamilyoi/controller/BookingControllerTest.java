@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.consultation.ConsultationFees;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
@@ -24,8 +25,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
-import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -36,14 +35,14 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** DFOI-232: the controller + service over a scripted PostgREST; the RPC's own rules are 068's job. */
 @WebMvcTest(BookingController.class)
-@Import({SecurityConfig.class, BookingService.class})
+@Import({SecurityConfig.class, BookingService.class, ConsultationFees.class})
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",
@@ -54,6 +53,7 @@ class BookingControllerTest {
     static final String PHARMACIST = "22222222-2222-2222-2222-222222222222";
     static final String BOOKING = "33333333-3333-3333-3333-333333333333";
     static final String RPC = "https://example.supabase.co/rest/v1/rpc/consultation_booking_api";
+    static final String FEES = "https://example.supabase.co/rest/v1/rpc/consultation_fees";
     static final String BODY = "{\"pharmacistId\":\"" + PHARMACIST + "\",\"startsAt\":\"2026-10-14T09:30:00+07:00\",\"topic\":\" Đau đầu \"}";
 
     @Autowired MockMvc mvc;
@@ -98,56 +98,36 @@ class BookingControllerTest {
     }
 
     @Test
-    void createReturns201PushesThePharmacistAndNeverLeaksTheToken() throws Exception {
-        db.expect(once(), requestTo(RPC))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_operation").value("create"))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_actor").value(USER))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.startsAt").value("2026-10-14T02:30:00Z"))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.topic").value("Đau đầu"))
-                .andRespond(withSuccess(ok("{\"booking\":" + booking("REQUESTED")
-                        + ",\"notify\":{\"token\":\"tok-secret\",\"type\":\"BOOKING_REQUESTED\"}}"), MediaType.APPLICATION_JSON));
-
-        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
-                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.code").value(0))
-                .andExpect(jsonPath("$.data.booking.id").value(BOOKING))
-                .andExpect(content().string(not(containsString("notify"))))
-                .andExpect(content().string(not(containsString("tok-secret"))));
-        db.verify();
-        Notification n = pushed();
-        assertEquals("tok-secret", n.token());
-        assertEquals("Yêu cầu đặt lịch mới", n.title());
-        assertEquals("An · 09:30 14/10", n.body());
-        assertEquals("bookings", n.channel());
-        assertEquals("BOOKING_REQUESTED", n.data().get("type"));
-        assertEquals(BOOKING, n.data().get("bookingId"));
-    }
-
-    @Test
-    void aTakenSlotIsA409WithTheRpcCode() throws Exception {
-        db.expect(once(), requestTo(RPC)).andRespond(withSuccess(
-                "{\"code\":4101,\"httpStatus\":409,\"message\":\"slot taken\",\"data\":null}", MediaType.APPLICATION_JSON));
-        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
-                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value(4101));
+    void directCreateIsClosedPaymentComesFirst() throws Exception {
+        String auth = signedIn();
+        for (String body : new String[]{BODY, "{}"}) {
+            mvc.perform(post("/api/v1/bookings").header("Authorization", auth)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value(4002))
+                    .andExpect(jsonPath("$.message").value("payment required"));
+        }
+        db.verify();   // no expectation was set: any call would have failed
         verify(fcm, never()).send(any());
     }
 
     @Test
-    void badInputIsRefusedBeforeTheDatabase() throws Exception {
-        String auth = signedIn();
-        for (String body : new String[]{
-                "{\"pharmacistId\":\"nope\",\"startsAt\":\"2026-10-14T09:30:00+07:00\",\"topic\":\"x\"}",
-                "{\"pharmacistId\":\"" + PHARMACIST + "\",\"startsAt\":\"tomorrow\",\"topic\":\"x\"}",
-                "{\"pharmacistId\":\"" + PHARMACIST + "\",\"startsAt\":\"2026-10-14T09:30:00+07:00\",\"topic\":\"   \"}"}) {
-            mvc.perform(post("/api/v1/bookings").header("Authorization", auth)
-                            .contentType(MediaType.APPLICATION_JSON).content(body))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.code").value(4001));
-        }
-        db.verify();   // no expectation was set: any call would have failed
+    void slotsCarryThePharmacistsFee() throws Exception {
+        db.expect(once(), requestTo(RPC))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_operation").value("slots"))
+                .andRespond(withSuccess(ok("{\"pharmacistId\":\"" + PHARMACIST + "\",\"slotMinutes\":30,\"days\":[],"
+                        + "\"serverNow\":\"2026-10-14T00:00:00+00:00\"}"), MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(FEES))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacists[0]").value(PHARMACIST))
+                .andRespond(withSuccess("[{\"pharmacist_id\":\"" + PHARMACIST + "\",\"tier\":2,\"multiplier\":1.5,"
+                        + "\"fee_vnd\":45000}]", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/api/v1/bookings/slots").param("pharmacistId", PHARMACIST).header("Authorization", signedIn()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.slotMinutes").value(30))
+                .andExpect(jsonPath("$.data.fee.tier").value(2))
+                .andExpect(jsonPath("$.data.fee.multiplier").value(1.5))
+                .andExpect(jsonPath("$.data.fee.feeVnd").value(45000));
+        db.verify();
     }
 
     @Test

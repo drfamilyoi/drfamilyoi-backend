@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.consultation.ConsultationFees;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.jobs.Notification;
@@ -98,6 +99,8 @@ class PaymentControllerTest {
     ReminderJob jobs;
     @MockitoBean
     ConsultationNotificationService notifications;
+    @MockitoBean
+    ConsultationFees fees;
 
     PaymentGateway gateway;
     MockRestServiceServer db;

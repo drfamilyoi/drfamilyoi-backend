@@ -111,8 +111,8 @@ public class PaymentController {
                 </body></html>""";
     }
 
-    /** Render is behind a proxy: the first X-Forwarded-For hop is the user. VNPay requires some IP. */
-    private static String clientIp(HttpServletRequest request) {
+    /** Render is behind a proxy: the first X-Forwarded-For hop is the user. VNPay requires some IP. Shared with ConsultationCheckoutController. */
+    static String clientIp(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-For");
         String ip = forwarded == null || forwarded.isBlank() ? request.getRemoteAddr() : forwarded.split(",")[0].trim();
         return ip != null && IP.matcher(ip).matches() ? ip : "127.0.0.1";

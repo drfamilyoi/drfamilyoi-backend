@@ -32,6 +32,7 @@ class ConsultationDecisionControllerTest {
     @MockitoBean JwtDecoder decoder;
     @MockitoBean ConsultationRepository repository;
     @MockitoBean ConsultationEligibility eligibility;
+    @MockitoBean ConsultationFees fees;
     @MockitoBean ConsultationNotificationService notifications;
     @MockitoBean ConsultationCoverageService coverage;
     @BeforeEach void setup() {
