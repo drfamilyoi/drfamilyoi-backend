@@ -98,6 +98,17 @@ public class BookingService {
         return Map.of("expired", data.path("expired").asInt(0), "notified", notified);
     }
 
+    /**
+     * DFOI-308: a paid booking is created by {@code confirm_payment}, not by {@link #create}; this sends the
+     * pharmacist the same BOOKING_REQUESTED push. {@code patientName}/{@code startsAt} are read from
+     * {@code notify} when present; otherwise the body falls back like {@link #withPush} does.
+     */
+    public void notifyRequested(JsonNode notify, String bookingId) {
+        push(notify.path("token").asString(null), "Yêu cầu đặt lịch mới",
+                notify.path("patientName").asString("Bệnh nhân") + " · " + time(notify.path("startsAt").asString(null)),
+                "BOOKING_REQUESTED", bookingId);
+    }
+
     /** Sends the push described by {@code notify} (best effort) and returns the data without it. */
     private JsonNode withPush(JsonNode data) {
         JsonNode notify = data.path("notify");
