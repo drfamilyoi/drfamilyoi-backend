@@ -283,16 +283,42 @@ class PaymentControllerTest {
         when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 60000, "T1", Callback.Outcome.PAID));
         db.expect(once(), requestTo(DB + "/rpc/confirm_payment"))
                 .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"bookingId\":\"" + booking + "\","
-                        + "\"notify\":{\"token\":\"tok-d\",\"type\":\"BOOKING_REQUESTED\"}"), MediaType.APPLICATION_JSON));
+                        + "\"notify\":{\"token\":\"tok-d\",\"type\":\"BOOKING_REQUESTED\",\"patientName\":\"Lan\","
+                        + "\"startsAt\":\"2026-10-28T02:00:00+00:00\"}"), MediaType.APPLICATION_JSON));
         mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
         db.verify();
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
         verify(fcm).send(sent.capture());
         assertEquals("tok-d", sent.getValue().token());
         assertEquals("Yêu cầu đặt lịch mới", sent.getValue().title());
+        assertEquals("Lan · 09:00 28/10", sent.getValue().body());   // VN time
         assertEquals("BOOKING_REQUESTED", sent.getValue().data().get("type"));
         assertEquals(booking, sent.getValue().data().get("bookingId"));
         verify(notifications, never()).trySession(any());
+    }
+
+    @Test
+    void aConfirmThatEndedInARefundPushesNothingHere() throws Exception {
+        when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 60000, "T1", Callback.Outcome.PAID));
+        db.expect(once(), requestTo(DB + "/rpc/confirm_payment"))
+                .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"refundReason\":\"PHARMACIST_UNAVAILABLE\""),
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
+        db.verify();
+        verify(fcm, never()).send(any());
+        verify(notifications, never()).trySession(any());
+    }
+
+    @Test
+    void aFailedBookingPushStillAcknowledgesThePayment() throws Exception {
+        when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 60000, "T1", Callback.Outcome.PAID));
+        when(fcm.send(any())).thenThrow(new IllegalStateException("fcm down"));
+        db.expect(once(), requestTo(DB + "/rpc/confirm_payment"))
+                .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"bookingId\":\"33333333-3333-3333-3333-333333333333\","
+                        + "\"notify\":{\"token\":\"tok-d\",\"type\":\"BOOKING_REQUESTED\"}"), MediaType.APPLICATION_JSON));
+        mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
+        db.verify();
+        verify(fcm).send(any());
     }
 
     @Test
@@ -456,6 +482,7 @@ class PaymentControllerTest {
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("CANCELLED"))
                 .andRespond(withSuccess("\"CANCELLED\"", MediaType.APPLICATION_JSON));
         // DFOI45: young and unpaid → left alone; DFOI44: the gateway errored → counted, the next run retries
+        expectNoClosedConsultations();
 
         mvc.perform(post("/jobs/payments/reconcile").header("X-Cron-Secret", "s3cret"))
                 .andExpect(status().isOk())
@@ -479,7 +506,9 @@ class PaymentControllerTest {
         db.expect(once(), requestTo(DB + "/rpc/fail_payment"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_reference").value("DFOI50"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("CANCELLED"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reason").value("expired: never paid at the gateway"))
                 .andRespond(withSuccess("\"CANCELLED\"", MediaType.APPLICATION_JSON));
+        expectNoClosedConsultations();
 
         mvc.perform(post("/jobs/payments/reconcile").header("X-Cron-Secret", "s3cret"))
                 .andExpect(status().isOk())
@@ -487,6 +516,47 @@ class PaymentControllerTest {
                 .andExpect(jsonPath("$.expired").value(1))
                 .andExpect(jsonPath("$.pending").value(1));
         db.verify();
+    }
+
+    private void expectNoClosedConsultations() {
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andExpect(queryParam("status", "eq.CANCELLED"))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void reconcileAsksAgainAboutAConsultationItClosedAndRefundsALatePayment() throws Exception {
+        String hourAgo = Instant.now().minusSeconds(3600).toString();
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andExpect(queryParam("status", "eq.PENDING"))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        // Only consultations this job closed itself. A CANCELLED subscription, or a payment the gateway
+        // or the user cancelled, is never asked about again.
+        db.expect(once(), requestTo(containsString("failure_reason=eq.expired")))
+                .andExpect(queryParam("status", "eq.CANCELLED"))
+                .andExpect(queryParam("purpose", "eq.CONSULTATION"))
+                .andExpect(queryParam("created_at", startsWith("gte.")))
+                .andRespond(withSuccess("[" + row("DFOI60", hourAgo, "CONSULTATION") + ","
+                        + row("DFOI61", hourAgo, "CONSULTATION") + "]", MediaType.APPLICATION_JSON));
+        when(gateway.query(any())).thenAnswer(inv -> {
+            String ref = inv.<PaymentGateway.Order>getArgument(0).reference();
+            return ref.equals("DFOI60")
+                    ? new Callback(ref, 399999, "T7", Callback.Outcome.PAID)      // paid on the page after we closed it
+                    : new Callback(ref, 399999, "", Callback.Outcome.PENDING);
+        });
+        db.expect(once(), requestTo(DB + "/rpc/confirm_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reference").value("DFOI60"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_amount").value(399999))
+                .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"refundReason\":\"LATE_PAYMENT\""),
+                        MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/jobs/payments/reconcile").header("X-Cron-Secret", "s3cret"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.checked").value(0))
+                .andExpect(jsonPath("$.latePaid").value(1))
+                .andExpect(jsonPath("$.errors").value(0));
+        db.verify();   // DFOI61 (still unpaid) reached no confirm_payment
+        verify(fcm, never()).send(any());
     }
 
     @Test

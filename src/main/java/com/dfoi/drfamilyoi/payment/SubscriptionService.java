@@ -59,6 +59,8 @@ public class SubscriptionService {
     static final Duration ABANDONED_AFTER = Duration.ofHours(2);
     // A consultation checkout holds a slot / a pharmacist's attention; unpaid after 15 min it is closed.
     static final Duration CONSULTATION_ABANDONED_AFTER = Duration.ofMinutes(15);
+    // Written by reconcile when it closes an unpaid payment; also how it finds the ones to ask about again.
+    static final String NEVER_PAID = "expired: never paid at the gateway";
     public static final String CHANNEL = "payments";
     public static final String TYPE = "SUBSCRIPTION_ACTIVATED";
 
@@ -178,6 +180,10 @@ public class SubscriptionService {
      * screen stays PENDING for good. A payment still unpaid after {@link #ABANDONED_AFTER} (a consultation:
      * {@link #CONSULTATION_ABANDONED_AFTER}) is closed as CANCELLED; confirm_payment still accepts a late
      * success for it (a consultation is then refunded as LATE_PAYMENT).
+     *
+     * A consultation closed that way after only 15 minutes can still be paid on the gateway's page, and
+     * without the IPN nothing would notice: so each run also asks again about those of the last day
+     * ({@code latePaid}). A subscription is closed after 2 hours and is not asked about again.
      */
     public Map<String, Object> reconcile() {
         Instant now = Instant.now();
@@ -206,8 +212,7 @@ public class SubscriptionService {
                         pending++;
                         continue;
                     }
-                    rpc("fail_payment", Map.of("p_reference", ref, "p_status", "CANCELLED",
-                            "p_reason", "expired: never paid at the gateway"));
+                    rpc("fail_payment", Map.of("p_reference", ref, "p_status", "CANCELLED", "p_reason", NEVER_PAID));
                     expired++;
                     continue;
                 }
@@ -220,12 +225,41 @@ public class SubscriptionService {
                 errors++;
             }
         }
+        int latePaid = 0;
+        JsonNode closed = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/payments")
+                        .queryParam("select", "id,patient_id,reference,order_code,amount,status,purpose,package,gateway,created_at")
+                        .queryParam("status", "eq.CANCELLED")
+                        .queryParam("purpose", "eq.CONSULTATION")
+                        .queryParam("failure_reason", "eq." + NEVER_PAID)
+                        .queryParam("created_at", "gte." + now.minus(RECONCILE_WINDOW))
+                        .queryParam("order", "created_at")
+                        .build())
+                .retrieve().body(JsonNode.class);
+        for (JsonNode pay : closed == null ? List.<JsonNode>of() : closed) {
+            PaymentGateway gateway = gateways.get(str(pay, "gateway")).orElse(null);
+            if (gateway == null || !gateway.configured()) continue;
+            String ref = pay.path("reference").asString("");
+            try {
+                Callback c = gateway.query(order(pay, "127.0.0.1"));
+                if (c.outcome() != Callback.Outcome.PAID) continue;
+                log.info("[payments/reconcile] {} {} paid after it was closed", gateway.code(), ref);
+                // confirm_payment records it PAID and refunds it as LATE_PAYMENT.
+                PaymentGateway.Ack ack = settle(c);
+                if (ack == PaymentGateway.Ack.OK || ack == PaymentGateway.Ack.ALREADY_CONFIRMED) latePaid++;
+                else errors++;
+            } catch (RuntimeException e) {
+                log.warn("[payments/reconcile] {} {} late query failed: {}", gateway.code(), ref, e.getMessage());
+                errors++;
+            }
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("checked", checked);
         out.put("paid", paid);
         out.put("failed", failed);
         out.put("expired", expired);
         out.put("pending", pending);
+        out.put("latePaid", latePaid);
         out.put("errors", errors);
         return out;
     }
