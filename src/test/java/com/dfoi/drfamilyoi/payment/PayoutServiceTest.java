@@ -145,6 +145,17 @@ class PayoutServiceTest {
     }
 
     @Test
+    void anUnknownGatewayOutcomeIsNotFailedAndNotPushed() {
+        db.expect(once(), requestTo(RPC + "claim_due_payouts"))
+                .andRespond(withSuccess("{\"payouts\":[" + claim("po8") + "]}", MediaType.APPLICATION_JSON));
+        when(gateway.transfer(any())).thenThrow(new IllegalStateException("read timed out"));
+
+        assertEquals(Map.of("claimed", 1, "paid", 0, "failed", 0, "escalated", 0, "unconfirmed", 1), payouts.run());
+        verifyNoInteractions(fcm);
+        db.verify();   // neither fail_payout nor complete_payout was expected
+    }
+
+    @Test
     void nothingDueCallsNoGateway() {
         db.expect(once(), requestTo(RPC + "claim_due_payouts"))
                 .andRespond(withSuccess("{\"payouts\":[]}", MediaType.APPLICATION_JSON));

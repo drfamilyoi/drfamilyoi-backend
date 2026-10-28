@@ -88,8 +88,13 @@ public class PayoutService {
                     bank.path("bankBin").asString(""), bank.path("accountNumber").asString(""),
                     bank.path("accountHolderName").asString("")));
         } catch (RuntimeException e) {
-            // ponytail: any RuntimeException from a real bank (a timeout is an unknown outcome) is treated as failed here;
-            // a real gateway should split PayoutFailedException from unknown outcomes.
+            if (!(e instanceof PayoutFailedException)) {
+                // Outcome unknown (e.g. a timeout): the money may have moved, so do not fail the payout. The row stays
+                // PROCESSING; the next run re-claims it after 15 minutes with the same payout id and the same
+                // bank_snapshot (the idempotency key) and transfers or completes it.
+                log.error("[payouts] transfer {} has an unknown outcome: {}", id, e.toString());
+                return new Outcome(false, false, true);
+            }
             log.warn("[payouts] {} failed: {}", id, e.toString());
             try {
                 JsonNode f = rpc("fail_payout", ConsultationRpc.args("p_payout", id, "p_reason", String.valueOf(e.getMessage())));
