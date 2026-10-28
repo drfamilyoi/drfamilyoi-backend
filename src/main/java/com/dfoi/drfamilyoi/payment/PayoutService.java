@@ -49,51 +49,76 @@ public class PayoutService {
         this.gateway = gateway;
     }
 
-    private record Outcome(boolean paid, boolean escalated) { }
+    private record Outcome(boolean paid, boolean escalated, boolean unconfirmed) { }
 
     /** {@code POST /jobs/payouts/run}, pg_cron daily 02:00 UTC (09:00 VN). */
     public Map<String, Object> run() {
-        JsonNode claims = rpc.call("claim_due_payouts", Map.of()).path("payouts");
-        int paid = 0, failed = 0, escalated = 0;
+        JsonNode claims = rpc("claim_due_payouts", Map.of()).path("payouts");
+        int paid = 0, failed = 0, escalated = 0, unconfirmed = 0;
         for (JsonNode claim : claims) {
             Outcome o = transfer(claim);
             if (o.paid()) paid++;
+            else if (o.unconfirmed()) unconfirmed++;
             else {
                 failed++;
                 if (o.escalated()) escalated++;
             }
         }
-        return Map.of("claimed", claims.size(), "paid", paid, "failed", failed, "escalated", escalated);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("claimed", claims.size());
+        out.put("paid", paid);
+        out.put("failed", failed);
+        out.put("escalated", escalated);
+        out.put("unconfirmed", unconfirmed);
+        return out;
     }
 
-    /** Gateway, then complete or fail, then the push. Never throws: one bad payout must not stop the run. */
+    /**
+     * Gateway, then complete or fail, then the push. Never throws: one bad payout must not stop the run.
+     * Only a gateway exception is a failed transfer. If the money moved but {@code complete_payout} failed, the row
+     * stays PROCESSING: 083's claim returns PROCESSING rows older than 15 minutes, so the next run transfers again
+     * with the same payout id (the gateway's idempotency key) and completes it.
+     */
     private Outcome transfer(JsonNode claim) {
         String id = claim.path("payoutId").asString("");
         JsonNode bank = claim.path("bank");
+        PayoutGateway.Transfer t;
         try {
-            PayoutGateway.Transfer t = gateway.transfer(new PayoutGateway.Request(id, claim.path("netVnd").asLong(),
+            t = gateway.transfer(new PayoutGateway.Request(id, claim.path("netVnd").asLong(),
                     bank.path("bankBin").asString(""), bank.path("accountNumber").asString(""),
                     bank.path("accountHolderName").asString("")));
-            JsonNode done = rpc.call("complete_payout", ConsultationRpc.args("p_payout", id, "p_gateway_ref", t.reference()));
+        } catch (RuntimeException e) {
+            // ponytail: any RuntimeException from a real bank (a timeout is an unknown outcome) is treated as failed here;
+            // a real gateway should split PayoutFailedException from unknown outcomes.
+            log.warn("[payouts] {} failed: {}", id, e.toString());
+            try {
+                JsonNode f = rpc("fail_payout", ConsultationRpc.args("p_payout", id, "p_reason", String.valueOf(e.getMessage())));
+                boolean escalated = f.path("escalated").asBoolean(false);
+                push(f.path("token").asString(""), "Chưa chuyển được thu nhập",
+                        escalated ? "Admin sẽ xử lý." : "Hệ thống sẽ thử lại vào ngày mai.", FAILED_TYPE, id);
+                return new Outcome(false, escalated, false);
+            } catch (RuntimeException f) {
+                log.error("[payouts] fail_payout {}: {}", id, f.toString());
+                return new Outcome(false, false, false);
+            }
+        }
+        try {
+            JsonNode done = rpc("complete_payout", ConsultationRpc.args("p_payout", id, "p_gateway_ref", t.reference()));
             if (done.path("changed").asBoolean(false)) {
                 push(done.path("token").asString(""), "Đã chuyển " + vnd(done.path("netVnd").asLong()),
                         "Thu nhập tháng " + monthLabel(done.path("period").asString("")) + " đã về tài khoản "
                                 + masked(done.path("accountNumber").asString("")) + ".", PAID_TYPE, id);
             }
-            return new Outcome(true, false);
+            return new Outcome(true, false, false);
         } catch (RuntimeException e) {
-            log.warn("[payouts] {} failed: {}", id, e.toString());
-            try {
-                JsonNode f = rpc.call("fail_payout", ConsultationRpc.args("p_payout", id, "p_reason", String.valueOf(e.getMessage())));
-                boolean escalated = f.path("escalated").asBoolean(false);
-                push(f.path("token").asString(""), "Chưa chuyển được thu nhập",
-                        escalated ? "Admin sẽ xử lý." : "Hệ thống sẽ thử lại vào ngày mai.", FAILED_TYPE, id);
-                return new Outcome(false, escalated);
-            } catch (RuntimeException f) {
-                log.error("[payouts] fail_payout {}: {}", id, f.toString());
-                return new Outcome(false, false);
-            }
+            log.error("[payouts] complete_payout {} after a successful transfer: {}", id, e.toString());
+            return new Outcome(false, false, true);
         }
+    }
+
+    private JsonNode rpc(String function, Map<String, Object> args) {
+        JsonNode out = rpc.call(function, args);
+        return out == null ? tools.jackson.databind.node.MissingNode.getInstance() : out;
     }
 
     private void push(String token, String title, String body, String type, String payoutId) {
@@ -160,20 +185,22 @@ public class PayoutService {
 
     /** {@code POST /admin/payouts/{id}/retry}: synchronous transfer inside the admin request. */
     public Map<String, Object> retry(String adminId, String id) {
-        JsonNode claim = rpc.call("admin_retry_payout", ConsultationRpc.args("p_admin", adminId,
+        JsonNode claim = rpc("admin_retry_payout", ConsultationRpc.args("p_admin", adminId,
                 "p_payout", ConsultationRpc.uuid(id, "payout id")));
         transfer(claim);
         return detail(id);
     }
 
     public JsonNode adjust(String adminId, String pharmacistId, Object amountVnd, Object reason) {
-        return rpc.call("admin_add_adjustment", ConsultationRpc.args("p_admin", adminId,
+        if (!(amountVnd instanceof Integer || amountVnd instanceof Long)) throw HttpError.badRequest("amountVnd must be an integer");
+        if (!(reason instanceof String)) throw HttpError.badRequest("reason must be a string");
+        return rpc("admin_add_adjustment", ConsultationRpc.args("p_admin", adminId,
                 "p_pharmacist", ConsultationRpc.uuid(pharmacistId, "pharmacist id"), "p_amount_vnd", amountVnd, "p_reason", reason));
     }
 
     /** {@code GET /admin/finance/summary?month=YYYY-MM}. */
     public JsonNode summary(String adminId, String month) {
-        return rpc.call("admin_finance_summary", ConsultationRpc.args("p_admin", adminId, "p_month", month(month).toString()));
+        return rpc("admin_finance_summary", ConsultationRpc.args("p_admin", adminId, "p_month", month(month).toString()));
     }
 
     private static Map<String, Object> view(JsonNode r, Map<String, JsonNode> people) {
@@ -184,13 +211,12 @@ public class PayoutService {
         return out;
     }
 
-
-    /** id → {id, full_name, email, fcm_token}; {@code service_role} — these are other users' rows. */
+    /** id → {id, full_name, email}; {@code service_role} — these are other users' rows. */
     Map<String, JsonNode> users(List<String> ids) {
         Map<String, JsonNode> out = new LinkedHashMap<>();
         if (ids.isEmpty()) return out;
         JsonNode rows = supabase.asAdmin().get()
-                .uri(u -> u.path("/rest/v1/users").queryParam("select", "id,full_name,email,fcm_token")
+                .uri(u -> u.path("/rest/v1/users").queryParam("select", "id,full_name,email")
                         .queryParam("id", "in.(" + String.join(",", ids) + ")").build())
                 .retrieve().body(JsonNode.class);
         if (rows != null) for (JsonNode u : rows) out.put(u.path("id").asString(""), u);
@@ -210,11 +236,11 @@ public class PayoutService {
     }
 
     private static LocalDate month(String period) {
-        if (!MONTH.matcher(period).matches()) throw HttpError.badRequest("period must be YYYY-MM");
+        if (!MONTH.matcher(period).matches()) throw HttpError.badRequest("must be YYYY-MM");
         try {
             return LocalDate.parse(period + "-01");
         } catch (RuntimeException e) {
-            throw HttpError.badRequest("period must be YYYY-MM");
+            throw HttpError.badRequest("must be YYYY-MM");
         }
     }
 

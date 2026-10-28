@@ -22,6 +22,7 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class PayoutServiceTest {
@@ -60,7 +61,7 @@ class PayoutServiceTest {
 
         Map<String, Object> out = payouts.run();
 
-        assertEquals(Map.of("claimed", 1, "paid", 1, "failed", 0, "escalated", 0), out);
+        assertEquals(Map.of("claimed", 1, "paid", 1, "failed", 0, "escalated", 0, "unconfirmed", 0), out);
         ArgumentCaptor<PayoutGateway.Request> req = ArgumentCaptor.forClass(PayoutGateway.Request.class);
         verify(gateway).transfer(req.capture());
         assertEquals(new PayoutGateway.Request("po1", 73500, "970436", "0123456789", "NGUYEN D"), req.getValue());
@@ -81,7 +82,7 @@ class PayoutServiceTest {
                 .andExpect(jsonPath("$.p_reason").value("sandbox transfer configured to fail"))
                 .andRespond(withSuccess("{\"attempts\":1,\"escalated\":false,\"token\":\"tok-d\"}", MediaType.APPLICATION_JSON));
 
-        assertEquals(Map.of("claimed", 1, "paid", 0, "failed", 1, "escalated", 0), payouts.run());
+        assertEquals(Map.of("claimed", 1, "paid", 0, "failed", 1, "escalated", 0, "unconfirmed", 0), payouts.run());
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
         verify(fcm).send(sent.capture());
         assertEquals("Chưa chuyển được thu nhập", sent.getValue().title());
@@ -102,6 +103,45 @@ class PayoutServiceTest {
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
         verify(fcm).send(sent.capture());
         assertEquals("Admin sẽ xử lý.", sent.getValue().body());
+    }
+
+    private static final String PAID_BODY = "{\"changed\":true,\"netVnd\":1,\"period\":\"2026-09-01\",\"accountNumber\":\"1234\",\"token\":\"t\"}";
+
+    @Test
+    void aCompletionFailureAfterASuccessfulTransferIsNeitherPaidNorFailed() {
+        db.expect(once(), requestTo(RPC + "claim_due_payouts"))
+                .andRespond(withSuccess("{\"payouts\":[" + claim("po4") + "]}", MediaType.APPLICATION_JSON));
+        when(gateway.transfer(any())).thenReturn(new PayoutGateway.Transfer("SBPO-po4"));
+        db.expect(once(), requestTo(RPC + "complete_payout")).andRespond(withServerError());
+
+        assertEquals(Map.of("claimed", 1, "paid", 0, "failed", 0, "escalated", 0, "unconfirmed", 1), payouts.run());
+        verifyNoInteractions(fcm);
+        db.verify();   // fail_payout was never expected, so calling it would have thrown
+    }
+
+    @Test
+    void oneFailingClaimDoesNotStopTheNext() {
+        db.expect(once(), requestTo(RPC + "claim_due_payouts"))
+                .andRespond(withSuccess("{\"payouts\":[" + claim("po5") + "," + claim("po6") + "]}", MediaType.APPLICATION_JSON));
+        when(gateway.transfer(any())).thenThrow(new PayoutFailedException("down"))
+                .thenReturn(new PayoutGateway.Transfer("SBPO-po6"));
+        db.expect(once(), requestTo(RPC + "fail_payout"))
+                .andRespond(withSuccess("{\"attempts\":1,\"escalated\":false,\"token\":\"\"}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(RPC + "complete_payout")).andRespond(withSuccess(PAID_BODY, MediaType.APPLICATION_JSON));
+
+        assertEquals(Map.of("claimed", 2, "paid", 1, "failed", 1, "escalated", 0, "unconfirmed", 0), payouts.run());
+        db.verify();
+    }
+
+    @Test
+    void aThrowingPushDoesNotBreakTheRun() {
+        db.expect(once(), requestTo(RPC + "claim_due_payouts"))
+                .andRespond(withSuccess("{\"payouts\":[" + claim("po7") + "]}", MediaType.APPLICATION_JSON));
+        when(gateway.transfer(any())).thenReturn(new PayoutGateway.Transfer("SBPO-po7"));
+        db.expect(once(), requestTo(RPC + "complete_payout")).andRespond(withSuccess(PAID_BODY, MediaType.APPLICATION_JSON));
+        when(fcm.send(any())).thenThrow(new IllegalStateException("fcm down"));
+
+        assertEquals(1, payouts.run().get("paid"));
     }
 
     @Test

@@ -3,9 +3,9 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
-import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
+import com.dfoi.drfamilyoi.payment.PayoutFailedException;
 import com.dfoi.drfamilyoi.payment.PayoutGateway;
 import com.dfoi.drfamilyoi.payment.PayoutService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
@@ -13,12 +13,10 @@ import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -36,16 +34,13 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 
 import static org.hamcrest.Matchers.startsWith;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -116,6 +111,7 @@ class AdminFinanceControllerTest {
     @Test
     void everyAdminEndpointRefusesNonAdmins() throws Exception {
         String auth = as(USER);
+        mvc.perform(post("/admin/payouts/" + PAYOUT + "/retry").header("Authorization", auth)).andExpect(status().isForbidden());
         for (String path : new String[]{"/admin/payouts", "/admin/payments", "/admin/payouts/" + PAYOUT, "/admin/payments/" + PAYOUT}) {
             mvc.perform(get(path).header("Authorization", auth)).andExpect(status().isForbidden());
         }
@@ -221,6 +217,42 @@ class AdminFinanceControllerTest {
         mvc.perform(post("/admin/earnings/adjustments").header("Authorization", user).contentType(MediaType.APPLICATION_JSON)
                 .content("{}")).andExpect(status().isForbidden());
         mvc.perform(get("/admin/finance/summary?month=2026-09").header("Authorization", user)).andExpect(status().isForbidden());
+        db.verify();
+    }
+
+    @Test
+    void adminRetryWhoseTransferFailsStillReturnsTheDetail() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/admin_retry_payout"))
+                .andRespond(withSuccess("{\"payoutId\":\"" + PAYOUT + "\",\"netVnd\":1,\"bank\":{}}", MediaType.APPLICATION_JSON));
+        when(gateway.transfer(any())).thenThrow(new PayoutFailedException("bank down"));
+        db.expect(once(), requestTo(DB + "/rpc/fail_payout"))
+                .andRespond(withSuccess("{\"attempts\":4,\"escalated\":true,\"token\":\"\"}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_payouts")))
+                .andRespond(withSuccess("[{\"id\":\"" + PAYOUT + "\",\"pharmacist_id\":\"" + PHARM + "\",\"status\":\"FAILED\",\"attempts\":4}]",
+                        MediaType.APPLICATION_JSON));
+        db.expect(ExpectedCount.manyTimes(), requestTo(startsWith(DB + "/users")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_earnings")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/payouts/" + PAYOUT + "/retry").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FAILED"));
+        db.verify();
+    }
+
+    @Test
+    void badAdjustmentAndSummaryInputIsA400() throws Exception {
+        String auth = as(ADMIN);
+        String who = "{\"pharmacistId\":\"" + PHARM + "\",";
+        for (String body : new String[]{
+                who + "\"amountVnd\":\"5000\",\"reason\":\"x\"}",
+                who + "\"amountVnd\":5.5,\"reason\":\"x\"}",
+                who + "\"amountVnd\":-5000,\"reason\":7}",
+                who + "\"amountVnd\":-5000}"}) {
+            mvc.perform(post("/admin/earnings/adjustments").header("Authorization", auth)
+                    .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get("/admin/finance/summary?month=bad").header("Authorization", auth)).andExpect(status().isBadRequest());
         db.verify();
     }
 

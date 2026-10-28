@@ -255,10 +255,10 @@ index on open calls per session).
     login callback is still accepted if it is before the end.
   - **Collusion.** A pharmacist who controls a GOLD patient account (GOLD also
     covers up to 7 family members via `consultation_covered`, 067) can farm
-    30.000₫ per real ≥ 60 s call with themselves. No per-pair cap yet. Later:
-    cap payable sessions per (pharmacist, patient) pair in
-    `compute_monthly_payouts` (062), and have the admin review the top pairs
-    before `record_payout_paid`. On production `PAYOS_TEST_DIVISOR` and
+    the consultation earning with themselves. No per-pair cap yet. Later:
+    cap paid sessions per (pharmacist, patient) pair in the earnings that
+    `claim_due_payouts` (083) pays out, and have the admin review the top pairs
+    before the 5th. On production `PAYOS_TEST_DIVISOR` and
     `CONSULTATION_ALLOW_IN_DEV` must be unset, or GOLD is near-free.
   - A crashed client's logout callback arrives only after ZegoCloud's heartbeat
     timeout, so a short call can be recorded ~60–90 s long (and become payable);
@@ -289,16 +289,20 @@ Consultations are prepaid per session (migration 082). Money rules live in Postg
 - **`users.role` is never written from here** except through
   `review_pharmacist_application`. Clients can write only 6 columns of `users`
   (migration 004).
-- **Money is decided in Postgres** (Flutter repo, migrations 060–062, from
-  2026-10-09). Users buy monthly packages priced in `subscription_packages`;
-  every verified gateway result goes through `confirm_payment()` (082), which
-  activates a subscription or creates the consultation request/booking (from a
-  verified callback or a server-side status query, never from the return URL).
-  Pharmacists earn `payout_rate_per_call()` (30,000₫) per session with a call
-  connected ≥ 60 s (`payable_calls`); the admin pays monthly through
-  `record_payout_paid()`. There is no wallet, no per-consultation fee and no
-  withdrawal endpoint any more — `settle_payment` / `request_withdrawal` are
-  dead. A rate change is a new migration, not an edit to 062.
+- **Money is decided in Postgres** (Flutter repo, migrations 060, 082, 083).
+  Users buy monthly packages priced in `subscription_packages` and pay per
+  consultation (082); every verified gateway result goes through
+  `confirm_payment()`, which activates a subscription or creates the
+  consultation request/booking (from a verified callback or a server-side status
+  query, never from the return URL). Each paid consultation is a
+  `pharmacist_earnings` row; the platform keeps a 30% commission. Pharmacists
+  are paid automatically each month: `POST /jobs/payouts/run` calls
+  `claim_due_payouts()` from the 5th (VN time), the `PayoutGateway` transfers,
+  `complete_payout()` / `fail_payout()` record it. A transfer whose completion
+  failed stays PROCESSING and is reclaimed (after 15 minutes) by the next run,
+  which transfers again with the same payout id and completes it. There is no
+  wallet and no withdrawal endpoint; `settle_payment` / `request_withdrawal`
+  are dead, and so is the manual `record_payout_paid()` (062).
 - **Patient EMR for the pharmacist** (DFOI-242, migration 071, needs to be run first):
   `GET /api/v1/consultations/{id}/emr` calls `consult_emr(p_actor, p_session)`. Only the
   session's pharmacist while it is ACTIVE (else 403, unknown session 404); every success
