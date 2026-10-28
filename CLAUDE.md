@@ -53,10 +53,10 @@ Admin lives here.
 | `cron.job` | Schedule (UTC) | Endpoint |
 |---|---|---|
 | `drfamilyoi-reminders` | `*/10 * * * *` | `POST /jobs/reminders` — also keeps Render awake |
-| `payouts-compute` | `30 17 * * *` (00:30 VN) | `POST /jobs/payouts/compute[?period=YYYY-MM]` |
-| `payouts-overdue` | `0 2 * * *` (09:00 VN) | `POST /jobs/payouts/overdue` |
+| `payouts-run` | `0 2 * * *` (09:00 VN) | `POST /jobs/payouts/run` (DFOI-309) — `claim_due_payouts()` from the 5th (VN), `PayoutGateway.transfer`, `complete_payout()` / `fail_payout()` (retry next day, 3 failures escalate to the admin), push `PAYOUT_PAID` / `PAYOUT_FAILED` |
 | `consultation-expiry` | `*/5 * * * *` | `POST /jobs/consultations/expiry` — expires unanswered requests (15 min) and drains request push retries (DFOI-47/237) |
-| `payments-reconcile` | `*/5 * * * *` | `POST /jobs/payments/reconcile` — asks the gateway about every PENDING subscription payment of the last 24 h and settles it; unpaid after 2 h → CANCELLED. Without it a payment finished after the app left its waiting screen stays PENDING (the IPN never arrived on the sandbox, 13/10) |
+| `payments-reconcile` | `*/5 * * * *` | `POST /jobs/payments/reconcile` — asks the gateway about every PENDING subscription payment of the last 24 h and settles it; unpaid after 2 h → CANCELLED; consultation payments are closed after 15 min, and it asks again about consultation payments it closed (a late success is refunded `LATE_PAYMENT`). Without it a payment finished after the app left its waiting screen stays PENDING (the IPN never arrived on the sandbox, 13/10) |
+| `payments-refunds` | `*/5 * * * *` | `POST /jobs/payments/refunds` (DFOI-308) — `claim_refunds()` leases each queued refund, the sandbox refund runs (`RefundJob.refund`), `complete_refund()` / `fail_refund()` (3 failures → escalated to the admin), then `PaymentNotices` sends the `payment_events` outbox (`PAYMENT_REFUNDED`, `INVOICE_ISSUED`; channel `payments`). Set the cron after migration 082 is live |
 | `subscriptions-expiry` | `*/5 * * * *` | `POST /jobs/subscriptions/expiry` — `claim_subscription_expiries()` (073): pushes `SUBSCRIPTION_EXPIRED` once to each user whose plan just dropped (a stacked renewal of the same plan stays silent), and cancels upcoming bookings of anyone no longer covered by Gold (push `BOOKING_CANCELLED` to both sides, data `bookingId` + `role` = `PATIENT`\|`PHARMACIST`). Freezing groups and locking members needs no job — it is derived from dates. The claim is stamped before the pushes, so a crash after it loses that push (the downgrade itself is derived from dates, nothing else is lost) |
 | `bookings-expiry` | `*/5 * * * *` | `POST /jobs/bookings/expiry` — expires booking requests nobody answered (DFOI-232) and pushes the patient |
 | `missed-doses` | `*/5 * * * *` | `POST /jobs/missed-doses` — calls `claim_missed_dose_alerts(30)` as redefined by migration 069 (2-hour lower bound, active plans only; 039 is the original): doses 30 min to 2 h overdue become MISSED (older ones stay PENDING, never alerted), and each caregiver gets an FCM (channel `missed_doses`, `type=MISSED_DOSE`, `patientId`, `logId`). The claim is atomic, so no repeat alerts; a crash after it loses that push. The job only finds doses after the `reminders` cron has created the PENDING logs. `claimed` counts alert rows (missed log x caregiver with a token), not logs marked MISSED. Create the pg_cron job only after migration 069 (lower bound on `claim_missed_dose_alerts`, so the old PENDING backlog is not flipped/pushed) has run and the app build handling `MISSED_DOSE` on channel `missed_doses` is out (DFOI-44/293) |
@@ -255,10 +255,10 @@ index on open calls per session).
     login callback is still accepted if it is before the end.
   - **Collusion.** A pharmacist who controls a GOLD patient account (GOLD also
     covers up to 7 family members via `consultation_covered`, 067) can farm
-    30.000₫ per real ≥ 60 s call with themselves. No per-pair cap yet. Later:
-    cap payable sessions per (pharmacist, patient) pair in
-    `compute_monthly_payouts` (062), and have the admin review the top pairs
-    before `record_payout_paid`. On production `PAYOS_TEST_DIVISOR` and
+    the consultation earning with themselves. No per-pair cap yet. Later:
+    cap paid sessions per (pharmacist, patient) pair in the earnings that
+    `claim_due_payouts` (083) pays out, and have the admin review the top pairs
+    before the 5th. On production `PAYOS_TEST_DIVISOR` and
     `CONSULTATION_ALLOW_IN_DEV` must be unset, or GOLD is near-free.
   - A crashed client's logout callback arrives only after ZegoCloud's heartbeat
     timeout, so a short call can be recorded ~60–90 s long (and become payable);
@@ -273,20 +273,36 @@ index on open calls per session).
   `https://drfamilyoi-backend.onrender.com/zego/callback`, events **room login**
   and **room logout**. Without them no call ever counts as connected.
 
+## Consultation payments (DFOI-308)
+
+Consultations are prepaid per session (migration 082). Money rules live in Postgres; this server only talks to the gateways.
+
+- `POST /api/v1/consultations/checkout` opens the payment; `POST /api/v1/consultations` and `POST /api/v1/bookings` now answer 403/4002 (no direct creates).
+- `POST /jobs/payments/refunds` (cron `payments-refunds`, `*/5`, `X-Cron-Secret`): refunds + payment pushes. Env `PAYMENTS_SANDBOX_REFUND_FAIL=true` makes every sandbox refund throw, to demo the retry ladder.
+- Admin: `GET /admin/payments?purpose=CONSULTATION[&status=][&escalated=true]`, `POST /admin/payments/{id}/refund-retry`, `GET|PUT /admin/consultation-pricing`, `PUT /admin/pharmacists/{id}/years-experience`, `GET /admin/invoices`.
+- `PATCH /admin/reports/{id}` with `"refund": true` (only with `status: RESOLVED`) resolves the complaint and queues the refund in one transaction.
+- Automatic payouts (DFOI-309, migration 083): `POST /jobs/payouts/run` (cron `payouts-run '0 2 * * *'` = 09:00 VN, `X-Cron-Secret`). Admin: `GET /admin/payouts?period=&status=PROCESSING|PAID|FAILED`, `POST /admin/payouts/{id}/retry`, `POST /admin/earnings/adjustments` `{pharmacistId, amountVnd, reason}`, `GET /admin/finance/summary?month=YYYY-MM`. `/admin/payouts/{id}/paid`, `/jobs/payouts/compute` and `/jobs/payouts/overdue` are gone. Env `PAYOUTS_SANDBOX_FAIL=true` makes every sandbox transfer throw, to demo the retry ladder. `PayoutGateway` is the swap point for a real bank API; the payout id is its idempotency key.
+- Error codes `[not defined in Appendix 5.3]`: 4201 (503, gateway not available), 4202 (502, gateway unavailable), 4203 (no price).
+
 ## Rules that outlive the port
 
 - **`users.role` is never written from here** except through
   `review_pharmacist_application`. Clients can write only 6 columns of `users`
   (migration 004).
-- **Money is decided in Postgres** (Flutter repo, migrations 060–062, from
-  2026-10-09). Users buy monthly packages priced in `subscription_packages`;
-  a subscription is activated only by `activate_subscription()` after a
-  verified callback or a server-side status query, never from the return URL.
-  Pharmacists earn `payout_rate_per_call()` (30,000₫) per session with a call
-  connected ≥ 60 s (`payable_calls`); the admin pays monthly through
-  `record_payout_paid()`. There is no wallet, no per-consultation fee and no
-  withdrawal endpoint any more — `settle_payment` / `request_withdrawal` are
-  dead. A rate change is a new migration, not an edit to 062.
+- **Money is decided in Postgres** (Flutter repo, migrations 060, 082, 083).
+  Users buy monthly packages priced in `subscription_packages` and pay per
+  consultation (082); every verified gateway result goes through
+  `confirm_payment()`, which activates a subscription or creates the
+  consultation request/booking (from a verified callback or a server-side status
+  query, never from the return URL). Each paid consultation is a
+  `pharmacist_earnings` row; the platform keeps a 30% commission. Pharmacists
+  are paid automatically each month: `POST /jobs/payouts/run` calls
+  `claim_due_payouts()` from the 5th (VN time), the `PayoutGateway` transfers,
+  `complete_payout()` / `fail_payout()` record it. A transfer whose completion
+  failed stays PROCESSING and is reclaimed (after 15 minutes) by the next run,
+  which transfers again with the same payout id and completes it. There is no
+  wallet and no withdrawal endpoint; `settle_payment` / `request_withdrawal`
+  are dead, and so is the manual `record_payout_paid()` (062).
 - **Patient EMR for the pharmacist** (DFOI-242, migration 071, needs to be run first):
   `GET /api/v1/consultations/{id}/emr` calls `consult_emr(p_actor, p_session)`. Only the
   session's pharmacist while it is ACTIVE (else 403, unknown session 404); every success

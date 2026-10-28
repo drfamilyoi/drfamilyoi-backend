@@ -5,6 +5,8 @@ import com.dfoi.drfamilyoi.consultation.*;
 import com.dfoi.drfamilyoi.service.ConsultationNotificationService;
 import com.dfoi.drfamilyoi.service.ConsultationRequestService;
 import com.dfoi.drfamilyoi.service.ConsultationCoverageService;
+import com.dfoi.drfamilyoi.supabase.SupabaseClients;
+import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,35 +16,53 @@ import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.client.RestClient;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import java.time.*;
 import java.util.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.client.ExpectedCount.once;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/** MVC slice only. JWT decoder, RPC and notifications replaced; no Supabase/provider connection. */
+/** MVC slice only. JWT decoder, RPC and notifications replaced; fees over a scripted PostgREST. */
 @WebMvcTest(ConsultationController.class)
-@Import({SecurityConfig.class, ConsultationRequestService.class, ConsultationExceptionHandler.class})
-@TestPropertySource(properties={"supabase.url=https://unused.invalid", "supabase.publishable-key=test"})
+@Import({SecurityConfig.class, ConsultationRequestService.class, ConsultationFees.class, ConsultationExceptionHandler.class})
+@TestPropertySource(properties={"supabase.url=https://example.supabase.co", "supabase.publishable-key=test"})
 class ConsultationControllerTest {
     static final UUID PATIENT = UUID.fromString("00000000-0000-4000-8000-000000000001");
     static final UUID PHARMACIST = UUID.fromString("00000000-0000-4000-8000-000000000002");
     static final UUID SESSION = UUID.fromString("00000000-0000-4000-8000-000000000003");
     static final Instant CREATED = Instant.parse("2026-10-11T00:00:00Z");
+    static final String FEES = "https://example.supabase.co/rest/v1/rpc/consultation_fees";
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @MockitoBean JwtDecoder decoder;
     @MockitoBean ConsultationRepository repository;
-    @MockitoBean ConsultationEligibility eligibility;
     @MockitoBean ConsultationNotificationService notifications;
     @MockitoBean ConsultationCoverageService coverage;
+    @MockitoBean SupabaseClients supabase;
+    MockRestServiceServer db;
     @BeforeEach void setup() {
         when(decoder.decode("patient")).thenReturn(Jwt.withTokenValue("patient").header("alg","RS256")
                 .subject(PATIENT.toString()).build());
-        when(eligibility.check(PATIENT)).thenReturn(ConsultationEligibility.Decision.ALLOWED);
+        RestClient.Builder builder = RestClient.builder();
+        db = MockRestServiceServer.bindTo(builder).build();
+        SupabaseClients real = new SupabaseClients(
+                new SupabaseProperties("https://example.supabase.co", "sb_publishable_test", "sb_secret_test"),
+                builder, JsonMapper.builder().build());
+        when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
+    }
+    static String feeRow(UUID id) {
+        return "{\"pharmacist_id\":\""+id+"\",\"tier\":3,\"multiplier\":2.0,\"fee_vnd\":60000}";
     }
     String body() { return "{\"pharmacistId\":\""+PHARMACIST+"\",\"topic\":\"Medication question\",\"requestNote\":\" note \"}"; }
     Map<String,Object> detail(String status, Instant now) {
@@ -67,13 +87,25 @@ class ConsultationControllerTest {
         verifyNoInteractions(repository);
     }
     @Test void directoryKeepsOffDutyAndExplicitFields() throws Exception {
+        UUID unpriced = UUID.fromString("00000000-0000-4000-8000-000000000009");
         success("directory",Map.of("items",List.of(Map.of("id",PHARMACIST,"name","Test pharmacist",
-                "specialties",List.of("Medication"),"rating",4.5,"ratingCount",2,"onDuty",false,"yearsExperience",6)),"serverNow",CREATED));
+                "specialties",List.of("Medication"),"rating",4.5,"ratingCount",2,"onDuty",false,"yearsExperience",6),
+                Map.of("id",unpriced,"name","No price","specialties",List.of(),"rating",0,"ratingCount",0,"onDuty",true)),
+                "serverNow",CREATED));
+        db.expect(once(), requestTo(FEES))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacists[0]").value(PHARMACIST.toString()))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacists[1]").value(unpriced.toString()))
+                .andRespond(withSuccess("["+feeRow(PHARMACIST)+"]", MediaType.APPLICATION_JSON));
         mvc.perform(get("/api/v1/consultations/pharmacists").header("Authorization","Bearer patient"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].onDuty").value(false))
                 .andExpect(jsonPath("$.data.items[0].rating").value(4.5))
                 .andExpect(jsonPath("$.data.items[0].yearsExperience").value(6))
+                .andExpect(jsonPath("$.data.items[0].fee.tier").value(3))
+                .andExpect(jsonPath("$.data.items[0].fee.multiplier").value(2.0))
+                .andExpect(jsonPath("$.data.items[0].fee.feeVnd").value(60000))
+                .andExpect(jsonPath("$.data.items[1].fee").value(nullValue()))
                 .andExpect(jsonPath("$.data.items[0].token").doesNotExist());
+        db.verify();
     }
     @Test void customerProfileIncludesAnonymousReviewsAndBindsVerifiedActor() throws Exception {
         Map<String,Object> profile = new HashMap<>();
@@ -83,9 +115,13 @@ class ConsultationControllerTest {
         profile.put("onDuty",true); profile.put("histogram",Map.of("5",1,"4",1));
         profile.put("reviews",List.of(Map.of("rating",5,"feedback","Helpful advice","ratedAt",CREATED)));
         success("profile",profile);
+        db.expect(once(), requestTo(FEES))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacists[0]").value(PHARMACIST.toString()))
+                .andRespond(withSuccess("["+feeRow(PHARMACIST)+"]", MediaType.APPLICATION_JSON));
         mvc.perform(get("/api/v1/consultations/pharmacists/"+PHARMACIST).param("offset","20")
                 .header("Authorization","Bearer patient")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.name").value("Public pharmacist"))
+                .andExpect(jsonPath("$.data.fee.feeVnd").value(60000))
                 .andExpect(jsonPath("$.data.reviews[0].feedback").value("Helpful advice"))
                 .andExpect(jsonPath("$.data.reviews[0].patientId").doesNotExist())
                 .andExpect(jsonPath("$.data.reviews[0].sessionId").doesNotExist());
@@ -99,36 +135,13 @@ class ConsultationControllerTest {
                 .header("Authorization","Bearer patient")).andExpect(status().isBadRequest());
         verifyNoInteractions(repository);
     }
-    @Test void createDerivesActorAndSavesBeforeNotification() throws Exception {
-        success("create",detail("PENDING",CREATED));
-        mvc.perform(post("/api/v1/consultations").header("Authorization","Bearer patient")
-                .contentType(MediaType.APPLICATION_JSON).content(body()))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.data.session.patientId").value(PATIENT.toString()));
-        var ordered = inOrder(eligibility,repository,notifications);
-        ordered.verify(eligibility).check(PATIENT);
-        ordered.verify(repository).call("create",PATIENT,Map.of("pharmacistId",PHARMACIST,"topic","Medication question","requestNote","note"));
-        ordered.verify(notifications).trySession(SESSION);
-    }
-    @Test void noGoldIsForbidden() throws Exception {
-        when(eligibility.check(PATIENT)).thenReturn(ConsultationEligibility.Decision.DENIED);
-        mvc.perform(post("/api/v1/consultations").header("Authorization","Bearer patient")
-                .contentType(MediaType.APPLICATION_JSON).content(body()))
-                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(4002));
+    @Test void directCreateIsClosedPaymentComesFirst() throws Exception {
+        for (String content : List.of(body(), "{}"))
+            mvc.perform(post("/api/v1/consultations").header("Authorization","Bearer patient")
+                    .contentType(MediaType.APPLICATION_JSON).content(content))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(4002))
+                    .andExpect(jsonPath("$.message").value("payment required"));
         verifyNoInteractions(repository,notifications);
-    }
-    @Test void unavailableEligibilityFailsClosed() throws Exception {
-        when(eligibility.check(PATIENT)).thenThrow(new IllegalStateException("provider detail"));
-        mvc.perform(post("/api/v1/consultations").header("Authorization","Bearer patient")
-                .contentType(MediaType.APPLICATION_JSON).content(body()))
-                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value(4003));
-        verifyNoInteractions(repository,notifications);
-    }
-    @Test void staleDutyOrSuspensionIsConflictWithNoPush() throws Exception {
-        failure("create",409,4004,"CONS_009");
-        mvc.perform(post("/api/v1/consultations").header("Authorization","Bearer patient")
-                .contentType(MediaType.APPLICATION_JSON).content(body()))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.message").value("CONS_009"));
-        verifyNoInteractions(notifications);
     }
     @Test void cancelPendingOwnerAndRepeatReturnsSameTerminalState() throws Exception {
         success("cancel",detail("CANCELLED",CREATED.plusSeconds(60)));
@@ -169,10 +182,7 @@ class ConsultationControllerTest {
         for (String path : List.of("?limit=0","?limit=101","?limit=bad","?status=WAITING","?afterId=bad"))
             mvc.perform(get("/api/v1/consultations"+path).header("Authorization","Bearer patient")).andExpect(status().isBadRequest());
         mvc.perform(get("/api/v1/consultations/bad").header("Authorization","Bearer patient")).andExpect(status().isBadRequest());
-        mvc.perform(post("/api/v1/consultations").header("Authorization","Bearer patient")
-                .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(4001));
-        verifyNoInteractions(repository,eligibility,notifications);
+        verifyNoInteractions(repository,notifications);
     }
     @Test void upstreamFailureIsSanitized() throws Exception {
         when(repository.call(eq("detail"),eq(PATIENT),anyMap())).thenThrow(new IllegalStateException("private upstream body"));

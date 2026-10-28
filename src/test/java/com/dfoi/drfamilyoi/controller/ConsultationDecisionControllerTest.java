@@ -31,7 +31,7 @@ class ConsultationDecisionControllerTest {
     @Autowired ObjectMapper json;
     @MockitoBean JwtDecoder decoder;
     @MockitoBean ConsultationRepository repository;
-    @MockitoBean ConsultationEligibility eligibility;
+    @MockitoBean ConsultationFees fees;
     @MockitoBean ConsultationNotificationService notifications;
     @MockitoBean ConsultationCoverageService coverage;
     @BeforeEach void setup() {
@@ -53,7 +53,7 @@ class ConsultationDecisionControllerTest {
         mvc.perform(get("/api/v1/consultations/pending")).andExpect(status().isUnauthorized());
         for (String op: List.of("accept","reject"))
             mvc.perform(post("/api/v1/consultations/"+SESSION+"/"+op)).andExpect(status().isUnauthorized());
-        verifyNoInteractions(repository,notifications,eligibility);
+        verifyNoInteractions(repository,notifications);
     }
     @Test void inboxReturnsExplicitWaitingDataAndPreservesMicrosecondCursor() throws Exception {
         result("pending",200,0,Map.of("items",List.of(Map.of("id",SESSION,"patientName","Test patient",
@@ -67,7 +67,7 @@ class ConsultationDecisionControllerTest {
                 .andExpect(jsonPath("$.data.items[0].requestNote").value("Test note"))
                 .andExpect(jsonPath("$.data.items[0].fcmToken").doesNotExist());
         verify(repository).call("pending",PHARMACIST,Map.of("limit",1,"afterCreatedAt",CREATED.toString(),"afterId",SESSION));
-        verifyNoInteractions(eligibility,notifications);
+        verifyNoInteractions(notifications);
     }
     @Test void rejectsMalformedOrPartialCursorsBeforePersistence() throws Exception {
         for (String query: List.of("?afterId="+SESSION,"?afterCreatedAt="+CREATED,
@@ -78,7 +78,7 @@ class ConsultationDecisionControllerTest {
         for (String op: List.of("accept","reject"))
             mvc.perform(post("/api/v1/consultations/bad/"+op).header("Authorization","Bearer pharmacist"))
                     .andExpect(status().isBadRequest());
-        verifyNoInteractions(repository,notifications,eligibility);
+        verifyNoInteractions(repository,notifications);
     }
     @Test void acceptAndRejectUseSubjectThenAttemptNotificationAfterCommit() throws Exception {
         for (String op: List.of("accept","reject")) {
@@ -91,7 +91,6 @@ class ConsultationDecisionControllerTest {
         ordered.verify(notifications).trySession(SESSION);
         ordered.verify(repository).call("reject",PHARMACIST,Map.of("id",SESSION));
         ordered.verify(notifications).trySession(SESSION);
-        verifyNoInteractions(eligibility);
     }
     @Test void suspendedOrUnapprovedAccountIsForbiddenForEveryNewOperation() throws Exception {
         for (String op: List.of("pending","accept","reject")) {

@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
+import com.dfoi.drfamilyoi.consultation.ConsultationFees;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
@@ -17,6 +18,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -33,23 +35,21 @@ public class BookingService {
 
     private final SupabaseClients clients;
     private final FcmClient fcm;
+    private final ConsultationFees fees;
 
-    public BookingService(SupabaseClients clients, FcmClient fcm) {
-        this.clients = clients; this.fcm = fcm;
+    public BookingService(SupabaseClients clients, FcmClient fcm, ConsultationFees fees) {
+        this.clients = clients; this.fcm = fcm; this.fees = fees;
     }
 
+    /** The free slots (068) plus, DFOI-308, the {@code fee} one of them costs (null: the pharmacist has no price). */
     public JsonNode slots(Jwt jwt, String pharmacistId) {
-        return call("slots", actor(jwt), Map.of("pharmacistId", uuid(pharmacistId).toString()));
-    }
-
-    public JsonNode create(Jwt jwt, String pharmacistId, String startsAt, String topic, String requestNote) {
-        UUID actor = actor(jwt);
-        Map<String, Object> args = new HashMap<>();
-        args.put("pharmacistId", uuid(pharmacistId).toString());
-        args.put("startsAt", instant(startsAt));
-        args.put("topic", text(topic, 200, true));
-        args.put("requestNote", text(requestNote, 2000, false));
-        return withPush(call("create", actor, args));
+        String id = uuid(pharmacistId).toString();
+        JsonNode data = call("slots", actor(jwt), Map.of("pharmacistId", id));
+        if (data instanceof ObjectNode obj) {
+            JsonNode fee = fees.of(List.of(id)).get(id);
+            if (fee == null) obj.putNull("fee"); else obj.set("fee", fee);
+        }
+        return data;
     }
 
     public JsonNode list(Jwt jwt, String status, String sort) {
@@ -98,6 +98,16 @@ public class BookingService {
         return Map.of("expired", data.path("expired").asInt(0), "notified", notified);
     }
 
+    /**
+     * DFOI-308: a booking is created by {@code confirm_payment} once paid (the direct create is closed);
+     * this sends the pharmacist the BOOKING_REQUESTED push the old create sent.
+     */
+    public void notifyRequested(JsonNode notify, String bookingId) {
+        push(notify.path("token").asString(null), "Yêu cầu đặt lịch mới",
+                notify.path("patientName").asString("Bệnh nhân") + " · " + time(notify.path("startsAt").asString(null)),
+                "BOOKING_REQUESTED", bookingId);
+    }
+
     /** Sends the push described by {@code notify} (best effort) and returns the data without it. */
     private JsonNode withPush(JsonNode data) {
         JsonNode notify = data.path("notify");
@@ -108,10 +118,6 @@ public class BookingService {
             String time = time(booking.path("startsAt").asString(null));
             String title, body;
             switch (type) {
-                case "BOOKING_REQUESTED" -> {
-                    title = "Yêu cầu đặt lịch mới";
-                    body = booking.path("patientName").asString("Bệnh nhân") + " · " + time;
-                }
                 case "BOOKING_CONFIRMED" -> {
                     title = "Lịch hẹn đã được xác nhận";
                     body = booking.path("pharmacistName").asString("Dược sĩ") + " · " + time;
@@ -174,11 +180,6 @@ public class BookingService {
         if (value == null || !value.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))
             throw invalid("canonical UUID required");
         return UUID.fromString(value);
-    }
-
-    private static String instant(String value) {
-        try { return OffsetDateTime.parse(value).toInstant().toString(); }
-        catch (DateTimeParseException | NullPointerException e) { throw invalid("invalid startsAt"); }
     }
 
     private static String text(String value, int max, boolean required) {

@@ -1,10 +1,10 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.common.ApiResponse;
+import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.service.BookingService;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -27,11 +27,13 @@ public class BookingController {
         return ApiResponse.of(0, "OK", bookings.slots(jwt, pharmacistId));
     }
 
+    /**
+     * DFOI-308 (D4): closed. A booking is created by {@code confirm_payment} once its checkout
+     * ({@code POST /api/v1/consultations/checkout} with {@code startsAt}) is paid.
+     */
     @PostMapping("/api/v1/bookings")
-    @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse create(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) Map<String, Object> body) {
-        return ApiResponse.of(0, "OK", bookings.create(jwt, str(body, "pharmacistId"), str(body, "startsAt"),
-                str(body, "topic"), str(body, "requestNote")));
+    public ApiResponse create() {
+        throw new ConsultationFailure(403, 4002, "payment required");
     }
 
     @GetMapping("/api/v1/bookings")
