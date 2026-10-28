@@ -10,7 +10,6 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *
  * @param payosTestDivisor when set, PayOS charges the package price divided by this (whole đồng, remainder dropped):
  *                         PayOS has no sandbox, so the demo pays a small real amount. Unset for launch.
-
  * @param sandboxRefundFail env PAYMENTS_SANDBOX_REFUND_FAIL: every sandbox refund throws, to demo the retry ladder (D5).
  */
 @ConfigurationProperties(prefix = "payments")
