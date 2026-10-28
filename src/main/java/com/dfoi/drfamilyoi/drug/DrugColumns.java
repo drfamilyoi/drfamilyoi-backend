@@ -12,19 +12,19 @@ import java.util.regex.Pattern;
 
 /**
  * Cột của {@code commercial_drugs} và {@code commercial_drug_details} mà admin được nhập/sửa (DFOI-21).
- * Thứ tự {@link #TEMPLATE} chính là thứ tự cột của file CSV mẫu (38 cột).
+ * Thứ tự {@link #TEMPLATE} chính là thứ tự cột của file CSV mẫu (36 cột).
  */
 public final class DrugColumns {
 
     private DrugColumns() { }
 
     public static final List<String> TEMPLATE = List.of(
-            // 29 cột commercial_drugs
+            // 27 cột commercial_drugs
             "so_dang_ky", "ten_thuoc", "hoat_chat_chinh", "ham_luong", "dang_bao_che", "duong_dung",
             "dong_goi", "tieu_chuan", "tuoi_tho", "ghi_chu", "so_dang_ky_cu", "so_quyet_dinh",
             "ngay_cap_so_dang_ky", "dot_cap", "cong_ty_dang_ky", "nuoc_dang_ky", "dia_chi_dang_ky",
             "cong_ty_san_xuat", "nuoc_san_xuat", "dia_chi_san_xuat", "phan_loai_thuoc_enum",
-            "is_active", "is_da_rut_so_dang_ky", "is_duoc_phep", "is_het_han",
+            "is_active", "is_het_han",
             "ma_so_ho_so_gia_han", "ngay_gia_han_so_dang_ky", "ngay_het_han_so_dang_ky",
             "ngay_tiep_nhan_hs_gia_han",
             // 9 cột commercial_drug_details
@@ -34,7 +34,7 @@ public final class DrugColumns {
     );
 
     public static final Set<String> REQUIRED = Set.of("so_dang_ky", "ten_thuoc");
-    public static final Set<String> BOOLEANS = Set.of("is_active", "is_da_rut_so_dang_ky", "is_duoc_phep", "is_het_han");
+    public static final Set<String> BOOLEANS = Set.of("is_active", "is_het_han");
     public static final Set<String> DATES = Set.of("ngay_cap_so_dang_ky", "ngay_gia_han_so_dang_ky",
             "ngay_het_han_so_dang_ky", "ngay_tiep_nhan_hs_gia_han");
     public static final Set<String> INTEGERS = Set.of("phan_loai_thuoc_enum");
@@ -54,7 +54,7 @@ public final class DrugColumns {
 
     /** Giá trị mặc định của DB cho commercial_drugs, điền tường minh khi INSERT. */
     public static final Map<String, Object> INSERT_DEFAULTS = Map.of(
-            "is_active", true, "is_da_rut_so_dang_ky", false, "is_duoc_phep", false, "is_het_han", false);
+            "is_active", true, "is_het_han", false);
 
     public static final int MAX_DETAIL_TEXT = 20_000;
     public static final int MAX_DRUG_TEXT = 2_000;

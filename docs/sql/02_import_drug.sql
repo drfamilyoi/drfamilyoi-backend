@@ -9,6 +9,7 @@ CREATE OR REPLACE FUNCTION public.import_drug_batch(p_rows jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_item jsonb;
@@ -45,7 +46,7 @@ BEGIN
           dong_goi, tieu_chuan, tuoi_tho, ghi_chu, so_dang_ky_cu, so_quyet_dinh,
           ngay_cap_so_dang_ky, dot_cap, cong_ty_dang_ky, nuoc_dang_ky, dia_chi_dang_ky,
           cong_ty_san_xuat, nuoc_san_xuat, dia_chi_san_xuat, phan_loai_thuoc_enum,
-          is_active, is_da_rut_so_dang_ky, is_duoc_phep, is_het_han,
+          is_active, is_het_han,
           ma_so_ho_so_gia_han, ngay_gia_han_so_dang_ky, ngay_het_han_so_dang_ky,
           ngay_tiep_nhan_hs_gia_han
         ) VALUES (
@@ -71,8 +72,6 @@ BEGIN
           v_drug->>'dia_chi_san_xuat',
           (v_drug->>'phan_loai_thuoc_enum')::int,
           COALESCE((v_drug->>'is_active')::boolean, true),
-          COALESCE((v_drug->>'is_da_rut_so_dang_ky')::boolean, false),
-          COALESCE((v_drug->>'is_duoc_phep')::boolean, false),
           COALESCE((v_drug->>'is_het_han')::boolean, false),
           v_drug->>'ma_so_ho_so_gia_han',
           (v_drug->>'ngay_gia_han_so_dang_ky')::timestamptz,
@@ -103,8 +102,6 @@ BEGIN
           dia_chi_san_xuat = CASE WHEN v_drug ? 'dia_chi_san_xuat' THEN v_drug->>'dia_chi_san_xuat' ELSE dia_chi_san_xuat END,
           phan_loai_thuoc_enum = CASE WHEN v_drug ? 'phan_loai_thuoc_enum' THEN (v_drug->>'phan_loai_thuoc_enum')::int ELSE phan_loai_thuoc_enum END,
           is_active = CASE WHEN v_drug ? 'is_active' THEN (v_drug->>'is_active')::boolean ELSE is_active END,
-          is_da_rut_so_dang_ky = CASE WHEN v_drug ? 'is_da_rut_so_dang_ky' THEN (v_drug->>'is_da_rut_so_dang_ky')::boolean ELSE is_da_rut_so_dang_ky END,
-          is_duoc_phep = CASE WHEN v_drug ? 'is_duoc_phep' THEN (v_drug->>'is_duoc_phep')::boolean ELSE is_duoc_phep END,
           is_het_han = CASE WHEN v_drug ? 'is_het_han' THEN (v_drug->>'is_het_han')::boolean ELSE is_het_han END,
           ma_so_ho_so_gia_han = CASE WHEN v_drug ? 'ma_so_ho_so_gia_han' THEN v_drug->>'ma_so_ho_so_gia_han' ELSE ma_so_ho_so_gia_han END,
           ngay_gia_han_so_dang_ky = CASE WHEN v_drug ? 'ngay_gia_han_so_dang_ky' THEN (v_drug->>'ngay_gia_han_so_dang_ky')::timestamptz ELSE ngay_gia_han_so_dang_ky END,
@@ -165,3 +162,9 @@ BEGIN
   RETURN v_results;
 END;
 $$;
+
+-- Hàm chạy với quyền của owner (SECURITY DEFINER, bỏ qua RLS) nên chỉ backend được gọi.
+-- Mặc định PUBLIC có quyền EXECUTE và Supabase cấp thêm cho anon/authenticated:
+-- nếu không thu hồi, ai có publishable key cũng gọi được /rest/v1/rpc/import_drug_batch.
+REVOKE ALL ON FUNCTION public.import_drug_batch(jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.import_drug_batch(jsonb) TO service_role;
