@@ -99,6 +99,18 @@ class PaymentNoticesTest {
     }
 
     @Test
+    void aFullBatchWithAFailureStopsAfterOneClaim() {
+        when(fcm.send(any())).thenThrow(new IllegalStateException("fcm down"));
+        StringBuilder events = new StringBuilder("[");
+        for (int i = 1; i <= 50; i++) events.append(i > 1 ? "," : "").append(refunded(i, "tok", "EXPIRED", null));
+        claim(events.append("]").toString());
+        for (int i = 0; i < 50; i++)
+            db.expect(once(), requestTo(RPC + "ack_payment_event")).andExpect(jsonPath("$.p_sent").value(false)).andRespond(withSuccess());
+        assertEquals(0, notices.drain());
+        db.verify();
+    }
+
+    @Test
     void anFcmFailureIsAckedNotSentSoItIsRetried() {
         when(fcm.send(any())).thenThrow(new IllegalStateException("fcm down"));
         claim("[" + refunded(4, "tok", "COMPLAINT", "KN000003") + "]");

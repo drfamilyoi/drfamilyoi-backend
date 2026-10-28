@@ -179,6 +179,10 @@ public class AdminPaymentService {
     /** {@code {baseFeeVnd, commissionRate, tiers:[{tier,minYears,multiplier}]}}; every rule is in 082 admin_update_pricing. */
     public JsonNode updatePricing(String admin, Map<String, Object> body) {
         if (body == null) throw HttpError.badRequest("body required");
+        if (!(body.get("baseFeeVnd") instanceof Integer || body.get("baseFeeVnd") instanceof Long))
+            throw HttpError.badRequest("baseFeeVnd must be an integer");
+        if (!(body.get("commissionRate") instanceof Number)) throw HttpError.badRequest("commissionRate must be a number");
+        if (!(body.get("tiers") instanceof List<?>)) throw HttpError.badRequest("tiers must be a list");
         return rpc.call("admin_update_pricing", args("p_admin", admin, "p_base_fee_vnd", body.get("baseFeeVnd"),
                 "p_commission_rate", body.get("commissionRate"), "p_tiers", body.get("tiers")));
     }

@@ -323,6 +323,19 @@ class ConsultationWorkspaceControllerTest {
     }
 
     @Test
+    void aConflictFromTheRefundFunctionIs409() throws Exception {
+        db.expect(once(), requestTo(RPC + "admin_resolve_report_with_refund"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"conflict: payment already refunded\"}"));
+        mvc.perform(patch("/admin/reports/" + REPORT).header("Authorization", as(ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"RESOLVED\",\"refund\":true}"))
+                .andExpect(status().isConflict());
+        verify(fcm, never()).send(any());
+        db.verify();
+    }
+
+    @Test
     void refundOnlyWithResolved() throws Exception {
         mvc.perform(patch("/admin/reports/" + REPORT).header("Authorization", as(ADMIN))
                         .contentType(MediaType.APPLICATION_JSON)

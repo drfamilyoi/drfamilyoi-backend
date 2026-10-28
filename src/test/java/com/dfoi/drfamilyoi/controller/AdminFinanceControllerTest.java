@@ -369,6 +369,23 @@ class AdminFinanceControllerTest {
         mvc.perform(get("/admin/consultation-pricing").header("Authorization", auth)).andExpect(status().isForbidden());
         mvc.perform(get("/admin/invoices").header("Authorization", auth)).andExpect(status().isForbidden());
         mvc.perform(post("/admin/payments/" + PAYOUT + "/refund-retry").header("Authorization", auth)).andExpect(status().isForbidden());
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseFeeVnd\":35000,\"commissionRate\":0.25,\"tiers\":[]}")).andExpect(status().isForbidden());
+        mvc.perform(put("/admin/pharmacists/" + PHARM + "/years-experience").header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"years\":7}")).andExpect(status().isForbidden());
+        db.verify();
+    }
+
+    @Test
+    void badMoneyInputIsA400() throws Exception {
+        String auth = as(ADMIN);
+        mvc.perform(get("/admin/payments?purpose=SUBSCRIPTIONS").header("Authorization", auth)).andExpect(status().isBadRequest());
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseFeeVnd\":\"35000\",\"commissionRate\":0.25,\"tiers\":[]}")).andExpect(status().isBadRequest());
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseFeeVnd\":35000,\"commissionRate\":\"x\",\"tiers\":[]}")).andExpect(status().isBadRequest());
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseFeeVnd\":35000,\"commissionRate\":0.25,\"tiers\":{}}")).andExpect(status().isBadRequest());
         db.verify();
     }
 }

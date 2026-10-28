@@ -316,6 +316,7 @@ public class SubscriptionService {
                 log.warn("[payments/notify] consultation: {}", e.toString());
             }
         }
+        // ponytail: sends at most one batch inside this request; the refunds cron sends the rest.
         notices.drainQuietly(); // a confirm that ended in a refund or a settle wrote outbox rows
     }
 

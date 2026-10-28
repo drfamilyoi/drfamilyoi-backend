@@ -54,6 +54,7 @@ public class ConsultationWorkspaceService {
                     r.path("recipientRole").asString(""));
         }
         // DFOI-308: COMPLETED fired the settle trigger (invoice pushes) or a NO_SHOW refund; send what it wrote.
+        // ponytail: sends at most one batch inside this request; the refunds cron sends the rest.
         notices.drainQuietly();
         return r.path("session");
     }

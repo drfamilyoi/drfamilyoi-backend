@@ -35,9 +35,9 @@ public class RefundJob {
         int refunded = 0, failed = 0, escalated = 0;
         for (JsonNode claim : claims) {
             String id = claim.path("paymentId").asString("");
+            String gatewayRef;
             try {
-                if (rpc("complete_refund", Map.of("p_payment", id, "p_gateway_ref", refund(claim)))
-                        .path("changed").asBoolean(false)) refunded++;
+                gatewayRef = refund(claim);
             } catch (RuntimeException e) {
                 failed++;
                 log.warn("[payments/refunds] {}: {}", id, e.toString());
@@ -47,6 +47,15 @@ public class RefundJob {
                 } catch (RuntimeException f) {
                     log.error("[payments/refunds] fail_refund {}: {}", id, f.toString());
                 }
+                continue;
+            }
+            // The gateway already refunded: a failing complete_refund is not a failed refund. Leave the row,
+            // its 10-minute lease brings it back and the payment id is the gateway's idempotency key.
+            try {
+                if (rpc("complete_refund", Map.of("p_payment", id, "p_gateway_ref", gatewayRef))
+                        .path("changed").asBoolean(false)) refunded++;
+            } catch (RuntimeException e) {
+                log.error("[payments/refunds] complete_refund {} after a successful refund: {}", id, e.toString());
             }
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -54,7 +63,7 @@ public class RefundJob {
         out.put("refunded", refunded);
         out.put("failed", failed);
         out.put("escalated", escalated);
-        out.put("notified", notices.drain());
+        out.put("notified", notices.drainQuietly());
         return out;
     }
 

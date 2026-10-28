@@ -38,22 +38,25 @@ public class PaymentNotices {
         int delivered = 0;
         while (true) {
             JsonNode events = rpc("claim_payment_events", Map.of("p_limit", BATCH)).path("events");
+            boolean anyFailed = false;
             for (JsonNode e : events) {
                 boolean sent = send(e);
                 rpc("ack_payment_event", Map.of("p_id", e.path("id").asLong(), "p_sent", sent));
                 if (sent) delivered++;
+                else anyFailed = true;
             }
-            // A failed event is leased for 2 minutes, so the next claim cannot return it: no busy loop.
-            if (events.size() < BATCH) return delivered;
+            // A failed batch means FCM is struggling: stop here, the cron retries after the lease.
+            if (events.size() < BATCH || anyFailed) return delivered;
         }
     }
 
-    /** After a write that may have produced events; the cron job sends whatever this misses. */
-    public void drainQuietly() {
+    /** After a write that may have produced events; the cron job sends whatever this misses. Returns how many were delivered. */
+    public int drainQuietly() {
         try {
-            drain();
+            return drain();
         } catch (RuntimeException e) {
             log.warn("[payments/notices] {}", e.toString());
+            return 0;
         }
     }
 

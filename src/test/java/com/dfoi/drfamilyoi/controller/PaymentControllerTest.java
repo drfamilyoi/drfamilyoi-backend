@@ -653,8 +653,8 @@ class PaymentControllerTest {
     }
 
     @Test
-    void refundsJobRefundsEachClaimAndFailsTheOneThatThrows() throws Exception {
-        when(notices.drain()).thenReturn(1);
+    void refundsJobLeavesARowWhoseCompletionFailedWithoutFailingTheRefund() throws Exception {
+        when(notices.drainQuietly()).thenReturn(1);
         db.expect(once(), requestTo(DB + "/rpc/claim_refunds"))
                 .andRespond(withSuccess("{\"refunds\":[{\"paymentId\":\"a1\",\"reference\":\"DFOI7\",\"attempt\":1},"
                         + "{\"paymentId\":\"a2\",\"reference\":\"DFOI8\",\"attempt\":2}]}", MediaType.APPLICATION_JSON));
@@ -665,16 +665,13 @@ class PaymentControllerTest {
         db.expect(once(), requestTo(DB + "/rpc/complete_refund"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_payment").value("a2"))
                 .andRespond(withStatus(HttpStatus.BAD_GATEWAY));
-        db.expect(once(), requestTo(DB + "/rpc/fail_refund"))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_payment").value("a2"))
-                .andRespond(withSuccess("{\"attempts\":3,\"escalated\":true}", MediaType.APPLICATION_JSON));
 
         mvc.perform(post("/jobs/payments/refunds").header("X-Cron-Secret", "s3cret"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.claimed").value(2))
                 .andExpect(jsonPath("$.refunded").value(1))
-                .andExpect(jsonPath("$.failed").value(1))
-                .andExpect(jsonPath("$.escalated").value(1))
+                .andExpect(jsonPath("$.failed").value(0))
+                .andExpect(jsonPath("$.escalated").value(0))
                 .andExpect(jsonPath("$.notified").value(1));
         db.verify();
     }

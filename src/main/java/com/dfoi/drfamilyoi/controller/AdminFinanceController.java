@@ -56,6 +56,7 @@ public class AdminFinanceController {
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size) {
         admin(jwt);
+        if (purpose != null && !"CONSULTATION".equals(purpose)) throw HttpError.badRequest("purpose must be CONSULTATION");
         if ("CONSULTATION".equals(purpose)) return payments.consultations(status, escalated, page, size);
         return payments.list(from, to, status, pkg, gateway, q, page, size);
     }
