@@ -53,8 +53,7 @@ Admin lives here.
 | `cron.job` | Schedule (UTC) | Endpoint |
 |---|---|---|
 | `drfamilyoi-reminders` | `*/10 * * * *` | `POST /jobs/reminders` — also keeps Render awake |
-| `payouts-compute` | `30 17 * * *` (00:30 VN) | `POST /jobs/payouts/compute[?period=YYYY-MM]` |
-| `payouts-overdue` | `0 2 * * *` (09:00 VN) | `POST /jobs/payouts/overdue` |
+| `payouts-run` | `0 2 * * *` (09:00 VN) | `POST /jobs/payouts/run` (DFOI-309) — `claim_due_payouts()` from the 5th (VN), `PayoutGateway.transfer`, `complete_payout()` / `fail_payout()` (retry next day, 3 failures escalate to the admin), push `PAYOUT_PAID` / `PAYOUT_FAILED` |
 | `consultation-expiry` | `*/5 * * * *` | `POST /jobs/consultations/expiry` — expires unanswered requests (15 min) and drains request push retries (DFOI-47/237) |
 | `payments-reconcile` | `*/5 * * * *` | `POST /jobs/payments/reconcile` — asks the gateway about every PENDING subscription payment of the last 24 h and settles it; unpaid after 2 h → CANCELLED; consultation payments are closed after 15 min, and it asks again about consultation payments it closed (a late success is refunded `LATE_PAYMENT`). Without it a payment finished after the app left its waiting screen stays PENDING (the IPN never arrived on the sandbox, 13/10) |
 | `payments-refunds` | `*/5 * * * *` | `POST /jobs/payments/refunds` (DFOI-308) — `claim_refunds()` leases each queued refund, the sandbox refund runs (`RefundJob.refund`), `complete_refund()` / `fail_refund()` (3 failures → escalated to the admin), then `PaymentNotices` sends the `payment_events` outbox (`PAYMENT_REFUNDED`, `INVOICE_ISSUED`; channel `payments`). Set the cron after migration 082 is live |
@@ -282,6 +281,7 @@ Consultations are prepaid per session (migration 082). Money rules live in Postg
 - `POST /jobs/payments/refunds` (cron `payments-refunds`, `*/5`, `X-Cron-Secret`): refunds + payment pushes. Env `PAYMENTS_SANDBOX_REFUND_FAIL=true` makes every sandbox refund throw, to demo the retry ladder.
 - Admin: `GET /admin/payments?purpose=CONSULTATION[&status=][&escalated=true]`, `POST /admin/payments/{id}/refund-retry`, `GET|PUT /admin/consultation-pricing`, `PUT /admin/pharmacists/{id}/years-experience`, `GET /admin/invoices`.
 - `PATCH /admin/reports/{id}` with `"refund": true` (only with `status: RESOLVED`) resolves the complaint and queues the refund in one transaction.
+- Automatic payouts (DFOI-309, migration 083): `POST /jobs/payouts/run` (cron `payouts-run '0 2 * * *'` = 09:00 VN, `X-Cron-Secret`). Admin: `GET /admin/payouts?period=&status=PROCESSING|PAID|FAILED`, `POST /admin/payouts/{id}/retry`, `POST /admin/earnings/adjustments` `{pharmacistId, amountVnd, reason}`, `GET /admin/finance/summary?month=YYYY-MM`. `/admin/payouts/{id}/paid`, `/jobs/payouts/compute` and `/jobs/payouts/overdue` are gone. Env `PAYOUTS_SANDBOX_FAIL=true` makes every sandbox transfer throw, to demo the retry ladder. `PayoutGateway` is the swap point for a real bank API; the payout id is its idempotency key.
 - Error codes `[not defined in Appendix 5.3]`: 4201 (503, gateway not available), 4202 (502, gateway unavailable), 4203 (no price).
 
 ## Rules that outlive the port
