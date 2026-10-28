@@ -6,6 +6,7 @@ import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
+import com.dfoi.drfamilyoi.payment.PayoutGateway;
 import com.dfoi.drfamilyoi.payment.PayoutService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
@@ -80,6 +81,8 @@ class AdminFinanceControllerTest {
     PharmacistService pharmacists;
     @MockitoBean
     ReminderJob jobs;
+    @MockitoBean
+    PayoutGateway gateway;
 
     MockRestServiceServer db;
 
@@ -110,62 +113,13 @@ class AdminFinanceControllerTest {
         };
     }
 
-    private static String payoutRow(String status, String display) {
-        return "{\"id\":\"" + PAYOUT + "\",\"pharmacist_id\":\"" + PHARM + "\",\"period\":\"2026-09-01\",\"payable_calls\":3,"
-                + "\"rate_vnd\":30000,\"amount_vnd\":90000,\"due_date\":\"2026-10-05\",\"status\":\"" + status + "\","
-                + "\"display_status\":\"" + display + "\",\"paid_at\":null,\"recorded_by\":null,\"bank_snapshot\":null,"
-                + "\"created_at\":\"2026-10-01T00:00:00+00:00\"}";
-    }
-
-    private void expectDetailReads(String status) {
-        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_payout_status")))
-                .andExpect(query("id=eq." + PAYOUT))
-                .andRespond(withSuccess("[" + payoutRow(status, status) + "]", MediaType.APPLICATION_JSON));
-        db.expect(ExpectedCount.manyTimes(), requestTo(startsWith(DB + "/users")))
-                .andRespond(withSuccess("[{\"id\":\"" + PHARM + "\",\"full_name\":\"DS P\",\"email\":\"p@x\",\"fcm_token\":\"tok-p\"}]",
-                        MediaType.APPLICATION_JSON));
-        db.expect(once(), requestTo(startsWith(DB + "/payout_accounts")))
-                .andExpect(query("status=eq.VERIFIED"))
-                .andRespond(withSuccess("[{\"bank_name\":\"Vietcombank\",\"bank_bin\":\"970436\",\"account_number\":\"0011\","
-                        + "\"account_holder_name\":\"NGUYEN P\"}]", MediaType.APPLICATION_JSON));
-        db.expect(once(), requestTo(startsWith(DB + "/payable_calls")))
-                // September in Vietnam starts 2026-08-31T17:00Z — never a '+07:00' on the wire.
-                .andExpect(query("ended_at.gte.2026-08-31T17:00:00Z"))
-                .andExpect(query("ended_at.lt.2026-09-30T17:00:00Z"))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-    }
-
     @Test
     void everyAdminEndpointRefusesNonAdmins() throws Exception {
         String auth = as(USER);
         for (String path : new String[]{"/admin/payouts", "/admin/payments", "/admin/payouts/" + PAYOUT, "/admin/payments/" + PAYOUT}) {
             mvc.perform(get(path).header("Authorization", auth)).andExpect(status().isForbidden());
         }
-        mvc.perform(post("/admin/payouts/" + PAYOUT + "/paid").header("Authorization", auth)).andExpect(status().isForbidden());
         db.verify();   // nothing reached PostgREST
-    }
-
-    @Test
-    void payoutListFiltersAndPagesServerSide() throws Exception {
-        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_payout_status")))
-                .andExpect(query("period=eq.2026-09-01"))
-                .andExpect(query("display_status=eq.OVERDUE"))
-                .andExpect(query("limit=10"))
-                .andExpect(query("offset=10"))
-                .andExpect(MockRestRequestMatchers.header("Prefer", "count=exact"))
-                .andRespond(withSuccess("[" + payoutRow("PENDING", "OVERDUE") + "]", MediaType.APPLICATION_JSON)
-                        .headers(headers("10-10/11")));
-        db.expect(once(), requestTo(startsWith(DB + "/users")))
-                .andRespond(withSuccess("[{\"id\":\"" + PHARM + "\",\"full_name\":\"DS P\",\"email\":\"p@x\"}]", MediaType.APPLICATION_JSON));
-
-        mvc.perform(get("/admin/payouts").header("Authorization", as(ADMIN))
-                        .param("period", "2026-09").param("status", "OVERDUE").param("page", "1").param("size", "10"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content[0].display_status").value("OVERDUE"))
-                .andExpect(jsonPath("$.content[0].pharmacist.full_name").value("DS P"))
-                .andExpect(jsonPath("$.total").value(11))
-                .andExpect(jsonPath("$.totalPages").value(2));
-        db.verify();
     }
 
     @Test
@@ -178,44 +132,6 @@ class AdminFinanceControllerTest {
         mvc.perform(get("/admin/payments").header("Authorization", auth).param("from", "2026-10-09").param("to", "2026-10-01"))
                 .andExpect(status().isBadRequest());
         db.verify();
-    }
-
-    @Test
-    void recordingAPayoutPushesThePharmacistAndReturnsTheDetail() throws Exception {
-        db.expect(once(), requestTo(DB + "/rpc/record_payout_paid"))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_payout").value(PAYOUT))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_admin").value(ADMIN))
-                .andRespond(withSuccess(payoutRow("PAID", "PAID"), MediaType.APPLICATION_JSON));
-        expectDetailReads("PAID");
-
-        mvc.perform(post("/admin/payouts/" + PAYOUT + "/paid").header("Authorization", as(ADMIN)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("PAID"))
-                .andExpect(jsonPath("$.verifiedBank.account_number").value("0011"));
-        db.verify();
-        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
-        verify(fcm).send(sent.capture());
-        assertEquals("tok-p", sent.getValue().token());
-        assertEquals("Đã thanh toán kỳ tháng 09/2026", sent.getValue().title());
-        assertTrue(sent.getValue().body().startsWith("90.000₫"), sent.getValue().body());
-    }
-
-    @Test
-    void recordingTwiceIs409AndWithoutAVerifiedAccountIs422() throws Exception {
-        String auth = as(ADMIN);
-        db.expect(once(), requestTo(DB + "/rpc/record_payout_paid"))
-                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
-                        .body("{\"code\":\"P0001\",\"message\":\"payout " + PAYOUT + " already paid\"}"));
-        mvc.perform(post("/admin/payouts/" + PAYOUT + "/paid").header("Authorization", auth)).andExpect(status().isConflict());
-        db.verify();
-        db.reset();
-        db.expect(once(), requestTo(DB + "/rpc/record_payout_paid"))
-                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
-                        .body("{\"code\":\"P0001\",\"message\":\"no verified bank account\"}"));
-        mvc.perform(post("/admin/payouts/" + PAYOUT + "/paid").header("Authorization", auth))
-                .andExpect(status().isUnprocessableContent());
-        db.verify();
-        verify(fcm, never()).send(any());
     }
 
     @Test
@@ -245,47 +161,67 @@ class AdminFinanceControllerTest {
     }
 
     @Test
-    void jobsNeedTheCronSecret() throws Exception {
-        mvc.perform(post("/jobs/payouts/compute")).andExpect(status().isUnauthorized());
-        mvc.perform(post("/jobs/payouts/overdue").header("X-Cron-Secret", "wrong")).andExpect(status().isUnauthorized());
+    void payoutJobNeedsTheCronSecret() throws Exception {
+        mvc.perform(post("/jobs/payouts/run").header("X-Cron-Secret", "nope")).andExpect(status().isUnauthorized());
         db.verify();
     }
 
     @Test
-    void computeTakesAMonthAndRefusesAnOpenOne() throws Exception {
-        db.expect(once(), requestTo(DB + "/rpc/compute_monthly_payouts"))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_period").value("2026-09-01"))
-                .andRespond(withSuccess("4", MediaType.APPLICATION_JSON));
-        mvc.perform(post("/jobs/payouts/compute").header("X-Cron-Secret", "s3cret").param("period", "2026-09"))
+    void payoutListFiltersByStatusAndFlagsThreeFailures() throws Exception {
+        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_payouts")))
+                .andExpect(query("status=eq.FAILED")).andExpect(query("period=eq.2026-09-01"))
+                .andRespond(withSuccess("[{\"id\":\"" + PAYOUT + "\",\"pharmacist_id\":\"" + PHARM + "\",\"status\":\"FAILED\","
+                        + "\"attempts\":3,\"net_vnd\":73500}]", MediaType.APPLICATION_JSON).header("Content-Range", "0-0/1"));
+        db.expect(ExpectedCount.manyTimes(), requestTo(startsWith(DB + "/users")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/payouts?period=2026-09&status=FAILED").header("Authorization", as(ADMIN)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.created").value(4));
-        db.verify();
-        db.reset();
-        db.expect(once(), requestTo(DB + "/rpc/compute_monthly_payouts"))
-                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
-                        .body("{\"code\":\"P0001\",\"message\":\"period 2026-10-01 not closed yet\"}"));
-        mvc.perform(post("/jobs/payouts/compute").header("X-Cron-Secret", "s3cret").param("period", "2026-10"))
-                .andExpect(status().isBadRequest());
+                .andExpect(jsonPath("$.content[0].needsAttention").value(true));
         db.verify();
     }
 
     @Test
-    void overdueRemindsEveryAdminWithADevice() throws Exception {
-        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_payout_status")))
-                .andExpect(query("display_status=eq.OVERDUE"))
-                .andRespond(withSuccess("[{\"amount_vnd\":90000},{\"amount_vnd\":30000}]", MediaType.APPLICATION_JSON));
-        db.expect(once(), requestTo(startsWith(DB + "/users")))
-                .andExpect(query("role=eq.ADMIN"))
-                .andRespond(withSuccess("[{\"fcm_token\":\"tok-admin\"}]", MediaType.APPLICATION_JSON));
-        mvc.perform(post("/jobs/payouts/overdue").header("X-Cron-Secret", "s3cret"))
+    void adminRetryTransfersSynchronously() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/admin_retry_payout"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_admin").value(ADMIN))
+                .andRespond(withSuccess("{\"payoutId\":\"" + PAYOUT + "\",\"netVnd\":73500,\"bank\":{\"bankBin\":\"970436\","
+                        + "\"accountNumber\":\"0123456789\",\"accountHolderName\":\"N\"}}", MediaType.APPLICATION_JSON));
+        when(gateway.transfer(any())).thenReturn(new PayoutGateway.Transfer("SBPO-" + PAYOUT));
+        db.expect(once(), requestTo(DB + "/rpc/complete_payout"))
+                .andRespond(withSuccess("{\"changed\":true,\"netVnd\":73500,\"period\":\"2026-09-01\",\"accountNumber\":\"0123456789\","
+                        + "\"token\":null}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_payouts")))
+                .andRespond(withSuccess("[{\"id\":\"" + PAYOUT + "\",\"pharmacist_id\":\"" + PHARM + "\",\"status\":\"PAID\",\"attempts\":3}]",
+                        MediaType.APPLICATION_JSON));
+        db.expect(ExpectedCount.manyTimes(), requestTo(startsWith(DB + "/users")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_earnings")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/payouts/" + PAYOUT + "/retry").header("Authorization", as(ADMIN)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.overdue").value(2))
-                .andExpect(jsonPath("$.totalVnd").value(120000))
-                .andExpect(jsonPath("$.notified").value(1));
+                .andExpect(jsonPath("$.status").value("PAID"));
         db.verify();
-        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
-        verify(fcm).send(sent.capture());
-        assertEquals("2 khoản chi trả dược sĩ quá hạn", sent.getValue().title());
+    }
+
+    @Test
+    void adjustmentsAndSummaryForwardAndRefuseNonAdmins() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/admin_add_adjustment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_amount_vnd").value(-5000))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reason").value("Trừ phiên lỗi"))
+                .andRespond(withSuccess("{\"id\":\"a1\"}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/admin_finance_summary"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_month").value("2026-09-01"))
+                .andRespond(withSuccess("{\"commissionVnd\":31500,\"payoutsNetVnd\":73500,\"refundsVnd\":0}", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/earnings/adjustments").header("Authorization", as(ADMIN)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pharmacistId\":\"" + PHARM + "\",\"amountVnd\":-5000,\"reason\":\"Trừ phiên lỗi\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/admin/finance/summary?month=2026-09").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.commissionVnd").value(31500));
+        String user = as(USER);
+        mvc.perform(post("/admin/earnings/adjustments").header("Authorization", user).contentType(MediaType.APPLICATION_JSON)
+                .content("{}")).andExpect(status().isForbidden());
+        mvc.perform(get("/admin/finance/summary?month=2026-09").header("Authorization", user)).andExpect(status().isForbidden());
+        db.verify();
     }
 
     private static HttpHeaders headers(String contentRange) {

@@ -29,7 +29,7 @@ class RefundJobTest {
                 new SupabaseProperties("https://example.supabase.co", "sb_publishable_test", "sb_secret_test"),
                 builder, JsonMapper.builder().build());
         PaymentProperties props = new PaymentProperties("https://be.example", null, null, "u", "u", null, null, null, "u",
-                null, null, null, "u", null, true);
+                null, null, null, "u", null, true, false);
         RefundJob job = new RefundJob(supabase, props, mock(PaymentNotices.class));
 
         db.expect(once(), requestTo(RPC + "claim_refunds"))
