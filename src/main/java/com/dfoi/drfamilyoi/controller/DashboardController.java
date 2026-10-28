@@ -1,11 +1,9 @@
 package com.dfoi.drfamilyoi.controller;
 
-import com.dfoi.drfamilyoi.dto.response.DashboardStatsResponse;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.service.DashboardService;
+import com.dfoi.drfamilyoi.service.PharmacistService;
 import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.media.Content;
-import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -22,32 +20,33 @@ import java.util.Map;
 public class DashboardController {
 
     private final DashboardService service;
-    private final com.dfoi.drfamilyoi.service.PharmacistService pharmacists;
+    private final PharmacistService pharmacists;
 
-    public DashboardController(DashboardService service, com.dfoi.drfamilyoi.service.PharmacistService pharmacists) {
+    public DashboardController(DashboardService service, PharmacistService pharmacists) {
         this.service = service;
         this.pharmacists = pharmacists;
     }
 
     @Operation(
-        summary = "Lấy số liệu tổng quan Dashboard",
-        description = "Chỉ ADMIN mới gọi được.",
+        summary = "Lấy toàn bộ dữ liệu tổng hợp Dashboard của Admin (tháng này so với tháng trước)",
+        description = "Chỉ ADMIN mới gọi được. Trả về cards, dailySeries, paymentMethods, sessionsByWeekday, needsAttention.",
         security = @SecurityRequirement(name = "bearerAuth"),
         responses = {
-            @ApiResponse(responseCode = "200", description = "Thành công",
-                content = @Content(schema = @Schema(implementation = DashboardStatsResponse.class))),
+            @ApiResponse(responseCode = "200", description = "Thành công"),
             @ApiResponse(responseCode = "403", description = "Không phải ADMIN"),
             @ApiResponse(responseCode = "401", description = "Thiếu hoặc sai JWT token")
         }
     )
-    @GetMapping("/admin/dashboard/stats")
-    public DashboardStatsResponse getDashboardStats(@AuthenticationPrincipal Jwt jwt) {
-        String userId = jwt.getSubject();
+    @GetMapping("/admin/dashboard")
+    public Map<String, Object> getDashboard(@AuthenticationPrincipal Jwt jwt) {
+        checkAdminRole(jwt);
+        return service.getDashboard();
+    }
+
+    private void checkAdminRole(Jwt jwt) {
+        String userId = jwt != null ? jwt.getSubject() : null;
         if (!pharmacists.isAdmin(userId)) {
             throw new HttpError(HttpStatus.FORBIDDEN, "Admin role only");
         }
-        
-        // Trực tiếp lấy stats, không cần gửi id xuống service
-        return service.getStats();
     }
 }
