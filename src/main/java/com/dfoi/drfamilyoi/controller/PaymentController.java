@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
+import com.dfoi.drfamilyoi.payment.RefundJob;
 import com.dfoi.drfamilyoi.payment.SubscriptionLifecycle;
 import com.dfoi.drfamilyoi.payment.SubscriptionService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -38,14 +39,17 @@ public class PaymentController {
     private final SubscriptionService subscriptions;
     private final SubscriptionLifecycle lifecycle;
     private final ReminderJob jobs;
+    private final RefundJob refunds;
 
-    public PaymentController(SubscriptionService subscriptions, SubscriptionLifecycle lifecycle, ReminderJob jobs) {
+    public PaymentController(SubscriptionService subscriptions, SubscriptionLifecycle lifecycle, ReminderJob jobs,
+                             RefundJob refunds) {
         this.subscriptions = subscriptions;
         this.lifecycle = lifecycle;
         this.jobs = jobs;
+        this.refunds = refunds;
     }
 
-    /** {@code {"package": "GOLD", "gateway": "VNPAY"}}. The amount is never the client's. */
+    /** {@code {"package": "FAMILY", "gateway": "VNPAY"}}. The amount is never the client's. */
     @PostMapping("/subscriptions/checkout")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> checkout(@AuthenticationPrincipal Jwt jwt,
@@ -74,6 +78,15 @@ public class PaymentController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
         }
         return ResponseEntity.ok(JobRun.run("payments-reconcile", subscriptions::reconcile));
+    }
+
+    /** DFOI-308, pg_cron every 5 minutes: refund what the status triggers queued, then send payment pushes. */
+    @PostMapping("/jobs/payments/refunds")
+    public ResponseEntity<?> refunds(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
+        if (!jobs.cronAuthorised(secret)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        }
+        return ResponseEntity.ok(JobRun.run("payments-refunds", refunds::run));
     }
 
     /** DFOI-295: what cancelling would do (groups frozen, members locked, bookings cancelled). Changes nothing. */

@@ -70,17 +70,20 @@ public class SubscriptionService {
     private final FcmClient fcm;
     private final ConsultationNotificationService consultations;
     private final BookingService bookings;
+    private final PaymentNotices notices;
     // ponytail: per-instance memory of the last status query per payment; a restart only means one early query.
     private final Map<String, Instant> lastQuery = new ConcurrentHashMap<>();
 
     public SubscriptionService(SupabaseClients supabase, Gateways gateways, PaymentProperties props, FcmClient fcm,
-                               ConsultationNotificationService consultations, BookingService bookings) {
+                               ConsultationNotificationService consultations, BookingService bookings,
+                               PaymentNotices notices) {
         this.supabase = supabase;
         this.gateways = gateways;
         this.props = props;
         this.fcm = fcm;
         this.consultations = consultations;
         this.bookings = bookings;
+        this.notices = notices;
     }
 
     /** {@code POST /subscriptions/checkout}: a PENDING payment and where to pay it. */
@@ -313,7 +316,7 @@ public class SubscriptionService {
                 log.warn("[payments/notify] consultation: {}", e.toString());
             }
         }
-        // B8: PaymentNotices.drainQuietly()
+        notices.drainQuietly(); // a confirm that ended in a refund or a settle wrote outbox rows
     }
 
     private PaymentGateway.Ack refused(Callback c, PostgrestException e) {

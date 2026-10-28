@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.payment;
 
+import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.springframework.http.HttpStatus;
@@ -14,14 +15,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
+
 /**
- * DFOI-16: the admin's read-only view of subscription payments (060). The recorded pharmacist
- * payouts tab reuses {@link PayoutService#list}. No create, edit, refund or delete here.
+ * DFOI-16 subscription payments (read-only) and, DFOI-308, consultation payments, refunds, pricing and invoices.
+ * The recorded pharmacist payouts tab reuses {@link PayoutService#list}.
  */
 @Service
 public class AdminPaymentService {
 
-    private static final Set<String> STATUSES = Set.of("PENDING", "PAID", "FAILED", "CANCELLED");
+    private static final Set<String> STATUSES =
+            Set.of("PENDING", "PAID", "FAILED", "CANCELLED", "SETTLED", "REFUND_PENDING", "REFUNDED");
+    private static final String CONSULTATION_COLUMNS = "id,patient_id,pharmacist_id,reference,gateway,amount,list_price_vnd,"
+            + "tier,multiplier,status,purpose,session_id,booking_id,gateway_txn_id,created_at,paid_at,settled_at,"
+            + "refund_reason,refund_attempts,refund_failure,refund_escalated_at,refunded_at,refund_gateway_ref";
     private static final Set<String> PACKAGES = Set.of("FAMILY", "GOLD");
     private static final Set<String> GATEWAYS = Set.of("VNPAY", "MOMO", "PAYOS");
     private static final String COLUMNS =
@@ -29,10 +36,12 @@ public class AdminPaymentService {
 
     private final SupabaseClients supabase;
     private final PayoutService payouts;
+    private final ConsultationRpc rpc;
 
-    public AdminPaymentService(SupabaseClients supabase, PayoutService payouts) {
+    public AdminPaymentService(SupabaseClients supabase, PayoutService payouts, ConsultationRpc rpc) {
         this.supabase = supabase;
         this.payouts = payouts;
+        this.rpc = rpc;
     }
 
     /**
@@ -119,6 +128,82 @@ public class AdminPaymentService {
         who.put("email", user == null ? null : user.path("email").asString(null));
         out.put("user", who);
         return out;
+    }
+
+    /** {@code GET /admin/payments?purpose=CONSULTATION}: held, settled and refunded consultations; {@code escalated} = 3 failed refunds. */
+    public Map<String, Object> consultations(String status, boolean escalated, int page, int size) {
+        check(status, STATUSES, "status");
+        PayoutService.Paging p = PayoutService.Paging.of(page, size);
+        ResponseEntity<JsonNode> res = supabase.asAdmin().get()
+                .uri(u -> {
+                    u.path("/rest/v1/payments").queryParam("select", CONSULTATION_COLUMNS)
+                            .queryParam("purpose", "eq.CONSULTATION")
+                            .queryParam("order", "created_at.desc")
+                            .queryParam("limit", p.size()).queryParam("offset", p.offset());
+                    if (status != null && !status.isBlank()) u.queryParam("status", "eq." + status);
+                    if (escalated) u.queryParam("refund_escalated_at", "not.is.null");
+                    return u.build();
+                })
+                .header("Prefer", "count=exact")
+                .retrieve().toEntity(JsonNode.class);
+        JsonNode rows = res.getBody();
+        Map<String, JsonNode> people = payouts.users(PayoutService.ids(rows, "patient_id", "pharmacist_id"));
+        List<Map<String, Object>> content = new ArrayList<>();
+        if (rows != null) for (JsonNode r : rows) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (String k : CONSULTATION_COLUMNS.split(",")) out.put(k, r.get(k));
+            out.put("patient", people.get(r.path("patient_id").asString("")));
+            out.put("pharmacist", people.get(r.path("pharmacist_id").asString("")));
+            content.add(out);
+        }
+        return p.page(content, PayoutService.Paging.total(res));
+    }
+
+    public JsonNode retryRefund(String admin, String payment) {
+        return rpc.call("admin_retry_refund", args("p_admin", admin, "p_payment", ConsultationRpc.uuid(payment, "payment id")));
+    }
+
+    public Map<String, Object> pricing() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        JsonNode settings = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/platform_settings").queryParam("select", "base_fee_vnd,commission_rate").build())
+                .retrieve().body(JsonNode.class);
+        out.put("settings", settings != null && settings.size() == 1 ? settings.get(0) : null);
+        out.put("tiers", supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/consultation_price_tiers").queryParam("select", "tier,min_years,multiplier")
+                        .queryParam("order", "tier.asc").build())
+                .retrieve().body(JsonNode.class));
+        return out;
+    }
+
+    /** {@code {baseFeeVnd, commissionRate, tiers:[{tier,minYears,multiplier}]}}; every rule is in 082 admin_update_pricing. */
+    public JsonNode updatePricing(String admin, Map<String, Object> body) {
+        if (body == null) throw HttpError.badRequest("body required");
+        return rpc.call("admin_update_pricing", args("p_admin", admin, "p_base_fee_vnd", body.get("baseFeeVnd"),
+                "p_commission_rate", body.get("commissionRate"), "p_tiers", body.get("tiers")));
+    }
+
+    public JsonNode setYearsExperience(String admin, String pharmacist, Object years) {
+        if (!(years instanceof Integer)) throw HttpError.badRequest("years must be an integer");
+        return rpc.call("admin_set_years_experience", args("p_admin", admin,
+                "p_pharmacist", ConsultationRpc.uuid(pharmacist, "pharmacist id"), "p_years", years));
+    }
+
+    public Map<String, Object> invoices(int page, int size) {
+        PayoutService.Paging p = PayoutService.Paging.of(page, size);
+        ResponseEntity<JsonNode> res = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/consultation_invoices").queryParam("select", "*")
+                        .queryParam("order", "issued_at.desc")
+                        .queryParam("limit", p.size()).queryParam("offset", p.offset()).build())
+                .header("Prefer", "count=exact")
+                .retrieve().toEntity(JsonNode.class);
+        List<Map<String, Object>> content = new ArrayList<>();
+        if (res.getBody() != null) for (JsonNode r : res.getBody()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            r.properties().forEach(e -> m.put(e.getKey(), e.getValue()));
+            content.add(m);
+        }
+        return p.page(content, PayoutService.Paging.total(res));
     }
 
     private static void check(String value, Set<String> allowed, String name) {

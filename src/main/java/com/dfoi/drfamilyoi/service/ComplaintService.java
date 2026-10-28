@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
+import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import org.slf4j.Logger;
@@ -46,12 +47,29 @@ public class ComplaintService {
         return rpc.call("my_reports", args("p_actor", actor));
     }
 
-    /** The admin role is checked by the function; the reporter's push token never leaves this class. */
-    public JsonNode adminUpdate(String admin, String report, String status, String adminNotes) {
-        JsonNode r = rpc.call("admin_update_report", args("p_admin", admin, "p_report", uuid(report, "report id"),
-                "p_status", status, "p_admin_notes", adminNotes));
+    /**
+     * The admin role is checked by the function; the reporter's push token never leaves this class.
+     * {@code refund} (DFOI-308 AC7): resolve and refund the session's payment in one transaction (082
+     * {@code admin_resolve_report_with_refund}); the refund push comes from the refunds job once the gateway refunded.
+     */
+    public JsonNode adminUpdate(String admin, String report, String status, String adminNotes, boolean refund) {
+        if (refund && !"RESOLVED".equals(status)) throw HttpError.badRequest("refund requires status RESOLVED");
+        JsonNode r;
+        JsonNode payment = null;
+        if (refund) {
+            JsonNode out = rpc.call("admin_resolve_report_with_refund",
+                    args("p_admin", admin, "p_report", uuid(report, "report id"), "p_admin_notes", adminNotes));
+            r = out.path("report");
+            payment = out.get("payment");
+        } else {
+            r = rpc.call("admin_update_report", args("p_admin", admin, "p_report", uuid(report, "report id"),
+                    "p_status", status, "p_admin_notes", adminNotes));
+        }
         String token = r.path("reporterToken").asString("");
-        if (r instanceof ObjectNode o) o.remove("reporterToken");
+        if (r instanceof ObjectNode o) {
+            o.remove("reporterToken");
+            if (payment != null) o.set("payment", payment);
+        }
         if (!token.isBlank()) {
             try {
                 fcm.send(new Notification(token, "Khiếu nại " + r.path("reference").asString(""),

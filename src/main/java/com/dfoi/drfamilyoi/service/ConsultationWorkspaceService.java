@@ -4,6 +4,7 @@ import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
+import com.dfoi.drfamilyoi.payment.PaymentNotices;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -32,10 +33,12 @@ public class ConsultationWorkspaceService {
 
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
+    private final PaymentNotices notices;
 
-    public ConsultationWorkspaceService(ConsultationRpc rpc, FcmClient fcm) {
+    public ConsultationWorkspaceService(ConsultationRpc rpc, FcmClient fcm, PaymentNotices notices) {
         this.rpc = rpc;
         this.fcm = fcm;
+        this.notices = notices;
     }
 
     /** {@code status=ACTIVE} to resume (DFOI-29 AC5), {@code COMPLETED} to link one to a complaint. */
@@ -50,6 +53,8 @@ public class ConsultationWorkspaceService {
                     r.path("enderName").asString("Bên kia") + " đã kết thúc phiên tư vấn.", ENDED, session,
                     r.path("recipientRole").asString(""));
         }
+        // DFOI-308: COMPLETED fired the settle trigger (invoice pushes) or a NO_SHOW refund; send what it wrote.
+        notices.drainQuietly();
         return r.path("session");
     }
 

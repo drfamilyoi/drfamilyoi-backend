@@ -9,6 +9,8 @@ import com.dfoi.drfamilyoi.payment.Callback;
 import com.dfoi.drfamilyoi.payment.Gateways;
 import com.dfoi.drfamilyoi.payment.InvalidCallbackException;
 import com.dfoi.drfamilyoi.payment.PaymentGateway;
+import com.dfoi.drfamilyoi.payment.PaymentNotices;
+import com.dfoi.drfamilyoi.payment.RefundJob;
 import com.dfoi.drfamilyoi.payment.PaymentProperties;
 import com.dfoi.drfamilyoi.payment.SubscriptionLifecycle;
 import com.dfoi.drfamilyoi.payment.SubscriptionService;
@@ -70,7 +72,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * scripted PostgREST. The gateway itself is a mock; its signing is PaymentGatewaysTest's job.
  */
 @WebMvcTest(PaymentController.class)
-@Import({SecurityConfig.class, SubscriptionService.class, SubscriptionLifecycle.class, BookingService.class})
+@Import({SecurityConfig.class, SubscriptionService.class, SubscriptionLifecycle.class, BookingService.class, RefundJob.class})
 @EnableConfigurationProperties(PaymentProperties.class)
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
@@ -101,6 +103,8 @@ class PaymentControllerTest {
     ConsultationNotificationService notifications;
     @MockitoBean
     ConsultationFees fees;
+    @MockitoBean
+    PaymentNotices notices;
 
     PaymentGateway gateway;
     MockRestServiceServer db;
@@ -638,5 +642,52 @@ class PaymentControllerTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isConflict());
         db.verify();
+    }
+
+    // ---- refunds job (DFOI-308 D5) -------------------------------------------------------------
+
+    @Test
+    void refundsJobNeedsTheCronSecret() throws Exception {
+        mvc.perform(post("/jobs/payments/refunds").header("X-Cron-Secret", "nope")).andExpect(status().isUnauthorized());
+        db.verify();
+    }
+
+    @Test
+    void refundsJobRefundsEachClaimAndFailsTheOneThatThrows() throws Exception {
+        when(notices.drain()).thenReturn(1);
+        db.expect(once(), requestTo(DB + "/rpc/claim_refunds"))
+                .andRespond(withSuccess("{\"refunds\":[{\"paymentId\":\"a1\",\"reference\":\"DFOI7\",\"attempt\":1},"
+                        + "{\"paymentId\":\"a2\",\"reference\":\"DFOI8\",\"attempt\":2}]}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/complete_refund"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_payment").value("a1"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_gateway_ref").value("SBRF-DFOI7-1"))
+                .andRespond(withSuccess("{\"changed\":true}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/complete_refund"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_payment").value("a2"))
+                .andRespond(withStatus(HttpStatus.BAD_GATEWAY));
+        db.expect(once(), requestTo(DB + "/rpc/fail_refund"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_payment").value("a2"))
+                .andRespond(withSuccess("{\"attempts\":3,\"escalated\":true}", MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/jobs/payments/refunds").header("X-Cron-Secret", "s3cret"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.claimed").value(2))
+                .andExpect(jsonPath("$.refunded").value(1))
+                .andExpect(jsonPath("$.failed").value(1))
+                .andExpect(jsonPath("$.escalated").value(1))
+                .andExpect(jsonPath("$.notified").value(1));
+        db.verify();
+    }
+
+    @Test
+    void aConfirmedPaymentDrainsTheOutbox() throws Exception {
+        String session = "22222222-2222-2222-2222-222222222222";
+        when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 60000, "T1", Callback.Outcome.PAID));
+        db.expect(once(), requestTo(DB + "/rpc/confirm_payment"))
+                .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"sessionId\":\"" + session + "\""),
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
+        db.verify();
+        verify(notices).drainQuietly();
     }
 }
