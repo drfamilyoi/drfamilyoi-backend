@@ -10,13 +10,15 @@ import java.util.UUID;
 public final class ConsultationDtos {
     private ConsultationDtos() { }
     public enum Status { PENDING, ACTIVE, REJECTED, CANCELLED, EXPIRED, COMPLETED }
+    /** DFOI-308: the price of one consultation with a pharmacist (082 {@code consultation_fees}); null = no price. */
+    public record Fee(int tier, BigDecimal multiplier, long feeVnd) { }
     public record Pharmacist(UUID id, String name, List<String> specialties, BigDecimal rating,
-                             int ratingCount, boolean onDuty, Integer yearsExperience) { }
+                             int ratingCount, boolean onDuty, Integer yearsExperience, Fee fee) { }
     public record PublicReview(int rating, String feedback, Instant ratedAt) { }
     public record PublicPharmacistProfile(UUID id, String name, String avatarUrl, String bio,
             String workplace, List<String> specialties, List<String> languages, Integer yearsExperience,
             boolean onDuty, BigDecimal rating, long ratingCount, Map<String, Long> histogram,
-            List<PublicReview> reviews, Integer nextOffset) { }
+            List<PublicReview> reviews, Integer nextOffset, Fee fee) { }
     public record Session(UUID id, UUID patientId, UUID pharmacistId, String patientName, String pharmacistName,
                           String topic, String requestNote, Status status, Instant createdAt, Instant acceptedAt,
                           Instant endedAt, UUID endedBy, UUID cancelledBy, Instant expiresAt) { }

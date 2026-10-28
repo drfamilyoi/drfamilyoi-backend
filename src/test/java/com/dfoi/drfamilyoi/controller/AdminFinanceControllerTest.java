@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
@@ -47,12 +48,13 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** DFOI-16/17 admin endpoints and the payout jobs, over a scripted PostgREST. */
 @WebMvcTest(AdminFinanceController.class)
-@Import({SecurityConfig.class, PayoutService.class, AdminPaymentService.class})
+@Import({SecurityConfig.class, PayoutService.class, AdminPaymentService.class, ConsultationRpc.class})
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",
@@ -290,5 +292,100 @@ class AdminFinanceControllerTest {
         HttpHeaders h = new HttpHeaders();
         h.set("Content-Range", contentRange);
         return h;
+    }
+
+    @Test
+    void consultationPaymentsFilterByStatusAndEscalation() throws Exception {
+        db.expect(once(), requestTo(startsWith(DB + "/payments")))
+                .andExpect(query("purpose=eq.CONSULTATION"))
+                .andExpect(query("status=eq.REFUND_PENDING"))
+                .andExpect(query("refund_escalated_at=not.is.null"))
+                .andRespond(withSuccess("[{\"id\":\"" + PAYOUT + "\",\"patient_id\":\"" + USER + "\",\"pharmacist_id\":\"" + PHARM
+                        + "\",\"status\":\"REFUND_PENDING\",\"refund_attempts\":3}]", MediaType.APPLICATION_JSON)
+                        .header("Content-Range", "0-0/1"));
+        db.expect(ExpectedCount.manyTimes(), requestTo(startsWith(DB + "/users")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/payments?purpose=CONSULTATION&status=REFUND_PENDING&escalated=true").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].refund_attempts").value(3))
+                .andExpect(jsonPath("$.total").value(1));
+        db.verify();
+    }
+
+    @Test
+    void moneyAdminActionsForwardToTheirFunctions() throws Exception {
+        String auth = as(ADMIN);
+        db.expect(once(), requestTo(DB + "/rpc/admin_retry_refund"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_admin").value(ADMIN))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_payment").value(PAYOUT))
+                .andRespond(withSuccess("{\"id\":\"" + PAYOUT + "\",\"status\":\"REFUND_PENDING\"}", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/payments/" + PAYOUT + "/refund-retry").header("Authorization", auth)).andExpect(status().isOk());
+        db.verify();
+        db.reset();
+
+        db.expect(once(), requestTo(DB + "/rpc/admin_update_pricing"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_base_fee_vnd").value(35000))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_commission_rate").value(0.25))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_tiers[0].minYears").value(0))
+                .andRespond(withSuccess("{\"baseFeeVnd\":35000}", MediaType.APPLICATION_JSON));
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"baseFeeVnd\":35000,\"commissionRate\":0.25,\"tiers\":[{\"tier\":1,\"minYears\":0,\"multiplier\":1.0}]}"))
+                .andExpect(status().isOk());
+        db.verify();
+        db.reset();
+
+        db.expect(once(), requestTo(DB + "/rpc/admin_set_years_experience"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacist").value(PHARM))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_years").value(7))
+                .andRespond(withSuccess("{\"yearsExperience\":7}", MediaType.APPLICATION_JSON));
+        mvc.perform(put("/admin/pharmacists/" + PHARM + "/years-experience").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"years\":7}"))
+                .andExpect(status().isOk());
+        db.verify();
+    }
+
+    @Test
+    void pricingAndInvoicesAreReadable() throws Exception {
+        db.expect(once(), requestTo(startsWith(DB + "/platform_settings")))
+                .andRespond(withSuccess("[{\"base_fee_vnd\":30000,\"commission_rate\":0.3}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/consultation_price_tiers")))
+                .andRespond(withSuccess("[{\"tier\":1,\"min_years\":0,\"multiplier\":1.0}]", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/consultation-pricing").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.settings.base_fee_vnd").value(30000))
+                .andExpect(jsonPath("$.tiers[0].multiplier").value(1.0));
+        db.verify();
+        db.reset();
+        db.expect(once(), requestTo(startsWith(DB + "/consultation_invoices")))
+                .andExpect(query("order=issued_at.desc"))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
+        mvc.perform(get("/admin/invoices").header("Authorization", as(ADMIN))).andExpect(status().isOk());
+        db.verify();
+    }
+
+    @Test
+    void newMoneyEndpointsRefuseNonAdmins() throws Exception {
+        String auth = as(USER);
+        mvc.perform(get("/admin/consultation-pricing").header("Authorization", auth)).andExpect(status().isForbidden());
+        mvc.perform(get("/admin/invoices").header("Authorization", auth)).andExpect(status().isForbidden());
+        mvc.perform(post("/admin/payments/" + PAYOUT + "/refund-retry").header("Authorization", auth)).andExpect(status().isForbidden());
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseFeeVnd\":35000,\"commissionRate\":0.25,\"tiers\":[]}")).andExpect(status().isForbidden());
+        mvc.perform(put("/admin/pharmacists/" + PHARM + "/years-experience").header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"years\":7}")).andExpect(status().isForbidden());
+        db.verify();
+    }
+
+    @Test
+    void badMoneyInputIsA400() throws Exception {
+        String auth = as(ADMIN);
+        mvc.perform(get("/admin/payments?purpose=SUBSCRIPTIONS").header("Authorization", auth)).andExpect(status().isBadRequest());
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseFeeVnd\":\"35000\",\"commissionRate\":0.25,\"tiers\":[]}")).andExpect(status().isBadRequest());
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseFeeVnd\":35000,\"commissionRate\":\"x\",\"tiers\":[]}")).andExpect(status().isBadRequest());
+        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseFeeVnd\":35000,\"commissionRate\":0.25,\"tiers\":{}}")).andExpect(status().isBadRequest());
+        db.verify();
     }
 }

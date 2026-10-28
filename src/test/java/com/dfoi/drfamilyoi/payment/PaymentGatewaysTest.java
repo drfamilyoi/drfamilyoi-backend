@@ -30,7 +30,7 @@ class PaymentGatewaysTest {
             "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html",
             "https://sandbox.vnpayment.vn/merchant_webapi/api/transaction",
             "MOMOPARTNER", "momo-access", "momo-secret", "https://test-payment.momo.vn",
-            "payos-client", "payos-api", "payos-checksum", "https://api-merchant.payos.vn", null);
+            "payos-client", "payos-api", "payos-checksum", "https://api-merchant.payos.vn", null, false);
     // 2026-10-09 12:00:00 in Vietnam.
     static final Instant CREATED = Instant.parse("2026-10-09T05:00:00Z");
     static final PaymentGateway.Order ORDER = new PaymentGateway.Order("DFOI42", 42, 399999, CREATED, "1.2.3.4");

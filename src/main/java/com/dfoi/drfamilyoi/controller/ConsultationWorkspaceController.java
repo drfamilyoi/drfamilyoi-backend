@@ -30,7 +30,7 @@ public class ConsultationWorkspaceController {
     public record RatingBody(Integer rating, String feedback) { }
     public record NoteBody(String content) { }
     public record ReportBody(String topic, String reason, String sessionId, List<String> messageIds) { }
-    public record ReportUpdateBody(String status, String adminNotes) { }
+    public record ReportUpdateBody(String status, String adminNotes, Boolean refund) { }
 
     private final ConsultationWorkspaceService consultations;
     private final ComplaintService complaints;
@@ -98,6 +98,6 @@ public class ConsultationWorkspaceController {
     @PatchMapping("/admin/reports/{id}")
     public JsonNode updateReport(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
                                  @RequestBody ReportUpdateBody body) {
-        return complaints.adminUpdate(jwt.getSubject(), id, body.status(), body.adminNotes());
+        return complaints.adminUpdate(jwt.getSubject(), id, body.status(), body.adminNotes(), Boolean.TRUE.equals(body.refund()));
     }
 }

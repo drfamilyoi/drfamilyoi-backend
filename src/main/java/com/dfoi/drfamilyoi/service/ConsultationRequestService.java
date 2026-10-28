@@ -1,13 +1,15 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.consultation.*;
-import com.dfoi.drfamilyoi.dto.request.ConsultationRequest;
 import com.dfoi.drfamilyoi.dto.response.ConsultationDtos.*;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.time.Instant;
@@ -16,20 +18,32 @@ import java.time.format.DateTimeParseException;
 @Service
 public class ConsultationRequestService {
     private final ConsultationRepository repository;
-    private final ConsultationEligibility eligibility;
     private final ConsultationNotificationService notifications;
+    private final ConsultationFees fees;
     private final ObjectMapper json;
-    public ConsultationRequestService(ConsultationRepository repository, ConsultationEligibility eligibility,
-            ConsultationNotificationService notifications, ObjectMapper json) {
-        this.repository = repository; this.eligibility = eligibility; this.notifications = notifications; this.json = json;
+    public ConsultationRequestService(ConsultationRepository repository, ConsultationNotificationService notifications,
+            ConsultationFees fees, ObjectMapper json) {
+        this.repository = repository; this.notifications = notifications; this.fees = fees; this.json = json;
     }
     public Directory directory(Jwt jwt, int limit, String afterId) {
-        return convert(call("directory", actor(jwt), page(limit, afterId)), Directory.class);
+        JsonNode data = call("directory", actor(jwt), page(limit, afterId));
+        List<String> ids = new ArrayList<>();
+        for (JsonNode item : data.path("items")) ids.add(item.path("id").asString(""));
+        Map<String, JsonNode> priced = fees.of(ids);
+        for (JsonNode item : data.path("items")) withFee(item, priced.get(item.path("id").asString("")));
+        return convert(data, Directory.class);
     }
     public PublicPharmacistProfile pharmacistProfile(Jwt jwt, String id, int offset) {
         if (offset < 0 || offset > 10000) throw invalid("invalid review offset");
-        return convert(call("profile", actor(jwt), Map.of("id", uuid(id), "offset", offset)),
-                PublicPharmacistProfile.class);
+        UUID pharmacist = uuid(id);
+        JsonNode data = call("profile", actor(jwt), Map.of("id", pharmacist, "offset", offset));
+        withFee(data, fees.of(List.of(pharmacist.toString())).get(pharmacist.toString()));
+        return convert(data, PublicPharmacistProfile.class);
+    }
+    /** DFOI-308 (D19): {@code fee: {tier, multiplier, feeVnd}}, or null when the pharmacist has no price. */
+    private static void withFee(JsonNode item, JsonNode fee) {
+        if (!(item instanceof ObjectNode obj)) return;
+        if (fee == null) obj.putNull("fee"); else obj.set("fee", fee);
     }
     public Sessions list(Jwt jwt, int limit, String afterId, String status) {
         Map<String, Object> args = page(limit, afterId);
@@ -41,27 +55,6 @@ public class ConsultationRequestService {
     }
     public Detail detail(Jwt jwt, String id) {
         return convert(call("detail", actor(jwt), Map.of("id", uuid(id))), Detail.class);
-    }
-    public Detail create(Jwt jwt, ConsultationRequest request) {
-        UUID patient = actor(jwt);
-        if (request == null) throw invalid("request required");
-        UUID pharmacist = uuid(request.pharmacistId());
-        String topic = text(request.topic(), 200, true);
-        String note = text(request.requestNote(), 2000, false);
-        ConsultationEligibility.Decision decision;
-        try { decision = eligibility.check(patient); }
-        catch (RuntimeException e) { throw new ConsultationFailure(503, 4003, "eligibility unavailable"); }
-        if (decision == ConsultationEligibility.Decision.DENIED)
-            throw new ConsultationFailure(403, 4002, "Gold Health coverage required");
-        if (decision != ConsultationEligibility.Decision.ALLOWED)
-            throw new ConsultationFailure(503, 4003, "eligibility unavailable");
-        Map<String, Object> args = new HashMap<>();
-        args.put("pharmacistId", pharmacist); args.put("topic", topic); args.put("requestNote", note);
-        JsonNode saved = call("create", patient, args);
-        Detail detail = convert(saved, Detail.class);
-        // The RPC has committed the session AND its outbox event before attempting FCM.
-        notifications.trySession(detail.session().id());
-        return detail;
     }
     public Detail cancel(Jwt jwt, String id) {
         JsonNode saved = call("cancel", actor(jwt), Map.of("id", uuid(id)));
@@ -118,13 +111,6 @@ public class ConsultationRequestService {
         if (value == null || !value.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))
             throw invalid("canonical UUID required");
         return UUID.fromString(value);
-    }
-    private static String text(String value, int max, boolean required) {
-        if (value == null) { if (required) throw invalid("topic required"); return null; }
-        value = value.strip();
-        if ((required && value.isEmpty()) || value.codePointCount(0, value.length()) > max)
-            throw invalid("invalid topic or request note length");
-        return value.isEmpty() ? null : value;
     }
     private static ConsultationFailure invalid(String message) { return new ConsultationFailure(400, 4001, message); }
 }

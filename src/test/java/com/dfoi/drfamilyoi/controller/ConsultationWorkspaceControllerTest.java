@@ -4,6 +4,7 @@ import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
+import com.dfoi.drfamilyoi.payment.PaymentNotices;
 import com.dfoi.drfamilyoi.service.ComplaintService;
 import com.dfoi.drfamilyoi.service.ConsultationWorkspaceService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
@@ -21,6 +22,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
 import org.springframework.web.client.RestClient;
@@ -68,6 +70,8 @@ class ConsultationWorkspaceControllerTest {
     SupabaseClients supabase;
     @MockitoBean
     FcmClient fcm;
+    @MockitoBean
+    PaymentNotices notices;
 
     MockRestServiceServer db;
 
@@ -297,5 +301,57 @@ class ConsultationWorkspaceControllerTest {
         String p = ConsultationWorkspaceService.preview(eighty);
         assertEquals("a".repeat(79) + "…", p);
         assertEquals("ngắn", ConsultationWorkspaceService.preview("  ngắn "));
+    }
+
+    @Test
+    void resolvingWithRefundCallsTheRefundFunctionAndStillPushesTheReporter() throws Exception {
+        db.expect(once(), requestTo(RPC + "admin_resolve_report_with_refund"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_admin").value(ADMIN))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_report").value(REPORT))
+                .andRespond(withSuccess("{\"report\":{\"id\":\"" + REPORT + "\",\"reference\":\"KN000001\",\"status\":\"RESOLVED\","
+                        + "\"reporterToken\":\"tok-pat\"},\"payment\":{\"id\":\"pay1\",\"status\":\"REFUND_PENDING\",\"refundReason\":\"COMPLAINT\"}}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(patch("/admin/reports/" + REPORT).header("Authorization", as(ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"RESOLVED\",\"adminNotes\":\"Hoàn tiền.\",\"refund\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.reference").value("KN000001"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.payment.status").value("REFUND_PENDING"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.reporterToken").doesNotExist());
+        verify(fcm).send(any());
+        db.verify();
+    }
+
+    @Test
+    void aConflictFromTheRefundFunctionIs409() throws Exception {
+        db.expect(once(), requestTo(RPC + "admin_resolve_report_with_refund"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"conflict: payment already refunded\"}"));
+        mvc.perform(patch("/admin/reports/" + REPORT).header("Authorization", as(ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"RESOLVED\",\"refund\":true}"))
+                .andExpect(status().isConflict());
+        verify(fcm, never()).send(any());
+        db.verify();
+    }
+
+    @Test
+    void refundOnlyWithResolved() throws Exception {
+        mvc.perform(patch("/admin/reports/" + REPORT).header("Authorization", as(ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"IN_PROGRESS\",\"refund\":true}"))
+                .andExpect(status().isBadRequest());
+        db.verify();
+    }
+
+    @Test
+    void endingASessionSendsThePaymentOutbox() throws Exception {
+        db.expect(once(), requestTo(RPC + "consult_end"))
+                .andRespond(withSuccess("{\"session\":{\"id\":\"" + SESSION + "\",\"status\":\"COMPLETED\"},\"ended\":true,"
+                        + "\"recipientToken\":\"tok-ph\",\"recipientRole\":\"PHARMACIST\",\"enderName\":\"Lan\"}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/consultations/" + SESSION + "/end").header("Authorization", as(PAT)))
+                .andExpect(status().isOk());
+        verify(notices).drainQuietly();
     }
 }
