@@ -52,6 +52,7 @@ public class SubscriptionService {
     private static final Set<String> PACKAGES = Set.of("FAMILY");
     private static final Map<String, String> NAMES = Map.of("FAMILY", "Gia đình", "GOLD", "Gold Health");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/yyyy").withZone(VnpayGateway.VN);
+    private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(VnpayGateway.VN);
     static final Duration QUERY_AFTER = Duration.ofSeconds(10);
     static final Duration QUERY_EVERY = Duration.ofSeconds(15);
     // ponytail: a payment left PENDING past a day is no longer asked about; VNPay's own page expires after 15 min.
@@ -61,8 +62,12 @@ public class SubscriptionService {
     static final Duration CONSULTATION_ABANDONED_AFTER = Duration.ofMinutes(15);
     // Written by reconcile when it closes an unpaid payment; also how it finds the ones to ask about again.
     static final String NEVER_PAID = "expired: never paid at the gateway";
+    // DFOI-331: written when the patient leaves a consultation's payment screen; reconcile asks again about these too.
+    static final String LEFT_UNPAID = "cancelled: patient left the payment screen";
     public static final String CHANNEL = "payments";
     public static final String TYPE = "SUBSCRIPTION_ACTIVATED";
+    public static final String CONSULTATION_PAID = "CONSULTATION_PAID";
+    public static final String CONSULTATION_EXPIRED = "CONSULTATION_PAYMENT_EXPIRED";
 
     private final SupabaseClients supabase;
     private final Gateways gateways;
@@ -177,16 +182,48 @@ public class SubscriptionService {
     }
 
     /**
+     * {@code POST /payments/{id}/cancel} (DFOI-331): the patient left a consultation's payment screen before it
+     * was paid. Closing it now releases a booking's slot hold instead of waiting for reconcile's 15 minutes. The
+     * gateway is asked first, so a payment made a moment ago is confirmed rather than cancelled; one that still
+     * succeeds later is refunded as LATE_PAYMENT, and reconcile asks again about it like a {@link #NEVER_PAID}.
+     * Answers like {@link #status}; a payment no longer PENDING is left as it is.
+     */
+    public Map<String, Object> cancel(String userId, String paymentId) {
+        if (!UUID_TEXT.matcher(paymentId).matches()) throw HttpError.badRequest("invalid payment id");
+        JsonNode pay = payment("id", paymentId, userId);
+        if (pay == null) throw new HttpError(HttpStatus.NOT_FOUND, "payment not found");
+        if (!"CONSULTATION".equals(str(pay, "purpose"))) throw HttpError.badRequest("not a consultation payment");
+        if ("PENDING".equals(pay.path("status").asString(""))) {
+            PaymentGateway gateway = gateways.get(str(pay, "gateway")).orElse(null);
+            Callback reported = null;
+            if (gateway != null && gateway.configured()) {
+                try {
+                    reported = gateway.query(order(pay, "127.0.0.1"));
+                } catch (RuntimeException e) {
+                    // Unknown is treated as unpaid: a success that lands anyway is refunded as LATE_PAYMENT.
+                    log.warn("[payments/cancel] {} query failed: {}", gateway.code(), e.getMessage());
+                }
+            }
+            if (reported != null && reported.outcome() != Callback.Outcome.PENDING) settle(reported);
+            else rpc("fail_payment", Map.of("p_reference", str(pay, "reference"), "p_status", "CANCELLED",
+                    "p_reason", LEFT_UNPAID));
+        }
+        return status(userId, paymentId);
+    }
+
+    /**
      * {@code /jobs/payments/reconcile} (pg_cron): ask the gateway about every open payment of the last day.
      * The status poll above only runs while the app's waiting screen is open, and the IPN can be missing
      * (sandbox registration, Render asleep) — without this a payment completed after the user left that
      * screen stays PENDING for good. A payment still unpaid after {@link #ABANDONED_AFTER} (a consultation:
      * {@link #CONSULTATION_ABANDONED_AFTER}) is closed as CANCELLED; confirm_payment still accepts a late
-     * success for it (a consultation is then refunded as LATE_PAYMENT).
+     * success for it (a consultation is then refunded as LATE_PAYMENT). The patient of a consultation closed
+     * that way is told the request was never sent (DFOI-331): they left the app without paying.
      *
-     * A consultation closed that way after only 15 minutes can still be paid on the gateway's page, and
-     * without the IPN nothing would notice: so each run also asks again about those of the last day
-     * ({@code latePaid}). A subscription is closed after 2 hours and is not asked about again.
+     * A consultation closed that way after only 15 minutes, or by the patient leaving the payment screen
+     * ({@link #cancel}), can still be paid on the gateway's page, and without the IPN nothing would notice: so
+     * each run also asks again about those of the last day ({@code latePaid}). A subscription is closed after
+     * 2 hours and is not asked about again.
      */
     public Map<String, Object> reconcile() {
         Instant now = Instant.now();
@@ -215,8 +252,11 @@ public class SubscriptionService {
                         pending++;
                         continue;
                     }
-                    rpc("fail_payment", Map.of("p_reference", ref, "p_status", "CANCELLED", "p_reason", NEVER_PAID));
+                    JsonNode closedAs = rpc("fail_payment", Map.of("p_reference", ref, "p_status", "CANCELLED", "p_reason", NEVER_PAID));
                     expired++;
+                    // fail_payment answers the row's status: anything but CANCELLED means a callback settled it first.
+                    if ("CONSULTATION".equals(str(pay, "purpose")) && closedAs != null && "CANCELLED".equals(closedAs.asString("")))
+                        notifyExpired(str(pay, "patient_id"), str(pay, "id"));
                     continue;
                 }
                 PaymentGateway.Ack ack = settle(c);
@@ -234,7 +274,7 @@ public class SubscriptionService {
                         .queryParam("select", "id,patient_id,reference,order_code,amount,status,purpose,package,gateway,created_at")
                         .queryParam("status", "eq.CANCELLED")
                         .queryParam("purpose", "eq.CONSULTATION")
-                        .queryParam("failure_reason", "eq." + NEVER_PAID)
+                        .queryParam("failure_reason", "in.(\"" + NEVER_PAID + "\",\"" + LEFT_UNPAID + "\")")
                         .queryParam("created_at", "gte." + now.minus(RECONCILE_WINDOW))
                         .queryParam("order", "created_at")
                         .build())
@@ -315,6 +355,8 @@ public class SubscriptionService {
             } catch (RuntimeException e) {
                 log.warn("[payments/notify] consultation: {}", e.toString());
             }
+            // A confirm that ended in a refund is told by the outbox's PAYMENT_REFUNDED instead.
+            if (!result.hasNonNull("refundReason")) notifyPaid(result);
         }
         // ponytail: drains inside this request until a short or failed batch; a big backlog would stall it, the refunds cron is the backstop.
         notices.drainQuietly(); // a confirm that ended in a refund or a settle wrote outbox rows
@@ -333,11 +375,7 @@ public class SubscriptionService {
 
     private void notifyActivated(String user, String paymentId) {
         try {
-            JsonNode users = supabase.asAdmin().get()
-                    .uri(u -> u.path("/rest/v1/users").queryParam("select", "fcm_token")
-                            .queryParam("id", "eq." + user).build())
-                    .retrieve().body(JsonNode.class);
-            String token = users != null && users.size() == 1 ? users.get(0).path("fcm_token").asString("") : "";
+            String token = tokenOf(user);
             if (token.isBlank()) return;
             JsonNode sub = subscriptionOf(paymentId);
             String until = sub == null ? "" : " Hiệu lực đến " + DAY.format(OffsetDateTime.parse(sub.path("ends_at").asString()).toInstant()) + ".";
@@ -348,6 +386,70 @@ public class SubscriptionService {
             // The subscription is active either way; the app sees it on its next status poll.
             log.warn("[payments/notify] {}", e.getMessage());
         }
+    }
+
+    /**
+     * DFOI-331: the patient learns the request went out even when they closed the app after paying. Instant:
+     * the request is with the pharmacist now; booking: it waits for the pharmacist to confirm.
+     */
+    private void notifyPaid(JsonNode result) {
+        String paymentId = result.path("paymentId").asString("");
+        String session = str(result, "sessionId");
+        String booking = str(result, "bookingId");
+        if (session == null && booking == null) return;
+        try {
+            String token = tokenOf(result.path("patientId").asString(""));
+            if (token.isBlank()) return;
+            JsonNode pays = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/payments").queryParam("select", "amount")
+                            .queryParam("id", "eq." + paymentId).build())
+                    .retrieve().body(JsonNode.class);
+            long amount = pays != null && pays.size() == 1 ? pays.get(0).path("amount").asLong() : 0;
+            String body;
+            if (session != null) {
+                JsonNode users = supabase.asAdmin().get()
+                        .uri(u -> u.path("/rest/v1/users").queryParam("select", "full_name")
+                                .queryParam("id", "eq." + result.path("pharmacistId").asString("")).build())
+                        .retrieve().body(JsonNode.class);
+                String name = users != null && users.size() == 1 ? users.get(0).path("full_name").asString("") : "";
+                body = "Yêu cầu tư vấn đã gửi tới dược sĩ" + (name.isBlank() ? "" : " " + name) + ".";
+            } else {
+                String startsAt = result.path("notify").path("startsAt").asString("");
+                body = "Lịch hẹn" + (startsAt.isBlank() ? "" : " " + HOUR.format(OffsetDateTime.parse(startsAt)))
+                        + " đã gửi, chờ dược sĩ xác nhận.";
+            }
+            Map<String, String> data = new LinkedHashMap<>();
+            data.put("type", CONSULTATION_PAID);
+            data.put("paymentId", paymentId);
+            if (session != null) data.put("sessionId", session);
+            else data.put("bookingId", booking);
+            fcm.send(new Notification(token, amount > 0 ? "Đã thanh toán " + PayoutService.vnd(amount) : "Đã thanh toán",
+                    body, data, CHANNEL));
+        } catch (RuntimeException e) {
+            // The request exists either way; the app's waiting screen and S31/S51 show it.
+            log.warn("[payments/notify] paid: {}", e.toString());
+        }
+    }
+
+    /** DFOI-331: reconcile closed a consultation the patient never paid (they left before paying). */
+    private void notifyExpired(String user, String paymentId) {
+        try {
+            String token = tokenOf(user);
+            if (token.isBlank()) return;
+            fcm.send(new Notification(token, "Thanh toán chưa hoàn tất",
+                    "Yêu cầu tư vấn chưa được gửi tới dược sĩ. Nếu tiền đã bị trừ, hệ thống sẽ hoàn tự động.",
+                    Map.of("type", CONSULTATION_EXPIRED, "paymentId", paymentId), CHANNEL));
+        } catch (RuntimeException e) {
+            log.warn("[payments/notify] expired: {}", e.toString());
+        }
+    }
+
+    private String tokenOf(String user) {
+        JsonNode users = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/users").queryParam("select", "fcm_token")
+                        .queryParam("id", "eq." + user).build())
+                .retrieve().body(JsonNode.class);
+        return users != null && users.size() == 1 ? users.get(0).path("fcm_token").asString("") : "";
     }
 
     private boolean dueForQuery(String paymentId, Instant now) {
