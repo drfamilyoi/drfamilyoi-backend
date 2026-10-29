@@ -53,6 +53,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.ExpectedCount.once;
@@ -150,6 +151,18 @@ class PaymentControllerTest {
         db.expect(once(), requestTo(startsWith(DB + "/subscriptions")))
                 .andRespond(withSuccess("[{\"starts_at\":\"2026-10-09T05:00:00+00:00\",\"ends_at\":\"2026-11-09T05:00:00+00:00\","
                         + "\"package\":\"FAMILY\"}]", MediaType.APPLICATION_JSON));
+    }
+
+    /** DFOI-331 patient push: their token, the amount, and for an instant request the pharmacist's name. */
+    private void expectPaidPushLookups(boolean instant) {
+        db.expect(once(), requestTo(startsWith(DB + "/users?select=fcm_token")))
+                .andRespond(withSuccess("[{\"fcm_token\":\"tok-p\"}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select=amount")))
+                .andRespond(withSuccess("[{\"amount\":60000}]", MediaType.APPLICATION_JSON));
+        if (instant) {
+            db.expect(once(), requestTo(startsWith(DB + "/users?select=full_name")))
+                    .andRespond(withSuccess("[{\"full_name\":\"Trần Minh\"}]", MediaType.APPLICATION_JSON));
+        }
     }
 
     // ---- checkout --------------------------------------------------------------------------------
@@ -270,7 +283,7 @@ class PaymentControllerTest {
     }
 
     @Test
-    void aConsultationConfirmPushesThePharmacistTheNewRequest() throws Exception {
+    void aConsultationConfirmPushesThePharmacistTheNewRequestAndThePatientItWentOut() throws Exception {
         String session = "22222222-2222-2222-2222-222222222222";
         when(gateway.verify(anyMap(), anyMap())).thenReturn(new Callback("DFOI42", 60000, "T1", Callback.Outcome.PAID));
         db.expect(once(), requestTo(DB + "/rpc/confirm_payment"))
@@ -278,10 +291,17 @@ class PaymentControllerTest {
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_amount").value(60000))
                 .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"sessionId\":\"" + session + "\""),
                         MediaType.APPLICATION_JSON));
+        expectPaidPushLookups(true);
         mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
         db.verify();
-        verify(notifications).trySession(UUID.fromString(session));
-        verify(fcm, never()).send(any());
+        verify(notifications).trySession(UUID.fromString(session));   // the pharmacist's push
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertEquals("tok-p", sent.getValue().token());
+        assertEquals("Đã thanh toán 60.000₫", sent.getValue().title());
+        assertEquals("Yêu cầu tư vấn đã gửi tới dược sĩ Trần Minh.", sent.getValue().body());
+        assertEquals(Map.of("type", "CONSULTATION_PAID", "paymentId", PAYMENT, "sessionId", session), sent.getValue().data());
+        assertEquals(SubscriptionService.CHANNEL, sent.getValue().channel());
     }
 
     @Test
@@ -292,15 +312,20 @@ class PaymentControllerTest {
                 .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"bookingId\":\"" + booking + "\","
                         + "\"notify\":{\"token\":\"tok-d\",\"type\":\"BOOKING_REQUESTED\",\"patientName\":\"Lan\","
                         + "\"startsAt\":\"2026-10-28T02:00:00+00:00\"}"), MediaType.APPLICATION_JSON));
+        expectPaidPushLookups(false);
         mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
         db.verify();
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
-        verify(fcm).send(sent.capture());
-        assertEquals("tok-d", sent.getValue().token());
-        assertEquals("Yêu cầu đặt lịch mới", sent.getValue().title());
-        assertEquals("Lan · 09:00 28/10", sent.getValue().body());   // VN time
-        assertEquals("BOOKING_REQUESTED", sent.getValue().data().get("type"));
-        assertEquals(booking, sent.getValue().data().get("bookingId"));
+        verify(fcm, times(2)).send(sent.capture());
+        Notification pharmacist = sent.getAllValues().get(0), patient = sent.getAllValues().get(1);
+        assertEquals("tok-d", pharmacist.token());
+        assertEquals("Yêu cầu đặt lịch mới", pharmacist.title());
+        assertEquals("Lan · 09:00 28/10", pharmacist.body());   // VN time
+        assertEquals("BOOKING_REQUESTED", pharmacist.data().get("type"));
+        assertEquals(booking, pharmacist.data().get("bookingId"));
+        assertEquals("tok-p", patient.token());
+        assertEquals("Lịch hẹn 09:00 28/10 đã gửi, chờ dược sĩ xác nhận.", patient.body());
+        assertEquals(Map.of("type", "CONSULTATION_PAID", "paymentId", PAYMENT, "bookingId", booking), patient.data());
         verify(notifications, never()).trySession(any());
     }
 
@@ -323,9 +348,10 @@ class PaymentControllerTest {
         db.expect(once(), requestTo(DB + "/rpc/confirm_payment"))
                 .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"bookingId\":\"33333333-3333-3333-3333-333333333333\","
                         + "\"notify\":{\"token\":\"tok-d\",\"type\":\"BOOKING_REQUESTED\"}"), MediaType.APPLICATION_JSON));
+        expectPaidPushLookups(false);
         mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
         db.verify();
-        verify(fcm).send(any());
+        verify(fcm, times(2)).send(any());   // the pharmacist's and the patient's, both failed
     }
 
     @Test
@@ -515,6 +541,8 @@ class PaymentControllerTest {
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("CANCELLED"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_reason").value("expired: never paid at the gateway"))
                 .andRespond(withSuccess("\"CANCELLED\"", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/users?select=fcm_token")))
+                .andRespond(withSuccess("[{\"fcm_token\":\"tok-p\"}]", MediaType.APPLICATION_JSON));
         expectNoClosedConsultations();
 
         mvc.perform(post("/jobs/payments/reconcile").header("X-Cron-Secret", "s3cret"))
@@ -522,6 +550,31 @@ class PaymentControllerTest {
                 .andExpect(jsonPath("$.checked").value(2))
                 .andExpect(jsonPath("$.expired").value(1))
                 .andExpect(jsonPath("$.pending").value(1));
+        db.verify();
+        // DFOI-331: the patient left without paying and is told the request never went out.
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertEquals("tok-p", sent.getValue().token());
+        assertEquals(Map.of("type", "CONSULTATION_PAYMENT_EXPIRED", "paymentId", PAYMENT), sent.getValue().data());
+    }
+
+    @Test
+    void cancelNeedsALoginAndClosesTheCallersUnpaidConsultation() throws Exception {
+        mvc.perform(post("/payments/" + PAYMENT + "/cancel")).andExpect(status().isUnauthorized());
+        String pending = paymentRow("PENDING", 60000).replace("SUBSCRIPTION", "CONSULTATION");
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andExpect(queryParam("patient_id", "eq." + USER))
+                .andRespond(withSuccess(pending, MediaType.APPLICATION_JSON));
+        when(gateway.query(any())).thenReturn(new Callback("DFOI42", 60000, "", Callback.Outcome.PENDING));
+        db.expect(once(), requestTo(DB + "/rpc/fail_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("CANCELLED"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reason").value("cancelled: patient left the payment screen"))
+                .andRespond(withSuccess("\"CANCELLED\"", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andRespond(withSuccess(pending.replace("PENDING", "CANCELLED"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/payments/" + PAYMENT + "/cancel").header("Authorization", signedIn()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
         db.verify();
     }
 
@@ -537,9 +590,13 @@ class PaymentControllerTest {
         db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
                 .andExpect(queryParam("status", "eq.PENDING"))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        // Only consultations this job closed itself. A CANCELLED subscription, or a payment the gateway
-        // or the user cancelled, is never asked about again.
-        db.expect(once(), requestTo(containsString("failure_reason=eq.expired")))
+        // Only consultations this job closed itself, or the patient left unpaid (DFOI-331). A CANCELLED
+        // subscription, or a payment the gateway cancelled, is never asked about again.
+        db.expect(once(), request -> {
+                    String url = java.net.URLDecoder.decode(request.getURI().toString(), java.nio.charset.StandardCharsets.UTF_8);
+                    assertEquals(true, url.contains("failure_reason=in.(\"expired: never paid at the gateway\","
+                            + "\"cancelled: patient left the payment screen\")"), url);
+                })
                 .andExpect(queryParam("status", "eq.CANCELLED"))
                 .andExpect(queryParam("purpose", "eq.CONSULTATION"))
                 .andExpect(queryParam("created_at", startsWith("gte.")))
@@ -683,6 +740,7 @@ class PaymentControllerTest {
         db.expect(once(), requestTo(DB + "/rpc/confirm_payment"))
                 .andRespond(withSuccess(confirmed("CONFIRMED", "CONSULTATION", ",\"sessionId\":\"" + session + "\""),
                         MediaType.APPLICATION_JSON));
+        expectPaidPushLookups(true);
         mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
         db.verify();
         verify(notices).drainQuietly();

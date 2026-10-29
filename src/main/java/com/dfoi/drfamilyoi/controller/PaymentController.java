@@ -63,6 +63,12 @@ public class PaymentController {
         return subscriptions.status(jwt.getSubject(), id);
     }
 
+    /** DFOI-331: the patient left a consultation's payment screen unpaid. Answers like {@code GET /payments/{id}}. */
+    @PostMapping("/payments/{id}/cancel")
+    public Map<String, Object> cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return subscriptions.cancel(jwt.getSubject(), id);
+    }
+
     /** VNPay's IPN is a GET with a query string; MoMo's and PayOS's are JSON POSTs. Same handler. */
     @RequestMapping(value = "/payments/webhook/{gateway}", method = {RequestMethod.GET, RequestMethod.POST})
     public ResponseEntity<?> webhook(@PathVariable String gateway,
