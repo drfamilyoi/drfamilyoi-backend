@@ -7,6 +7,9 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -23,12 +26,22 @@ public class ConsultationChatService {
         UUID actor = actor(jwt), session = uuid(id);
         if (body == null) throw invalid("message required");
         UUID message = uuid(body.id());
-        if (body.messageType() != null && !body.messageType().equals("TEXT")) throw invalid("TEXT required");
-        String content = body.content();
-        if (content == null || content.isBlank() || content.indexOf('\0') >= 0
+        List<UUID> files = new ArrayList<>();
+        for (String file : body.attachmentIds() == null ? List.<String>of() : body.attachmentIds()) {
+            UUID parsed = uuid(file);
+            if (!files.contains(parsed)) files.add(parsed);
+        }
+        if (files.size() > 5) throw invalid("at most 5 attachments");
+        String type = files.isEmpty() ? "TEXT" : "ATTACHMENT";
+        if (body.messageType() != null && !body.messageType().equals(type)) throw invalid(type + " required");
+        String content = body.content() == null && !files.isEmpty() ? "" : body.content();
+        // ATTACHMENT: the caption may be empty (DFOI-335).
+        if (content == null || (files.isEmpty() && content.isBlank()) || content.indexOf('\0') >= 0
                 || content.codePointCount(0, content.length()) > 4000) throw invalid("invalid message content");
         // Do not trim: equality on retries is against the exact accepted content.
-        Sent saved = call("send_message", actor, Map.of("id",session,"messageId",message,"content",content), Sent.class);
+        Map<String,Object> args = new HashMap<>(Map.of("id",session,"messageId",message,"content",content));
+        if (!files.isEmpty()) args.put("attachmentIds", files.stream().map(UUID::toString).toList());
+        Sent saved = call("send_message", actor, args, Sent.class);
         // The single RPC has returned after durable commit. Even a provider/lease failure preserves success.
         try { notifications.tryMessage(actor, session, message); }
         catch (RuntimeException ignored) { /* Durable message remains retrievable; no private data logging. */ }
