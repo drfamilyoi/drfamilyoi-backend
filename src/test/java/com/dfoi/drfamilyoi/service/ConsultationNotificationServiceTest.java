@@ -13,8 +13,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class ConsultationNotificationServiceTest {
     final ConsultationRepository repository = mock(ConsultationRepository.class);
     final FcmClient fcm = mock(FcmClient.class);
+    final Inbox inbox = mock(Inbox.class);
     final ObjectMapper json = new ObjectMapper();
-    final ConsultationNotificationService service = new ConsultationNotificationService(repository,fcm);
+    final ConsultationNotificationService service = new ConsultationNotificationService(repository, fcm, inbox);
     final UUID session = UUID.randomUUID();
     void events(String status) {
         when(repository.call(eq("claim_events"),isNull(),anyMap())).thenReturn(json.valueToTree(Map.of("code",0,"data",List.of(
@@ -98,6 +99,22 @@ class ConsultationNotificationServiceTest {
             verify(repository).call("ack_event", null,
                     Map.of("id", "event-1", "leaseId", "lease-1", "outcome", "NO_DEVICE"));
         }
+    }
+    @Test void requestWithoutTokenRecordsInInbox() {
+        Map<String, Object> row = new HashMap<>();
+        row.put("id", "event-1"); row.put("leaseId", "lease-1"); row.put("sessionId", session);
+        row.put("status", "PENDING"); row.put("token", null);
+        row.put("recipientRole", "PHARMACIST"); row.put("routeId", "pharmacist.consultationRequests");
+        when(repository.call(eq("claim_events"), isNull(), anyMap()))
+                .thenReturn(json.valueToTree(Map.of("code", 0, "data", List.of(row))));
+        when(repository.call(eq("ack_event"), isNull(), anyMap()))
+                .thenReturn(json.valueToTree(Map.of("code", 0)));
+        service.trySession(session);
+        verify(inbox).record(isNull(), isNull(), eq("DrFamilyOi"), eq("Bạn có yêu cầu tư vấn mới."),
+                argThat(m -> "CONSULTATION_REQUEST".equals(m.get("type"))));
+        verifyNoInteractions(fcm);
+        verify(repository).call("ack_event", null,
+                Map.of("id", "event-1", "leaseId", "lease-1", "outcome", "NO_DEVICE"));
     }
     @Test void decisionAckFailureAllowsLaterLeaseRecoveryAndPossiblePhysicalDuplicate() {
         for (String status : List.of("ACTIVE", "REJECTED")) {
