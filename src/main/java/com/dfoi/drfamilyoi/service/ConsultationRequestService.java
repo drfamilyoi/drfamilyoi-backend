@@ -40,7 +40,7 @@ public class ConsultationRequestService {
         withFee(data, fees.of(List.of(pharmacist.toString())).get(pharmacist.toString()));
         return convert(data, PublicPharmacistProfile.class);
     }
-    /** DFOI-308 (D19): {@code fee: {tier, multiplier, feeVnd}}, or null when the pharmacist has no price. */
+    /** DFOI-339: {@code fee: {feeVnd}}, or null when the pharmacist has no price. */
     private static void withFee(JsonNode item, JsonNode fee) {
         if (!(item instanceof ObjectNode obj)) return;
         if (fee == null) obj.putNull("fee"); else obj.set("fee", fee);

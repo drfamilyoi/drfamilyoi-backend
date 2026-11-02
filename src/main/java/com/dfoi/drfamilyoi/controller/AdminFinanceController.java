@@ -4,6 +4,7 @@ import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
+import com.dfoi.drfamilyoi.payment.FeeChangeService;
 import com.dfoi.drfamilyoi.payment.PayoutService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
 import org.springframework.http.HttpStatus;
@@ -34,13 +35,15 @@ public class AdminFinanceController {
     private final PayoutService payouts;
     private final PharmacistService pharmacists;
     private final ReminderJob jobs;
+    private final FeeChangeService fees;
 
     public AdminFinanceController(AdminPaymentService payments, PayoutService payouts,
-                                  PharmacistService pharmacists, ReminderJob jobs) {
+                                  PharmacistService pharmacists, ReminderJob jobs, FeeChangeService fees) {
         this.payments = payments;
         this.payouts = payouts;
         this.pharmacists = pharmacists;
         this.jobs = jobs;
+        this.fees = fees;
     }
 
     @GetMapping("/admin/payments")
@@ -139,6 +142,27 @@ public class AdminFinanceController {
     public JsonNode summary(@AuthenticationPrincipal Jwt jwt, @RequestParam String month) {
         admin(jwt);
         return payouts.summary(jwt.getSubject(), month);
+    }
+
+    @GetMapping("/admin/fee-change-requests")
+    public JsonNode feeChanges(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String status,
+                               @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        admin(jwt);
+        return fees.list(jwt.getSubject(), status, page, size);
+    }
+
+    @PostMapping("/admin/fee-change-requests/{id}/approve")
+    public JsonNode approveFee(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        admin(jwt);
+        return fees.review(jwt.getSubject(), id, true, null);
+    }
+
+    @PostMapping("/admin/fee-change-requests/{id}/reject")
+    public JsonNode rejectFee(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                              @RequestBody(required = false) Map<String, Object> body) {
+        admin(jwt);
+        Object reason = body == null ? null : body.get("reason");
+        return fees.review(jwt.getSubject(), id, false, reason instanceof String s ? s : null);
     }
 
     private void admin(Jwt jwt) {

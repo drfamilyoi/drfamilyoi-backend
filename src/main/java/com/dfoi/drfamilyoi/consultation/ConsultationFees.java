@@ -25,7 +25,7 @@ public class ConsultationFees {
 
     public ConsultationFees(SupabaseClients supabase) { this.supabase = supabase; }
 
-    /** id → {@code {tier, multiplier, feeVnd}}; a pharmacist without a price (not approved, suspended) is absent. */
+    /** id → {@code {feeVnd}}; a pharmacist without a price (not approved, suspended) is absent. */
     public Map<String, JsonNode> of(Collection<String> pharmacistIds) {
         if (pharmacistIds.isEmpty()) return Map.of();
         JsonNode rows;
@@ -42,8 +42,6 @@ public class ConsultationFees {
         if (rows == null) return out;
         for (JsonNode row : rows) {
             ObjectNode fee = JsonNodeFactory.instance.objectNode();
-            fee.set("tier", row.path("tier"));
-            fee.set("multiplier", row.path("multiplier"));
             fee.set("feeVnd", row.path("fee_vnd"));
             out.put(row.path("pharmacist_id").asString(""), fee);
         }

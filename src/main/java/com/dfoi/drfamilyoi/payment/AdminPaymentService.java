@@ -27,7 +27,7 @@ public class AdminPaymentService {
     private static final Set<String> STATUSES =
             Set.of("PENDING", "PAID", "FAILED", "CANCELLED", "SETTLED", "REFUND_PENDING", "REFUNDED");
     private static final String CONSULTATION_COLUMNS = "id,patient_id,pharmacist_id,reference,gateway,amount,list_price_vnd,"
-            + "tier,multiplier,status,purpose,session_id,booking_id,gateway_txn_id,created_at,paid_at,settled_at,"
+            + "status,purpose,session_id,booking_id,gateway_txn_id,created_at,paid_at,settled_at,"
             + "refund_reason,refund_attempts,refund_failure,refund_escalated_at,refunded_at,refund_gateway_ref";
     private static final Set<String> PACKAGES = Set.of("FAMILY", "GOLD");
     private static final Set<String> GATEWAYS = Set.of("VNPAY", "MOMO", "PAYOS");
@@ -163,34 +163,34 @@ public class AdminPaymentService {
         return rpc.call("admin_retry_refund", args("p_admin", admin, "p_payment", ConsultationRpc.uuid(payment, "payment id")));
     }
 
+    /** DFOI-341: commission and minimum fee only; per-pharmacist fees replaced the tiers (086). */
     public Map<String, Object> pricing() {
-        Map<String, Object> out = new LinkedHashMap<>();
-        JsonNode settings = supabase.asAdmin().get()
-                .uri(u -> u.path("/rest/v1/platform_settings").queryParam("select", "base_fee_vnd,commission_rate").build())
+        JsonNode s = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/platform_settings").queryParam("select", "commission_rate,min_consultation_fee_vnd").build())
                 .retrieve().body(JsonNode.class);
-        out.put("settings", settings != null && settings.size() == 1 ? settings.get(0) : null);
-        out.put("tiers", supabase.asAdmin().get()
-                .uri(u -> u.path("/rest/v1/consultation_price_tiers").queryParam("select", "tier,min_years,multiplier")
-                        .queryParam("order", "tier.asc").build())
-                .retrieve().body(JsonNode.class));
+        JsonNode row = s != null && s.size() == 1 ? s.get(0) : null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("commissionRate", row == null ? null : row.path("commission_rate").decimalValue());
+        out.put("minConsultationFeeVnd", row == null ? null : row.path("min_consultation_fee_vnd").asInt());
         return out;
     }
 
-    /** {@code {baseFeeVnd, commissionRate, tiers:[{tier,minYears,multiplier}]}}; every rule is in 082 admin_update_pricing. */
+    /** {@code {commissionRate, minConsultationFeeVnd}}; rules in 086 admin_update_platform_pricing. */
     public JsonNode updatePricing(String admin, Map<String, Object> body) {
         if (body == null) throw HttpError.badRequest("body required");
-        if (!(body.get("baseFeeVnd") instanceof Integer || body.get("baseFeeVnd") instanceof Long))
-            throw HttpError.badRequest("baseFeeVnd must be an integer");
         if (!(body.get("commissionRate") instanceof Number)) throw HttpError.badRequest("commissionRate must be a number");
-        if (!(body.get("tiers") instanceof List<?>)) throw HttpError.badRequest("tiers must be a list");
-        return rpc.call("admin_update_pricing", args("p_admin", admin, "p_base_fee_vnd", body.get("baseFeeVnd"),
-                "p_commission_rate", body.get("commissionRate"), "p_tiers", body.get("tiers")));
+        if (!(body.get("minConsultationFeeVnd") instanceof Integer)) throw HttpError.badRequest("minConsultationFeeVnd must be an integer");
+        return rpc.call("admin_update_platform_pricing", args("p_admin", admin,
+                "p_commission_rate", body.get("commissionRate"), "p_min_fee_vnd", body.get("minConsultationFeeVnd")));
     }
 
+    /** Years are shown on the profile only since 086; they never set a price. */
     public JsonNode setYearsExperience(String admin, String pharmacist, Object years) {
         if (!(years instanceof Integer)) throw HttpError.badRequest("years must be an integer");
-        return rpc.call("admin_set_years_experience", args("p_admin", admin,
+        JsonNode out = rpc.call("admin_set_years_experience", args("p_admin", admin,
                 "p_pharmacist", ConsultationRpc.uuid(pharmacist, "pharmacist id"), "p_years", years));
+        if (out instanceof tools.jackson.databind.node.ObjectNode o) { o.remove("tier"); o.remove("feeVnd"); }
+        return out;
     }
 
     public Map<String, Object> invoices(int page, int size) {

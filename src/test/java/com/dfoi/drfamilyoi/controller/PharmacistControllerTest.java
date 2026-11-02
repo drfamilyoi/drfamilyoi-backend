@@ -208,6 +208,7 @@ class PharmacistControllerTest {
         p.put("specialties", new String[]{"Dược lâm sàng", "Nhi"});
         p.put("workplace", new String[]{"Nhà thuốc An Khang"});
         p.put("yearsExperience", new String[]{"6"});
+        p.put("proposedFeeVnd", new String[]{"50000"});
         p.put("termsVersion", new String[]{"v2.1"});
         p.put("bankBin", new String[]{"970436"});
         p.put("bankName", new String[]{"Vietcombank"});
@@ -245,6 +246,7 @@ class PharmacistControllerTest {
         paramCases.put("licenceNumber is not a valid licence number", p -> p.put("licenceNumber", new String[]{"1198"}));
         paramCases.put("at least one specialty is required", p -> p.remove("specialties"));
         paramCases.put("yearsExperience must be a whole number of years", p -> p.put("yearsExperience", new String[]{"6.5"}));
+        paramCases.put("proposedFeeVnd phải từ 50000 và chia hết cho 1000", p -> p.put("proposedFeeVnd", new String[]{"49000"}));
         paramCases.put("licenceYear must be a year", p -> p.put("licenceYear", new String[]{"19"}));
         paramCases.put("termsVersion is required", p -> p.remove("termsVersion"));
         paramCases.put("bankBin must be a 6-digit NAPAS BIN", p -> p.put("bankBin", new String[]{"97043"}));
@@ -309,6 +311,7 @@ class PharmacistControllerTest {
                 .andExpect(header("Authorization", "Bearer good"))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.user_id").value(ME))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.status").value("PENDING"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.proposed_fee_vnd").value(50000))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.account_number").value("0071000412345"))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.bank_bin").value("970436"))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.licence_year").value(2019))
