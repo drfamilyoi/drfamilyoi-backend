@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -28,6 +29,9 @@ public final class AgentLoop {
     static final int MAX_CALLS = 3;
     /** Names the model may send in one find_drugs or find_foods call; the rest are dropped. */
     public static final int MAX_NAMES = 10;
+    /** find_lifestyle topic → the food_tags tag of 087. */
+    static final Map<String, String> LIFESTYLE = Map.of("TAP_LUYEN", "tap_luyen", "LAI_XE", "lai_xe",
+            "GIAC_NGU", "giac_ngu", "NANG", "nang", "HUT_THUOC", "hut_thuoc");
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
@@ -46,6 +50,12 @@ public final class AgentLoop {
                  "properties": {"names": {"type": "array", "items": {"type": "string"},
                    "description": "Mỗi phần tử là đúng một tên món, không kèm chữ nào khác"}},
                  "required": ["names"]}},
+              {"name": "find_lifestyle",
+               "description": "Gọi khi người dùng hỏi thuốc có ảnh hưởng gì tới một sinh hoạt: tập thể dục, lái xe, giấc ngủ, ra nắng, hút thuốc. Rượu bia, cà phê là thực phẩm: dùng find_foods. Chỉ nêu chủ đề; hệ thống tự đối chiếu với thuốc đã tra.",
+               "parameters": {"type": "object",
+                 "properties": {"topics": {"type": "array",
+                   "items": {"type": "string", "enum": ["TAP_LUYEN", "LAI_XE", "GIAC_NGU", "NANG", "HUT_THUOC"]}}},
+                 "required": ["topics"]}},
               {"name": "answer",
                "description": "Gửi câu trả lời cuối cùng cho người dùng.",
                "parameters": {"type": "object",
@@ -73,9 +83,10 @@ public final class AgentLoop {
      * @param addedMeds the current meds code added to the first lookup that the model never asked for
      * @param schedule  the answer's raw schedule draft, unchecked ({@link ScheduleVerifier} decides); null when none
      * @param foods     every item find_foods returned this turn, in order
+     * @param lifestyle 087 tags of the lifestyle topics asked about this turn
      */
     public record Result(String text, String risk, List<JsonNode> lookups, List<String> trace, List<String> addedMeds,
-                         JsonNode schedule, List<JsonNode> foods) {
+                         JsonNode schedule, List<JsonNode> foods, List<String> lifestyle) {
     }
 
     private AgentLoop() {
@@ -105,6 +116,7 @@ public final class AgentLoop {
         }
         List<JsonNode> lookups = new ArrayList<>();
         List<JsonNode> foods = new ArrayList<>();
+        List<String> lifestyle = new ArrayList<>();
         List<String> trace = new ArrayList<>();
         Set<String> modelAsked = new HashSet<>();
 
@@ -126,7 +138,7 @@ public final class AgentLoop {
             }
             for (JsonNode fc : calls) {
                 if ("answer".equals(fc.path("name").asString(""))) return answer(fc.path("args"), lookups, trace,
-                        currentMeds.stream().filter(m -> !modelAsked.contains(m)).toList(), foods);
+                        currentMeds.stream().filter(m -> !modelAsked.contains(m)).toList(), foods, lifestyle);
             }
 
             ObjectNode results = JSON.createObjectNode().put("role", "user");
@@ -134,8 +146,24 @@ public final class AgentLoop {
             for (int i = 0; i < calls.size(); i++) {
                 JsonNode fc = calls.get(i);
                 String name = fc.path("name").asString("");
-                if (!"find_drugs".equals(name) && !"find_foods".equals(name)) {
+                if (!"find_drugs".equals(name) && !"find_foods".equals(name) && !"find_lifestyle".equals(name)) {
                     throw new IllegalStateException("unexpected function " + name);
+                }
+                if ("find_lifestyle".equals(name)) {
+                    ArrayNode found = JSON.createArrayNode();
+                    for (JsonNode t : fc.path("args").path("topics")) {
+                        String tag = LIFESTYLE.get(t.asString(""));
+                        if (tag != null && !lifestyle.contains(tag)) {
+                            lifestyle.add(tag);
+                            found.addObject().put("topic", t.asString("")).put("tag", tag);
+                        }
+                    }
+                    trace.add("find_lifestyle " + lifestyle);
+                    ObjectNode response = parts.addObject().putObject("functionResponse");
+                    if (fc.has("id")) response.set("id", fc.get("id"));
+                    response.put("name", name);
+                    response.putObject("response").set("result", found);
+                    continue;
                 }
                 JsonNode asked = fc.path("args").path("names");
                 // A greeting ("cảm ơn") can come back without the argument at all: nothing to look up.
@@ -174,18 +202,18 @@ public final class AgentLoop {
     static List<String> allowed(int call) {
         if (call == 1) return List.of("find_drugs");
         if (call == MAX_CALLS) return List.of("answer");
-        return List.of("find_drugs", "find_foods", "answer");
+        return List.of("find_drugs", "find_foods", "find_lifestyle", "answer");
     }
 
     private static Result answer(JsonNode args, List<JsonNode> lookups, List<String> trace, List<String> addedMeds,
-                                 List<JsonNode> foods) {
+                                 List<JsonNode> foods, List<String> lifestyle) {
         String text = args.path("text").asString("").trim();
         if (text.isEmpty()) throw new IllegalStateException("answer without text");
         String risk = args.path("risk").asString("").trim().toUpperCase(Locale.ROOT);
         // An unknown risk reads as "ask a pharmacist", never as "no risk".
         JsonNode schedule = args.path("schedule");
         return new Result(text, Verifier.RISKS.contains(risk) ? risk : "CAUTION", lookups, trace, addedMeds,
-                schedule.isObject() ? schedule : null, foods);
+                schedule.isObject() ? schedule : null, foods, lifestyle);
     }
 
     /** {@code find_foods ["chuối"] → Chuối tiêu} */
