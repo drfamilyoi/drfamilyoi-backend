@@ -47,6 +47,33 @@ class CallServiceTest {
         verifyNoInteractions(rpc, fcm);
     }
 
+    // A callee with no push address (or a dead one) can never ring: 422 at once, and the row is closed so the
+    // session isn't blocked for 90 s. A sender failure still lets the call go ahead.
+    @Test
+    void startAnswers422AndClosesTheCallWhenTheCalleeCannotRing() {
+        ZegoProperties zego = new ZegoProperties(1L, "0123456789abcdef0123456789abcdef", null);
+        for (String token : new String[]{"null", "\"tok-dead\""}) {
+            ConsultationRpc rpc = mock(ConsultationRpc.class);
+            FcmClient fcm = mock(FcmClient.class);
+            when(rpc.call(eq("call_start"), any())).thenReturn(JSON.readTree(
+                    "{\"call_id\":\"" + ID + "\",\"session_id\":\"" + ID + "\",\"type\":\"VOICE\",\"callee_token\":" + token + "}"));
+            when(fcm.send(any())).thenReturn(false);
+            CallService calls = new CallService(rpc, fcm, zego);
+
+            assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, assertThrows(HttpError.class,
+                    () -> calls.start(PAT, ID, "VOICE")).getStatus());
+            verify(rpc).call(eq("call_end"), any());
+        }
+
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call(eq("call_start"), any())).thenReturn(JSON.readTree(
+                "{\"call_id\":\"" + ID + "\",\"session_id\":\"" + ID + "\",\"type\":\"VOICE\",\"callee_token\":\"tok\"}"));
+        when(fcm.send(any())).thenThrow(new IllegalStateException("FCM down"));
+        assertEquals(ID, new CallService(rpc, fcm, zego).start(PAT, ID, "VOICE").get("callId"));
+        verify(rpc, never()).call(eq("call_end"), any());
+    }
+
     @Test
     void aSecretOfTheWrongLengthIsNotConfigured() {
         assertEquals(false, new ZegoProperties(1L, "too-short", "x").configured());
