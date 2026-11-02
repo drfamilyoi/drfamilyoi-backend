@@ -18,6 +18,7 @@ public record PharmacistApplicationForm(
         List<String> specialties,
         String workplace,
         String yearsExperience,
+        String proposedFeeVnd,
         String termsVersion,
         String bankBin,
         String bankName,

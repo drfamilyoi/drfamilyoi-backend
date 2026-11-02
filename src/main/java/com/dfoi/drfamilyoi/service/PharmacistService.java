@@ -175,6 +175,11 @@ public class PharmacistService {
         Integer licenceYear = wholeNumber(f.licenceYear(), 1950, Year.now().getValue() + 1,
                 "licenceYear must be a year");
         Integer years = wholeNumber(f.yearsExperience(), 0, 80, "yearsExperience must be a whole number of years");
+        Integer fee = wholeNumber(f.proposedFeeVnd(), 50000, Integer.MAX_VALUE,
+                "proposedFeeVnd phải từ 50000 và chia hết cho 1000");
+        if (fee == null || fee < 50000 || fee % 1000 != 0) {
+            throw HttpError.badRequest("proposedFeeVnd phải từ 50000 và chia hết cho 1000");
+        }
         if (isBlank(f.termsVersion())) throw HttpError.badRequest("termsVersion is required");
 
         // Step 3 · payout, raw since 019 (the QR is rebuilt from bank_bin, never uploaded)
@@ -238,6 +243,7 @@ public class PharmacistService {
             row.put("specialties", specialties);
             row.put("workplace", trimOrNull(f.workplace()));
             row.put("years_experience", years);
+            row.put("proposed_fee_vnd", fee);
             row.put("certificate_path", certificatePath);
             row.put("id_document_paths", idPaths);
             row.put("portrait_path", portraitPath);
@@ -411,7 +417,7 @@ public class PharmacistService {
             return supabase.asAdmin().get()
                     .uri(u -> {
                         u.path("rest/v1/pharmacist_applications");
-                        u.queryParam("select", "id,status,created_at,years_experience,workplace,specialties,licence_number,licence_issuer,licence_year,certificate_path,id_document_paths,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
+                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_year,certificate_path,id_document_paths,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
                         if(status != null && !status.isBlank()){
                             u.queryParam("status", "eq." + status.toUpperCase());
                         }
@@ -465,7 +471,7 @@ public class PharmacistService {
             List<Map<String, Object>> list = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
                             // Lấy trạng thái suspend, ngày hết hạn và join lấy thông tin từ users
-                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,specialties,workplace,years_experience,licence_expires_on,created_at,users(full_name,email,phone,avatar_url)")
+                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,specialties,workplace,years_experience,consultation_fee_vnd,licence_expires_on,created_at,users(full_name,email,phone,avatar_url)")
                             .queryParam("order", "created_at.desc")
                             .build())
                     .accept(org.springframework.http.MediaType.APPLICATION_JSON)
@@ -797,6 +803,7 @@ public class PharmacistService {
         if (message.contains("already reviewed")) return HttpStatus.CONFLICT;
         return HttpStatus.BAD_GATEWAY;
     }
+
 
     // -------------------------------------------------------------------------
 

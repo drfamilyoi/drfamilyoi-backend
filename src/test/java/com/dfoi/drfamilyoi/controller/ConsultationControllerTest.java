@@ -62,7 +62,7 @@ class ConsultationControllerTest {
         when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
     }
     static String feeRow(UUID id) {
-        return "{\"pharmacist_id\":\""+id+"\",\"tier\":3,\"multiplier\":2.0,\"fee_vnd\":60000}";
+        return "{\"pharmacist_id\":\""+id+"\",\"tier\":null,\"multiplier\":null,\"fee_vnd\":60000}";
     }
     String body() { return "{\"pharmacistId\":\""+PHARMACIST+"\",\"topic\":\"Medication question\",\"requestNote\":\" note \"}"; }
     Map<String,Object> detail(String status, Instant now) {
@@ -100,8 +100,8 @@ class ConsultationControllerTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].onDuty").value(false))
                 .andExpect(jsonPath("$.data.items[0].rating").value(4.5))
                 .andExpect(jsonPath("$.data.items[0].yearsExperience").value(6))
-                .andExpect(jsonPath("$.data.items[0].fee.tier").value(3))
-                .andExpect(jsonPath("$.data.items[0].fee.multiplier").value(2.0))
+                .andExpect(jsonPath("$.data.items[0].fee.tier").doesNotExist())
+                .andExpect(jsonPath("$.data.items[0].fee.multiplier").doesNotExist())
                 .andExpect(jsonPath("$.data.items[0].fee.feeVnd").value(60000))
                 .andExpect(jsonPath("$.data.items[1].fee").value(nullValue()))
                 .andExpect(jsonPath("$.data.items[0].token").doesNotExist());

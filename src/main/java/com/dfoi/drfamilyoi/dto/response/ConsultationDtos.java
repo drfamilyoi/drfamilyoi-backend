@@ -10,8 +10,8 @@ import java.util.UUID;
 public final class ConsultationDtos {
     private ConsultationDtos() { }
     public enum Status { PENDING, ACTIVE, REJECTED, CANCELLED, EXPIRED, COMPLETED }
-    /** DFOI-308: the price of one consultation with a pharmacist (082 {@code consultation_fees}); null = no price. */
-    public record Fee(int tier, BigDecimal multiplier, long feeVnd) { }
+    /** DFOI-339: the price of one consultation with a pharmacist (086 {@code consultation_fees}); null = no price. */
+    public record Fee(long feeVnd) { }
     public record Pharmacist(UUID id, String name, List<String> specialties, BigDecimal rating,
                              int ratingCount, boolean onDuty, Integer yearsExperience, Fee fee) { }
     public record PublicReview(int rating, String feedback, Instant ratedAt) { }

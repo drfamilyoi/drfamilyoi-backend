@@ -334,7 +334,7 @@ public class DashboardService {
     }
 
     private List<Map<String, Object>> fetchNeedsAttention(LocalDate todayVn) {
-        List<Map<String, Object>> groups = new ArrayList<>(4);
+        List<Map<String, Object>> groups = new ArrayList<>(5);
 
         // 1. pharmacist_applications trạng thái PENDING
         groups.add(fetchAttentionGroup(
@@ -349,6 +349,18 @@ public class DashboardService {
                     String label = licence != null ? "Hồ sơ CCHN: " + licence : "Đơn đăng ký dược sĩ";
                     return attentionItem(id, label, str(row.get("created_at")));
                 }
+        ));
+
+        // DFOI-341: đề nghị đổi giá đang chờ
+        groups.add(fetchAttentionGroup(
+                "FEE_CHANGE_REQUESTS",
+                "pharmacist_fee_change_requests",
+                "id,current_fee_vnd,requested_fee_vnd,created_at",
+                Map.of("status", "eq.PENDING"),
+                "created_at.desc",
+                row -> attentionItem(str(row.get("id")),
+                        "Đề nghị đổi giá: " + str(row.get("current_fee_vnd")) + " → " + str(row.get("requested_fee_vnd")) + " ₫",
+                        str(row.get("created_at")))
         ));
 
         // 2. withdraw_requests trạng thái PENDING

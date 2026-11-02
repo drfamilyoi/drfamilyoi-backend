@@ -5,6 +5,7 @@ import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
+import com.dfoi.drfamilyoi.payment.FeeChangeService;
 import com.dfoi.drfamilyoi.payment.PayoutFailedException;
 import com.dfoi.drfamilyoi.payment.PayoutGateway;
 import com.dfoi.drfamilyoi.payment.PayoutService;
@@ -49,7 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** DFOI-16/17 admin endpoints and the payout jobs, over a scripted PostgREST. */
 @WebMvcTest(AdminFinanceController.class)
-@Import({SecurityConfig.class, PayoutService.class, AdminPaymentService.class, ConsultationRpc.class})
+@Import({SecurityConfig.class, PayoutService.class, AdminPaymentService.class, ConsultationRpc.class, FeeChangeService.class})
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",
@@ -290,13 +291,12 @@ class AdminFinanceControllerTest {
         db.verify();
         db.reset();
 
-        db.expect(once(), requestTo(DB + "/rpc/admin_update_pricing"))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_base_fee_vnd").value(35000))
+        db.expect(once(), requestTo(DB + "/rpc/admin_update_platform_pricing"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_commission_rate").value(0.25))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_tiers[0].minYears").value(0))
-                .andRespond(withSuccess("{\"baseFeeVnd\":35000}", MediaType.APPLICATION_JSON));
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_min_fee_vnd").value(50000))
+                .andRespond(withSuccess("{\"commissionRate\":0.25,\"minConsultationFeeVnd\":50000}", MediaType.APPLICATION_JSON));
         mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"baseFeeVnd\":35000,\"commissionRate\":0.25,\"tiers\":[{\"tier\":1,\"minYears\":0,\"multiplier\":1.0}]}"))
+                        .content("{\"commissionRate\":0.25,\"minConsultationFeeVnd\":50000}"))
                 .andExpect(status().isOk());
         db.verify();
         db.reset();
@@ -304,23 +304,24 @@ class AdminFinanceControllerTest {
         db.expect(once(), requestTo(DB + "/rpc/admin_set_years_experience"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacist").value(PHARM))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_years").value(7))
-                .andRespond(withSuccess("{\"yearsExperience\":7}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"yearsExperience\":7,\"tier\":2,\"feeVnd\":45000}", MediaType.APPLICATION_JSON));
         mvc.perform(put("/admin/pharmacists/" + PHARM + "/years-experience").header("Authorization", auth)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"years\":7}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tier").doesNotExist())
+                .andExpect(jsonPath("$.feeVnd").doesNotExist());
         db.verify();
     }
 
     @Test
     void pricingAndInvoicesAreReadable() throws Exception {
         db.expect(once(), requestTo(startsWith(DB + "/platform_settings")))
-                .andRespond(withSuccess("[{\"base_fee_vnd\":30000,\"commission_rate\":0.3}]", MediaType.APPLICATION_JSON));
-        db.expect(once(), requestTo(startsWith(DB + "/consultation_price_tiers")))
-                .andRespond(withSuccess("[{\"tier\":1,\"min_years\":0,\"multiplier\":1.0}]", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("[{\"commission_rate\":0.3,\"min_consultation_fee_vnd\":50000}]", MediaType.APPLICATION_JSON));
         mvc.perform(get("/admin/consultation-pricing").header("Authorization", as(ADMIN)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.settings.base_fee_vnd").value(30000))
-                .andExpect(jsonPath("$.tiers[0].multiplier").value(1.0));
+                .andExpect(jsonPath("$.commissionRate").value(0.3))
+                .andExpect(jsonPath("$.minConsultationFeeVnd").value(50000))
+                .andExpect(jsonPath("$.tiers").doesNotExist());
         db.verify();
         db.reset();
         db.expect(once(), requestTo(startsWith(DB + "/consultation_invoices")))
@@ -337,7 +338,7 @@ class AdminFinanceControllerTest {
         mvc.perform(get("/admin/invoices").header("Authorization", auth)).andExpect(status().isForbidden());
         mvc.perform(post("/admin/payments/" + PAYOUT + "/refund-retry").header("Authorization", auth)).andExpect(status().isForbidden());
         mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"baseFeeVnd\":35000,\"commissionRate\":0.25,\"tiers\":[]}")).andExpect(status().isForbidden());
+                .content("{\"commissionRate\":0.25,\"minConsultationFeeVnd\":50000}")).andExpect(status().isForbidden());
         mvc.perform(put("/admin/pharmacists/" + PHARM + "/years-experience").header("Authorization", auth)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"years\":7}")).andExpect(status().isForbidden());
         db.verify();
@@ -348,11 +349,9 @@ class AdminFinanceControllerTest {
         String auth = as(ADMIN);
         mvc.perform(get("/admin/payments?purpose=SUBSCRIPTIONS").header("Authorization", auth)).andExpect(status().isBadRequest());
         mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"baseFeeVnd\":\"35000\",\"commissionRate\":0.25,\"tiers\":[]}")).andExpect(status().isBadRequest());
+                .content("{\"commissionRate\":\"x\",\"minConsultationFeeVnd\":50000}")).andExpect(status().isBadRequest());
         mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"baseFeeVnd\":35000,\"commissionRate\":\"x\",\"tiers\":[]}")).andExpect(status().isBadRequest());
-        mvc.perform(put("/admin/consultation-pricing").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"baseFeeVnd\":35000,\"commissionRate\":0.25,\"tiers\":{}}")).andExpect(status().isBadRequest());
+                .content("{\"commissionRate\":0.25,\"minConsultationFeeVnd\":\"50000\"}")).andExpect(status().isBadRequest());
         db.verify();
     }
 }
