@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.payment;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -24,11 +25,13 @@ public class FeeChangeService {
     private final ConsultationRpc rpc;
     private final SupabaseClients supabase;
     private final FcmClient fcm;
+    private final Inbox inbox;
 
-    public FeeChangeService(ConsultationRpc rpc, SupabaseClients supabase, FcmClient fcm) {
+    public FeeChangeService(ConsultationRpc rpc, SupabaseClients supabase, FcmClient fcm, Inbox inbox) {
         this.rpc = rpc;
         this.supabase = supabase;
         this.fcm = fcm;
+        this.inbox = inbox;
     }
 
     public JsonNode list(String admin, String status, int page, int size) {
@@ -58,16 +61,16 @@ public class FeeChangeService {
                             .queryParam("id", "eq." + pharmacist).build())
                     .retrieve().body(JsonNode.class);
             String token = users != null && users.size() == 1 ? users.get(0).path("fcm_token").asString("") : "";
-            if (token.isBlank()) return;
             boolean approved = "APPROVED".equals(r.path("status").asString(""));
             String fee = PayoutService.vnd(r.path("requestedFeeVnd").asLong());
-            fcm.send(new Notification(token,
-                    approved ? "Đề nghị đổi giá đã được duyệt" : "Đề nghị đổi giá bị từ chối",
-                    approved ? "Giá mới " + fee + "/phiên áp dụng cho các lượt thanh toán từ bây giờ."
-                             : "Lý do: " + r.path("adminReason").asString(""),
-                    Map.of("type", approved ? "FEE_CHANGE_APPROVED" : "FEE_CHANGE_REJECTED",
-                            "requestId", r.path("id").asString("")),
-                    SubscriptionService.CHANNEL));
+            String title = approved ? "Đề nghị đổi giá đã được duyệt" : "Đề nghị đổi giá bị từ chối";
+            String body = approved ? "Giá mới " + fee + "/phiên áp dụng cho các lượt thanh toán từ bây giờ."
+                                   : "Lý do: " + r.path("adminReason").asString("");
+            Map<String, String> data = Map.of("type", approved ? "FEE_CHANGE_APPROVED" : "FEE_CHANGE_REJECTED",
+                    "requestId", r.path("id").asString(""), "recipientId", pharmacist);
+            // DFOI-361: không có token thì vẫn vào hộp thư (có token thì FcmClient ghi).
+            if (token.isBlank()) { inbox.record(pharmacist, null, title, body, data); return; }
+            fcm.send(new Notification(token, title, body, data, SubscriptionService.CHANNEL));
         } catch (RuntimeException e) {
             log.warn("[fee-change/push] {}", e.toString());
         }

@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
 import com.dfoi.drfamilyoi.payment.FeeChangeService;
@@ -72,6 +73,8 @@ class AdminFinanceControllerTest {
     SupabaseClients supabase;
     @MockitoBean
     FcmClient fcm;
+    @MockitoBean
+    Inbox inbox;
     @MockitoBean
     PharmacistService pharmacists;
     @MockitoBean

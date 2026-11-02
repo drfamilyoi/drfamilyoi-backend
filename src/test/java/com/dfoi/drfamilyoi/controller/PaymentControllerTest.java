@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationFees;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.payment.Callback;
@@ -96,6 +97,8 @@ class PaymentControllerTest {
     SupabaseClients supabase;
     @MockitoBean
     FcmClient fcm;
+    @MockitoBean
+    Inbox inbox;
     @MockitoBean
     Gateways gateways;
     @MockitoBean

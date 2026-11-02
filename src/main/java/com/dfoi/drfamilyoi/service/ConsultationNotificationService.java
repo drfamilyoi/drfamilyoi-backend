@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.service;
 import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
 import com.dfoi.drfamilyoi.consultation.ConsultationRepository;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import org.springframework.stereotype.Service;
 import org.slf4j.Logger;
@@ -17,8 +18,9 @@ public class ConsultationNotificationService {
     public static final String CHANNEL = "consultation_requests";
     private final ConsultationRepository repository;
     private final FcmClient fcm;
-    public ConsultationNotificationService(ConsultationRepository repository, FcmClient fcm) {
-        this.repository = repository; this.fcm = fcm;
+    private final Inbox inbox;
+    public ConsultationNotificationService(ConsultationRepository repository, FcmClient fcm, Inbox inbox) {
+        this.repository = repository; this.fcm = fcm; this.inbox = inbox;
     }
     /** Durable request/transition success never depends on provider or outbox delivery success. */
     public void trySession(UUID session) {
@@ -45,18 +47,19 @@ public class ConsultationNotificationService {
         for (JsonNode event : claimed.path("data")) {
             try {
                 String token = event.path("token").asString(null);
+                String status = event.path("status").asString("");
+                String type = status.equals("PENDING") ? "CONSULTATION_REQUEST" : "CONSULTATION_STATE";
+                String body = status.equals("PENDING") ? "Bạn có yêu cầu tư vấn mới." : "Trạng thái yêu cầu tư vấn đã thay đổi.";
+                Map<String, String> data = Map.of("type", type, "session_id", event.path("sessionId").asString(""),
+                        "event_id", event.path("id").asString(""), "status", status,
+                        "recipient_role", event.path("recipientRole").asString(""),
+                        "route_id", event.path("routeId").asString(""));
                 // No registered device: acknowledge without claiming physical delivery.
                 if (token == null || token.isBlank()) {
+                    inbox.record(null, null, "DrFamilyOi", body, data);
                     ack(event, "NO_DEVICE"); continue;
                 }
-                String status = event.path("status").asString();
-                String type = status.equals("PENDING") ? "CONSULTATION_REQUEST" : "CONSULTATION_STATE";
-                boolean sent = fcm.send(new Notification(token, "DrFamilyOi",
-                        status.equals("PENDING") ? "Bạn có yêu cầu tư vấn mới." : "Trạng thái yêu cầu tư vấn đã thay đổi.",
-                        Map.of("type", type, "session_id", event.path("sessionId").asString(),
-                                "event_id", event.path("id").asString(), "status", status,
-                                "recipient_role", event.path("recipientRole").asString(),
-                                "route_id", event.path("routeId").asString()), CHANNEL));
+                boolean sent = fcm.send(new Notification(token, "DrFamilyOi", body, data, CHANNEL));
                 ack(event, sent ? "SENT" : "DEAD_TOKEN");
                 if (sent) delivered++;
             } catch (RuntimeException failure) {

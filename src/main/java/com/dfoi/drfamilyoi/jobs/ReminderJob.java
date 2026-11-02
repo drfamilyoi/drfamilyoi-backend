@@ -53,11 +53,13 @@ public class ReminderJob {
     private final SupabaseClients supabase;
     private final FcmClient fcm;
     private final JobsProperties props;
+    private final Inbox inbox;
 
-    public ReminderJob(SupabaseClients supabase, FcmClient fcm, JobsProperties props) {
+    public ReminderJob(SupabaseClients supabase, FcmClient fcm, JobsProperties props, Inbox inbox) {
         this.supabase = supabase;
         this.fcm = fcm;
         this.props = props;
+        this.inbox = inbox;
     }
 
     /**
@@ -111,9 +113,10 @@ public class ReminderJob {
         // if a run ever takes long enough to notice.
         for (DueReminder reminder : due) {
             Text text = reminderText(reminder);
+            Map<String, String> data = Map.of("log_id", reminder.logId(), "type", "MEDICATION_REMINDER");
             try {
-                boolean ok = fcm.send(new Notification(reminder.fcmToken(), text.title(), text.body(),
-                        Map.of("log_id", reminder.logId(), "type", "MEDICATION_REMINDER")));
+                if (!pushAllowed(reminder.patientId())) { inbox.record(reminder.patientId(), null, text.title(), text.body(), data); continue; }
+                boolean ok = fcm.send(new Notification(reminder.fcmToken(), text.title(), text.body(), data));
                 if (ok) sent++; else dead++;
             } catch (RuntimeException e) {
                 // The log row is already written, so the dose is not lost from
@@ -124,5 +127,18 @@ public class ReminderJob {
             }
         }
         return new Outcome(due.size(), sent, dead, failed);
+    }
+
+    /** DFOI-361 preference. Fails open: a missing 089 or a failed lookup must never silence a dose reminder. */
+    private boolean pushAllowed(String patientId) {
+        try {
+            return !Boolean.FALSE.equals(supabase.asAdmin().post().uri("/rest/v1/rpc/push_allowed")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("p_user", patientId, "p_pref", "medication_reminders"))
+                    .retrieve().body(Boolean.class));
+        } catch (RuntimeException e) {
+            log.warn("[jobs/reminders] push_allowed failed, sending anyway: {}", e.getMessage());
+            return true;
+        }
     }
 }
