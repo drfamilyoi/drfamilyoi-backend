@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
 import com.dfoi.drfamilyoi.payment.FeeChangeService;
@@ -79,6 +80,8 @@ class FeeChangeControllerTest {
     ReminderJob jobs;
     @MockitoBean
     PayoutGateway gateway;
+    @MockitoBean
+    Inbox inbox;
 
     MockRestServiceServer db;
 
