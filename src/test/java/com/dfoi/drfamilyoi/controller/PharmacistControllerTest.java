@@ -16,6 +16,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -96,6 +97,15 @@ class PharmacistControllerTest {
                 builder, JsonMapper.builder().build());
         when(supabase.asUser(any())).thenAnswer(inv -> real.asUser(inv.getArgument(0)));
         when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
+        return server;
+    }
+
+    private MockRestServiceServer adminServer(boolean isAdmin) {
+        MockRestServiceServer server = supabaseServer();
+        server.expect(ExpectedCount.manyTimes(), requestTo(startsWith(DB + "/rest/v1/users")))
+                .andExpect(requestTo(containsString("id=eq." + ME)))
+                .andExpect(requestTo(containsString("select=role")))
+                .andRespond(withSuccess(isAdmin ? "[{\"role\":\"ADMIN\"}]" : "[{\"role\":\"PATIENT\"}]", MediaType.APPLICATION_JSON));
         return server;
     }
 
@@ -349,24 +359,27 @@ class PharmacistControllerTest {
 
     @Test
     void reviewIsAdminOnly() throws Exception {
+        MockRestServiceServer server = adminServer(false);
         mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedIn())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
                 .andExpect(status().isForbidden())
                 .andExpect(content().json("{\"error\":\"Admin role only\"}"));
-        verifyNoInteractions(supabase);
+        server.verify();
     }
 
     @Test
     void reviewRefusesANonUuidId() throws Exception {
+        MockRestServiceServer server = adminServer(true);
         mvc.perform(post("/admin/pharmacist-applications/123/review").header("Authorization", signedInAsAdmin())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().json("{\"error\":\"application id must be a uuid\"}"));
-        verifyNoInteractions(supabase);
+        server.verify();
     }
 
     @Test
     void reviewRequiresAJsonBooleanNotALookalike() throws Exception {
+        MockRestServiceServer server = adminServer(true);
         String auth = signedInAsAdmin();
         for (String body : List.of("{}", "{\"approve\":\"true\"}", "{\"approve\":1}")) {
             mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", auth)
@@ -374,6 +387,6 @@ class PharmacistControllerTest {
                     .andExpect(status().isBadRequest())
                     .andExpect(content().json("{\"error\":\"approve must be true or false\"}"));
         }
-        verifyNoInteractions(supabase);
+        server.verify();
     }
 }
