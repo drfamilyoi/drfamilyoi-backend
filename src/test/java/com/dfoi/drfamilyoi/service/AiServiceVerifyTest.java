@@ -34,7 +34,7 @@ class AiServiceVerifyTest {
     static final String REPLY = "Bông cải xanh giàu vitamin K và calci; khi dùng Warfarin nên ăn đều đặn.";
 
     static AgentLoop.Result result(List<JsonNode> foods) {
-        return new AgentLoop.Result(REPLY, "CAUTION", List.of(WARFARIN), List.of(), List.of(), null, foods);
+        return new AgentLoop.Result(REPLY, "CAUTION", List.of(WARFARIN), List.of(), List.of(), null, foods, List.of());
     }
 
     @Test
