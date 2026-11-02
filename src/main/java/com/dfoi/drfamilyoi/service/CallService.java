@@ -58,11 +58,31 @@ public class CallService {
         String callType = r.path("type").asString();
         String callerName = r.path("caller_name").asString("");
         String name = callerName.isBlank() ? "Bên kia" : callerName;
-        push(new Notification(r.path("callee_token").asString(""), "Cuộc gọi đến",
+        boolean rings = ring(new Notification(r.path("callee_token").asString(""), "Cuộc gọi đến",
                 name + " đang gọi " + ("VIDEO".equals(callType) ? "video" : "thoại") + " cho bạn",
                 Map.of("type", INCOMING, "callId", callId, "sessionId", r.path("session_id").asString(),
-                        "callType", callType, "callerName", name), CHANNEL), INCOMING);
+                        "callType", callType, "callerName", name), CHANNEL));
+        if (!rings) {
+            // Nobody's phone can ring: close the row now (else the session is blocked for 90 s) and tell the
+            // caller instead of letting them wait out the 45 s timeout. No CALL_ENDED: there is no device to tell.
+            rpc.call("call_end", args("p_actor", actor, "p_call", callId));
+            throw new HttpError(HttpStatus.UNPROCESSABLE_CONTENT, "callee unreachable");
+        }
         return joinInfo(callId, r.path("session_id").asString(), callType, actor);
+    }
+
+    /**
+     * false only when the callee certainly can't ring: no push address, or FCM says it's dead. A broken sender
+     * (FCM down, bad config) is not the callee's fault, so the call goes ahead as before.
+     */
+    private boolean ring(Notification n) {
+        if (n.token().isBlank()) return false;
+        try {
+            return fcm.send(n);
+        } catch (RuntimeException e) {
+            log.warn("[call/push] {} {}", INCOMING, e.getClass().getSimpleName());
+            return true;
+        }
     }
 
     /** The callee answers, or either side asks again for a token (app restarted, token expired). */
