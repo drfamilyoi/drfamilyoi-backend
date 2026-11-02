@@ -125,13 +125,13 @@ class BookingControllerTest {
                         + "\"serverNow\":\"2026-10-14T00:00:00+00:00\"}"), MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(FEES))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacists[0]").value(PHARMACIST))
-                .andRespond(withSuccess("[{\"pharmacist_id\":\"" + PHARMACIST + "\",\"tier\":2,\"multiplier\":1.5,"
+                .andRespond(withSuccess("[{\"pharmacist_id\":\"" + PHARMACIST + "\",\"tier\":null,\"multiplier\":null,"
                         + "\"fee_vnd\":45000}]", MediaType.APPLICATION_JSON));
         mvc.perform(get("/api/v1/bookings/slots").param("pharmacistId", PHARMACIST).header("Authorization", signedIn()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.slotMinutes").value(30))
-                .andExpect(jsonPath("$.data.fee.tier").value(2))
-                .andExpect(jsonPath("$.data.fee.multiplier").value(1.5))
+                .andExpect(jsonPath("$.data.fee.tier").doesNotExist())
+                .andExpect(jsonPath("$.data.fee.multiplier").doesNotExist())
                 .andExpect(jsonPath("$.data.fee.feeVnd").value(45000));
         db.verify();
     }

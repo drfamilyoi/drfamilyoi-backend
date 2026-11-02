@@ -34,6 +34,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -106,7 +107,7 @@ public class AiService {
             AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, plans, json), messages, meds,
                     names -> findDrugs(db, names), names -> rpc(db, "find_foods", names));
             AiReply reply = verify(r, Verifier.allergies(profile), known, names -> findDrugs(db, names), curated);
-            reply = foodNotes(reply, r.foods(), meds, curated, names -> findDrugs(db, names));
+            reply = foodNotes(reply, r.foods(), Set.copyOf(r.lifestyle()), meds, r.lookups(), curated, names -> findDrugs(db, names));
             reply = FoodCitations.attach(reply, r.foods());
             reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
             // ponytail: log only, the reply still ships so injection tests see the leak. Block here if it ever matters.
@@ -290,17 +291,20 @@ public class AiService {
     }
 
     /**
-     * Curated food pairs (044) between the foods this turn looked up and the user's active plans:
-     * "ăn rau cải được không" while on Warfarin gets the vitamin K line, whatever the model said.
-     * Code, not the model, decides — like the allergy net. One find_drugs call, only when a looked-up
-     * food carries a tag some pair is about; a failure is the caller's 502.
+     * Curated food and lifestyle pairs (044, 087) for this turn: the tags of the foods looked up plus the
+     * lifestyle topics asked about, against the user's active plans AND the drugs looked up this turn
+     * ("uống Doxycyclin đi biển được không" without a plan for it). Code decides, not the model.
+     * One find_drugs call for the plans, only when some pair is about one of the tags.
      */
-    public static AiReply foodNotes(AiReply reply, List<JsonNode> foods, List<String> meds, List<CuratedPair> curated,
+    public static AiReply foodNotes(AiReply reply, List<JsonNode> foods, Set<String> lifestyle, List<String> meds,
+                                    List<JsonNode> lookups, List<CuratedPair> curated,
                                     Function<List<String>, JsonNode> findDrugs) {
-        Set<String> tags = CuratedInteractions.foodTags(foods);
-        if (meds.isEmpty() || curated.stream().noneMatch(p -> p.foodTag() != null && tags.contains(p.foodTag()))) return reply;
-        List<JsonNode> items = new ArrayList<>();
-        findDrugs.apply(meds).forEach(items::add);
+        Set<String> tags = new HashSet<>(CuratedInteractions.foodTags(foods));
+        tags.addAll(lifestyle);
+        if (curated.stream().noneMatch(p -> p.foodTag() != null && tags.contains(p.foodTag()))) return reply;
+        List<JsonNode> items = new ArrayList<>(lookups);
+        if (!meds.isEmpty()) findDrugs.apply(meds).forEach(items::add);
+        if (items.isEmpty()) return reply;
         return CuratedInteractions.attachFoodNotes(reply, CuratedInteractions.foodNotes(items, tags, curated));
     }
 

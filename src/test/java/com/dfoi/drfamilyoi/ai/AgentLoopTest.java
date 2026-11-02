@@ -15,6 +15,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -81,7 +82,7 @@ class AgentLoopTest {
         assertEquals(List.of(List.of("Amoxicillin")), lookup.asked);
         assertEquals(1, r.lookups().size());
         assertEquals(List.of("find_drugs [\"Amoxicillin\"] → Amoxicilin"), r.trace());
-        assertEquals(List.of(List.of("find_drugs"), List.of("find_drugs", "find_foods", "answer")), gemini.allowed);
+        assertEquals(List.of(List.of("find_drugs"), List.of("find_drugs", "find_foods", "find_lifestyle", "answer")), gemini.allowed);
     }
 
     @Test
@@ -110,7 +111,7 @@ class AgentLoopTest {
         ScriptedGemini gemini = new ScriptedGemini(FIND, FIND, ANSWER);
         FakeLookup lookup = new FakeLookup();
         AgentLoop.run(gemini, "sys", ASK, List.of(), lookup);
-        assertEquals(List.of(List.of("find_drugs"), List.of("find_drugs", "find_foods", "answer"), List.of("answer")),
+        assertEquals(List.of(List.of("find_drugs"), List.of("find_drugs", "find_foods", "find_lifestyle", "answer"), List.of("answer")),
                 gemini.allowed);
         assertEquals(2, lookup.asked.size());
     }
@@ -236,5 +237,20 @@ class AgentLoopTest {
         assertEquals(1, r.foods().size());
         assertEquals(1, r.lookups().size());   // AMOX only: foods never reach the drug net
         assertEquals("find_foods [\"chuối\"] → Chuối tiêu", r.trace().get(1));
+    }
+
+    @Test
+    void lifestyleTopicsBecomeTags() {
+        JsonNode findLifestyle = call("find_lifestyle", "{\"topics\":[\"NANG\",\"BOGUS\"]}");
+        AgentLoop.Result r = AgentLoop.run(new ScriptedGemini(FIND, findLifestyle, ANSWER), "sys", ASK, List.of(),
+                new FakeLookup());
+        assertEquals(List.of("nang"), r.lifestyle());
+        assertTrue(r.trace().stream().anyMatch(t -> t.startsWith("find_lifestyle")));
+    }
+
+    @Test
+    void lifestyleIsNotAllowedOnTheFirstCall() {
+        assertFalse(AgentLoop.allowed(1).contains("find_lifestyle"));
+        assertTrue(AgentLoop.allowed(2).contains("find_lifestyle"));
     }
 }

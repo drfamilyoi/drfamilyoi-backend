@@ -110,7 +110,11 @@ class DashboardControllerTest {
         dashboardService.setClock(Clock.fixed(Instant.parse("2026-10-05T03:00:00Z"), VN_ZONE));
 
         // 1. Patients card (total + newThisMonth)
-        db.expect(requestTo("https://example.supabase.co/rest/v1/users?select=id&role=eq.PATIENT&deleted_at=is.null"))
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("/rest/v1/users?"),
+                        org.hamcrest.Matchers.containsString("role=eq.PATIENT"),
+                        org.hamcrest.Matchers.containsString("deleted_at=is.null"),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("created_at")))))
                 .andExpect(method(HttpMethod.HEAD))
                 .andRespond(withSuccess().header("Content-Range", "0-0/120"));
         db.expect(requestTo(org.hamcrest.Matchers.allOf(
@@ -174,7 +178,7 @@ class DashboardControllerTest {
                         ]
                         """, MediaType.APPLICATION_JSON));
 
-        // 5. needsAttention (4 bảng, tối đa 5 dòng mỗi mục)
+        // 5. needsAttention (5 bảng, tối đa 5 dòng mỗi mục)
         expectEmptyNeedsAttention("2026-10-05");
 
         MvcResult res = mvc.perform(get("/admin/dashboard").header("Authorization", as(ADMIN)))
@@ -196,7 +200,7 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.paymentMethods[1].method", is("MOMO")))
                 .andExpect(jsonPath("$.paymentMethods[1].count", is(1)))
                 .andExpect(jsonPath("$.sessionsByWeekday", hasSize(7)))
-                .andExpect(jsonPath("$.needsAttention", hasSize(4)))
+                .andExpect(jsonPath("$.needsAttention", hasSize(5)))
                 .andReturn();
 
         // Kiểm tra bất biến: Tổng doanh thu trên thẻ == Tổng doanh thu trong dailySeries
@@ -289,14 +293,18 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.cards.patients").value(nullValue()))
                 .andExpect(jsonPath("$.cards.pharmacists.total", is(5)))
                 .andExpect(jsonPath("$.cards.pharmacists.onDuty", is(2)))
-                .andExpect(jsonPath("$.needsAttention", hasSize(4)));
+                .andExpect(jsonPath("$.needsAttention", hasSize(5)));
     }
 
     @Test
     void needsAttentionCapsItemsAtFiveWhileReportingExactCount() throws Exception {
         dashboardService.setClock(Clock.fixed(Instant.parse("2026-10-10T03:00:00Z"), VN_ZONE));
 
-        db.expect(requestTo("https://example.supabase.co/rest/v1/users?select=id&role=eq.PATIENT&deleted_at=is.null"))
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("/rest/v1/users?"),
+                        org.hamcrest.Matchers.containsString("role=eq.PATIENT"),
+                        org.hamcrest.Matchers.containsString("deleted_at=is.null"),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("created_at")))))
                 .andExpect(method(HttpMethod.HEAD))
                 .andRespond(withSuccess().header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.allOf(
@@ -341,6 +349,9 @@ class DashboardControllerTest {
                           {"id":"a6","licence_number":"06/HCM-CCHN","created_at":"2026-10-05T01:00:00Z"}
                         ]
                         """, MediaType.APPLICATION_JSON).header("Content-Range", "0-4/12"));
+        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_fee_change_requests?")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/withdraw_requests?")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
@@ -364,14 +375,19 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.needsAttention[0].items", hasSize(5)))
                 .andExpect(jsonPath("$.needsAttention[0].items[0].id", is("a1")))
                 .andExpect(jsonPath("$.needsAttention[0].items[0].label", is("Hồ sơ CCHN: 01/HCM-CCHN")))
-                .andExpect(jsonPath("$.needsAttention[3].type", is("EXPIRED_LICENCES")))
-                .andExpect(jsonPath("$.needsAttention[3].count", is(1)))
-                .andExpect(jsonPath("$.needsAttention[3].items[0].id", is("p1")));
+                .andExpect(jsonPath("$.needsAttention[1].type", is("FEE_CHANGE_REQUESTS")))
+                .andExpect(jsonPath("$.needsAttention[4].type", is("EXPIRED_LICENCES")))
+                .andExpect(jsonPath("$.needsAttention[4].count", is(1)))
+                .andExpect(jsonPath("$.needsAttention[4].items[0].id", is("p1")));
         db.verify();
     }
 
     private void expectZeroCountsAndEmptyData(String todayIso) {
-        db.expect(requestTo("https://example.supabase.co/rest/v1/users?select=id&role=eq.PATIENT&deleted_at=is.null"))
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("/rest/v1/users?"),
+                        org.hamcrest.Matchers.containsString("role=eq.PATIENT"),
+                        org.hamcrest.Matchers.containsString("deleted_at=is.null"),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("created_at")))))
                 .andExpect(method(HttpMethod.HEAD))
                 .andRespond(withSuccess().header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.allOf(
@@ -408,6 +424,9 @@ class DashboardControllerTest {
 
     private void expectEmptyNeedsAttention(String todayIso) {
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_applications?")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
+        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_fee_change_requests?")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/withdraw_requests?")))
