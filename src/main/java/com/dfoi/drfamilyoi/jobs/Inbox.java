@@ -19,7 +19,7 @@ import java.util.Set;
 @Component
 public class Inbox {
     private static final Logger log = LoggerFactory.getLogger(Inbox.class);
-    static final Set<String> EPHEMERAL = Set.of("INCOMING_CALL", "CALL_ENDED", "CONSULTATION_MESSAGE", "CONSULT_MESSAGE", "BROADCAST");
+    static final Set<String> EPHEMERAL = Set.of("INCOMING_CALL", "CALL_ENDED", "CALL_ANSWERED", "CONSULTATION_MESSAGE", "CONSULT_MESSAGE", "BROADCAST");
 
     private final SupabaseClients supabase;
 
