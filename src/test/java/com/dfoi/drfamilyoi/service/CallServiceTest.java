@@ -30,6 +30,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 class CallServiceTest {
 
     static final String PAT = "00000000-0000-0000-0000-00000000000a";
+    static final String PH = "00000000-0000-0000-0000-0000000000a1";
     static final String ID = "10000000-0000-0000-0000-000000000001";
     static final String SECRET = "callback-secret";
     static final ObjectMapper JSON = JsonMapper.builder().build();
@@ -84,11 +85,16 @@ class CallServiceTest {
         ConsultationRpc rpc = mock(ConsultationRpc.class);
         FcmClient fcm = mock(FcmClient.class);
         when(rpc.call(eq("call_start"), any())).thenReturn(JSON.readTree("{\"call_id\":\"" + ID + "\",\"session_id\":\"" + ID
-                + "\",\"type\":\"VIDEO\",\"callee_token\":\"tok-a\",\"callee_tokens\":[\"tok-a\",\"tok-dead\",\"tok-b\"]}"));
+                + "\",\"type\":\"VIDEO\",\"callee_id\":\"" + PH + "\",\"callee_token\":\"tok-old\","
+                + "\"callee_tokens\":[\"tok-a\",\"tok-dead\",\"tok-b\",\"tok-a\"]}"));
         when(fcm.send(any())).thenAnswer(i -> !((Notification) i.getArgument(0)).token().equals("tok-dead"));
         CallService calls = new CallService(rpc, fcm, zego);
         calls.start(PAT, ID, "VIDEO");
-        verify(fcm, times(3)).send(argThat(n -> n != null && "INCOMING_CALL".equals(n.data().get("type"))));
+        // Registered devices: data only, with the callee so a signed-out device stays silent.
+        verify(fcm, times(3)).send(argThat(n -> n != null && n.isDataOnly() && "INCOMING_CALL".equals(n.data().get("type"))
+                && PH.equals(n.data().get("calleeId"))));
+        // A pre-091 app (token not among the devices): the tray notification Android shows itself.
+        verify(fcm).send(argThat(n -> n != null && !n.isDataOnly() && n.token().equals("tok-old")));
         verify(rpc, never()).call(eq("call_end"), any());
 
         when(rpc.call(eq("call_join"), argThat(a -> a != null && "device-a1".equals(a.get("p_device")))))

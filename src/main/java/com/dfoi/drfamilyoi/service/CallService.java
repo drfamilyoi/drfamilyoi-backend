@@ -64,13 +64,21 @@ public class CallService {
         String callType = r.path("type").asString();
         String callerName = r.path("caller_name").asString("");
         String name = callerName.isBlank() ? "Bên kia" : callerName;
-        // Every signed-in device of the callee rings (migration 091); one dead token doesn't stop the rest.
+        Map<String, String> data = new LinkedHashMap<>(Map.of("type", INCOMING, "callId", callId,
+                "sessionId", r.path("session_id").asString(), "callType", callType, "callerName", name));
+        String callee = r.path("callee_id").asString("");
+        if (!callee.isBlank()) data.put("calleeId", callee);
+        // Every registered device of the callee (migration 091) gets data only: the app builds the ringing
+        // notification itself, so it can take it away when another device answers and stay silent when this
+        // device's account isn't the callee. One dead token doesn't stop the rest.
+        Set<String> devices = tokens(r, "callee_tokens", null);
         boolean rings = false;
-        for (String token : tokens(r, "callee_tokens", "callee_token")) {
-            rings |= ring(new Notification(token, "Cuộc gọi đến",
-                    name + " đang gọi " + ("VIDEO".equals(callType) ? "video" : "thoại") + " cho bạn",
-                    Map.of("type", INCOMING, "callId", callId, "sessionId", r.path("session_id").asString(),
-                            "callType", callType, "callerName", name), CHANNEL));
+        for (String token : devices) rings |= ring(Notification.dataOnly(token, data));
+        // An app older than 091 has no device row: Android shows this one itself, as before.
+        String legacy = r.path("callee_token").asString("");
+        if (!legacy.isBlank() && !devices.contains(legacy)) {
+            rings |= ring(new Notification(legacy, "Cuộc gọi đến",
+                    name + " đang gọi " + ("VIDEO".equals(callType) ? "video" : "thoại") + " cho bạn", data, CHANNEL));
         }
         if (!rings) {
             // Nobody's phone can ring: close the row now (else the session is blocked for 90 s) and tell the
