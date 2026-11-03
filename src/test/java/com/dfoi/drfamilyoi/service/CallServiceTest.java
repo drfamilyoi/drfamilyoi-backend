@@ -17,9 +17,11 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -41,7 +43,7 @@ class CallServiceTest {
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertThrows(HttpError.class,
                 () -> calls.start(PAT, ID, "VOICE")).getStatus());
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertThrows(HttpError.class,
-                () -> calls.join(PAT, ID)).getStatus());
+                () -> calls.join(PAT, ID, null)).getStatus());
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertThrows(HttpError.class,
                 () -> calls.callback(Map.of("event", "room_login"))).getStatus());
         verifyNoInteractions(rpc, fcm);
@@ -74,6 +76,38 @@ class CallServiceTest {
         verify(rpc, never()).call(eq("call_end"), any());
     }
 
+    // DFOI-362 / migration 091: every device rings, a dead one doesn't stop the others; the first answer tells the
+    // rest; the end notice reaches every device; old apps (no device) keep the pre-091 RPC shape.
+    @Test
+    void everyDeviceRingsAndHearsTheAnswerAndTheEnd() {
+        ZegoProperties zego = new ZegoProperties(1L, "0123456789abcdef0123456789abcdef", null);
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call(eq("call_start"), any())).thenReturn(JSON.readTree("{\"call_id\":\"" + ID + "\",\"session_id\":\"" + ID
+                + "\",\"type\":\"VIDEO\",\"callee_token\":\"tok-a\",\"callee_tokens\":[\"tok-a\",\"tok-dead\",\"tok-b\"]}"));
+        when(fcm.send(any())).thenAnswer(i -> !((Notification) i.getArgument(0)).token().equals("tok-dead"));
+        CallService calls = new CallService(rpc, fcm, zego);
+        calls.start(PAT, ID, "VIDEO");
+        verify(fcm, times(3)).send(argThat(n -> n != null && "INCOMING_CALL".equals(n.data().get("type"))));
+        verify(rpc, never()).call(eq("call_end"), any());
+
+        when(rpc.call(eq("call_join"), argThat(a -> a != null && "device-a1".equals(a.get("p_device")))))
+                .thenReturn(JSON.readTree("{\"call_id\":\"" + ID + "\",\"session_id\":\"" + ID
+                        + "\",\"type\":\"VIDEO\",\"device\":\"device-a1\",\"answered_tokens\":[\"tok-a\",\"tok-b\"]}"));
+        calls.join(PAT, ID, "device-a1");
+        verify(fcm, times(2)).send(argThat(n -> n != null && n.isDataOnly()
+                && "CALL_ANSWERED".equals(n.data().get("type")) && "device-a1".equals(n.data().get("deviceId"))));
+
+        when(rpc.call(eq("call_end"), argThat(a -> a != null && !a.containsKey("p_device"))))
+                .thenReturn(JSON.readTree("{\"call_id\":\"" + ID + "\",\"ended\":true,\"other_token\":\"tok-pat\","
+                        + "\"end_tokens\":[\"tok-pat\",\"tok-a\",\"tok-b\"]}"));
+        calls.end(PAT, ID, null);
+        verify(fcm, times(3)).send(argThat(n -> n != null && "CALL_ENDED".equals(n.data().get("type"))));
+
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(HttpError.class,
+                () -> calls.end(PAT, ID, "bad id!")).getStatus());
+    }
+
     @Test
     void aSecretOfTheWrongLengthIsNotConfigured() {
         assertEquals(false, new ZegoProperties(1L, "too-short", "x").configured());
@@ -104,7 +138,7 @@ class CallServiceTest {
         CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET));
 
         calls.callback(logout());
-        calls.end(PAT, ID);
+        calls.end(PAT, ID, null);
         verify(fcm, never()).send(any());
     }
 
@@ -116,7 +150,7 @@ class CallServiceTest {
                 "{\"call_id\":\"" + ID + "\",\"ended\":false,\"other_token\":\"tok-ph\"}"));
         CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, null));
 
-        calls.end(PAT, ID);
+        calls.end(PAT, ID, null);
         verify(fcm).send(Notification.dataOnly("tok-ph", Map.of("type", CallService.ENDED, "callId", ID)));
     }
 

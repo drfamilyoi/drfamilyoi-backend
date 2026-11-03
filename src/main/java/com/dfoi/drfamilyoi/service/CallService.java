@@ -15,8 +15,11 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.uuid;
@@ -38,6 +41,9 @@ public class CallService {
     public static final String CHANNEL = "calls";
     public static final String INCOMING = "INCOMING_CALL";
     public static final String ENDED = "CALL_ENDED";
+    /** DFOI-362: one of the callee's devices answered; the others stop ringing. Data-only. */
+    public static final String ANSWERED = "CALL_ANSWERED";
+    private static final Pattern DEVICE = Pattern.compile("[A-Za-z0-9_-]{8,64}");
 
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
@@ -58,10 +64,14 @@ public class CallService {
         String callType = r.path("type").asString();
         String callerName = r.path("caller_name").asString("");
         String name = callerName.isBlank() ? "Bên kia" : callerName;
-        boolean rings = ring(new Notification(r.path("callee_token").asString(""), "Cuộc gọi đến",
-                name + " đang gọi " + ("VIDEO".equals(callType) ? "video" : "thoại") + " cho bạn",
-                Map.of("type", INCOMING, "callId", callId, "sessionId", r.path("session_id").asString(),
-                        "callType", callType, "callerName", name), CHANNEL));
+        // Every signed-in device of the callee rings (migration 091); one dead token doesn't stop the rest.
+        boolean rings = false;
+        for (String token : tokens(r, "callee_tokens", "callee_token")) {
+            rings |= ring(new Notification(token, "Cuộc gọi đến",
+                    name + " đang gọi " + ("VIDEO".equals(callType) ? "video" : "thoại") + " cho bạn",
+                    Map.of("type", INCOMING, "callId", callId, "sessionId", r.path("session_id").asString(),
+                            "callType", callType, "callerName", name), CHANNEL));
+        }
         if (!rings) {
             // Nobody's phone can ring: close the row now (else the session is blocked for 90 s) and tell the
             // caller instead of letting them wait out the 45 s timeout. No CALL_ENDED: there is no device to tell.
@@ -85,17 +95,29 @@ public class CallService {
         }
     }
 
-    /** The callee answers, or either side asks again for a token (app restarted, token expired). */
-    public Map<String, Object> join(String actor, String call) {
+    /**
+     * The callee answers, or either side asks again for a token (app restarted, token expired). The callee's
+     * first answering device wins the call (migration 091); another device of theirs gets 409 and the rest are
+     * told {@code CALL_ANSWERED} so they stop ringing.
+     */
+    public Map<String, Object> join(String actor, String call, String device) {
         requireConfigured();
-        JsonNode r = rpc.call("call_join", args("p_actor", actor, "p_call", uuid(call, "call id")));
+        String callId = uuid(call, "call id");
+        JsonNode r = rpc.call("call_join", withDevice(args("p_actor", actor, "p_call", callId), device));
+        String answeredOn = r.path("device").asString("");
+        for (String token : tokens(r, "answered_tokens", null)) {
+            push(Notification.dataOnly(token, Map.of("type", ANSWERED, "callId", callId, "deviceId", answeredOn)), ANSWERED);
+        }
         return joinInfo(r.path("call_id").asString(), r.path("session_id").asString(), r.path("type").asString(), actor);
     }
 
-    /** Hang up or decline. Idempotent; the other side gets a data-only push to stop ringing, unless already told. */
-    public Map<String, Object> end(String actor, String call) {
+    /**
+     * Hang up or decline. Idempotent; every device of both sides gets a data-only push to stop ringing, unless
+     * already told. A device that lost the answer race can't end the winner's call (migration 091).
+     */
+    public Map<String, Object> end(String actor, String call, String device) {
         String callId = uuid(call, "call id");
-        JsonNode r = rpc.call("call_end", args("p_actor", actor, "p_call", callId));
+        JsonNode r = rpc.call("call_end", withDevice(args("p_actor", actor, "p_call", callId), device));
         pushEnded(r, callId);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("callId", r.path("call_id").asString());
@@ -124,7 +146,29 @@ public class CallService {
      */
     private void pushEnded(JsonNode r, String callId) {
         if (r == null) return;
-        push(Notification.dataOnly(r.path("other_token").asString(""), Map.of("type", ENDED, "callId", callId)), ENDED);
+        for (String token : tokens(r, "end_tokens", "other_token")) {
+            push(Notification.dataOnly(token, Map.of("type", ENDED, "callId", callId)), ENDED);
+        }
+    }
+
+    /** {@code many} (091) when the database has it, else the single pre-091 {@code one}; blanks dropped. */
+    static Set<String> tokens(JsonNode r, String many, String one) {
+        Set<String> out = new LinkedHashSet<>();
+        JsonNode list = r.path(many);
+        if (list.isArray()) {
+            list.forEach(t -> { if (!t.asString("").isBlank()) out.add(t.asString()); });
+        } else if (one != null && !r.path(one).asString("").isBlank()) {
+            out.add(r.path(one).asString());
+        }
+        return out;
+    }
+
+    /** Old apps send no device: then the pre-091 call shape. A device id needs migration 091. */
+    private static Map<String, Object> withDevice(Map<String, Object> args, String device) {
+        if (device == null || device.isBlank()) return args;
+        if (!DEVICE.matcher(device).matches()) throw HttpError.badRequest("invalid device id");
+        args.put("p_device", device);
+        return args;
     }
 
     private Map<String, Object> joinInfo(String callId, String sessionId, String type, String userId) {
