@@ -274,6 +274,36 @@ public final class Verifier {
     }
 
     /**
+     * DFOI-343: one ingredient in two looked-up drugs (Hapacol and Panadol are both paracetamol) — taking
+     * both doubles the dose. {@code drugs} is the ingredient, {@code evidence} the drugs as asked. CAUTION,
+     * not HIGH: a new prescription often replaces the old product on purpose. Medication check only — the
+     * chat's net does not include it.
+     */
+    public static List<MedicationCheck.Conflict> duplicates(List<JsonNode> items) {
+        // ingredient key -> (its name, the queries that resolved to it)
+        Map<String, String> names = new LinkedHashMap<>();
+        Map<String, Set<String>> queries = new LinkedHashMap<>();
+        for (JsonNode item : items) {
+            for (JsonNode m : item.path("monographs")) {
+                String name = str(m, "active_ingredient_name");
+                if (key(name).isEmpty()) continue;
+                names.putIfAbsent(key(name), name);
+                queries.computeIfAbsent(key(name), k -> new LinkedHashSet<>()).add(str(item, "query").trim());
+            }
+        }
+        List<MedicationCheck.Conflict> out = new ArrayList<>();
+        queries.forEach((k, qs) -> {
+            if (qs.size() < 2) return;
+            String name = names.get(k);
+            String drugs = String.join(", ", qs);
+            out.add(new MedicationCheck.Conflict("DUPLICATE", "CAUTION", List.of(name), null, drugs,
+                    "⚠ " + drugs + " cùng chứa " + name + " — uống cùng lúc dễ quá liều. "
+                            + "Nếu đơn mới thay thuốc cũ, hãy ngừng thuốc cũ trước."));
+        });
+        return out;
+    }
+
+    /**
      * ponytail: allergy keys under 4 letters (sữa, cua) are never matched — they hit ordinary
      * words in contraindication text. The model still sees them in the prompt.
      */

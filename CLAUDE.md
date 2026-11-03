@@ -166,6 +166,13 @@ a food's `citation` verbatim when the reply names that food. `AiService`
   the user to write them more specifically. `unverified` also lists names
   find_drugs ignored. Any failed read is a 502 `check unavailable`, never an
   empty check.
+- DFOI-343: `{"names": [...]}` (1–30, S22 saving a whole prescription) checks
+  the batch with itself and the plans, filtered like `name` (the two may be
+  sent together). `Verifier.duplicates()` adds `DUPLICATE` (CAUTION): one
+  monograph ingredient behind two checked drugs (Hapacol + Panadol), `drugs` =
+  the ingredient, `evidence` = the drugs as asked. Medication check only, not
+  the chat's net. "Active plans" here and in chat are `status = ACTIVE` **and**
+  `end_date >= today` (VN): a finished course stays ACTIVE until stopped.
 - Curated pairs (migration 044 `drug_interactions`, `InteractionTable`,
   `CuratedInteractions`): hand-written drug–drug and drug–food pairs from FDA
   labels, because monograph interaction sections are often empty (8/25 classic
