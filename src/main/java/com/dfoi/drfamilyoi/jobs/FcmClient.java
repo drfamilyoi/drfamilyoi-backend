@@ -56,6 +56,7 @@ public class FcmClient {
     private final ObjectMapper json;
     private final RestClient http;
     private volatile Cached cached;
+    private Inbox inbox;
 
     public FcmClient(JobsProperties props, ObjectMapper json, RestClient.Builder builder) {
         this.props = props;
@@ -65,12 +66,16 @@ public class FcmClient {
         this.http = builder.clone().requestFactory(factory).build();
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setInbox(Inbox inbox) { this.inbox = inbox; }
+
     /**
      * Sends one notification. Returns true on success, false on a token FCM
      * rejected as dead — the caller decides whether to clear it. Anything else
      * throws, because it means the sender is broken rather than the recipient.
      */
     public boolean send(Notification n) {
+        if (inbox != null) inbox.recordPush(n);
         ServiceAccount account = serviceAccount();
         String token = accessToken(account);
 

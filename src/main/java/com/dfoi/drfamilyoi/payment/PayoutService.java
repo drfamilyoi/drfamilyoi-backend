@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.payment;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -41,12 +42,14 @@ public class PayoutService {
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
     private final PayoutGateway gateway;
+    private final Inbox inbox;
 
-    public PayoutService(SupabaseClients supabase, ConsultationRpc rpc, FcmClient fcm, PayoutGateway gateway) {
+    public PayoutService(SupabaseClients supabase, ConsultationRpc rpc, FcmClient fcm, PayoutGateway gateway, Inbox inbox) {
         this.supabase = supabase;
         this.rpc = rpc;
         this.fcm = fcm;
         this.gateway = gateway;
+        this.inbox = inbox;
     }
 
     private record Outcome(boolean paid, boolean escalated, boolean unconfirmed) { }
@@ -127,7 +130,10 @@ public class PayoutService {
     }
 
     private void push(String token, String title, String body, String type, String payoutId) {
-        if (token.isBlank()) return;
+        if (token == null || token.isBlank()) {
+            inbox.record(null, null, title, body, Map.of("type", type, "payoutId", payoutId));
+            return;
+        }
         try {
             fcm.send(new Notification(token, title, body, Map.of("type", type, "payoutId", payoutId), SubscriptionService.CHANNEL));
         } catch (RuntimeException e) {

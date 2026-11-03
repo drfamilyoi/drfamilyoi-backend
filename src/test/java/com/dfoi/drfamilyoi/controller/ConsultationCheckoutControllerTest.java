@@ -99,7 +99,7 @@ class ConsultationCheckoutControllerTest {
     private static String created(long amount, String hold) {
         return "{\"code\":0,\"httpStatus\":201,\"message\":\"OK\",\"data\":{\"paymentId\":\"" + PAYMENT + "\","
                 + "\"reference\":\"DFOI42\",\"orderCode\":42,\"amount\":" + amount + ",\"createdAt\":\"" + CREATED + "\","
-                + "\"fee\":{\"tier\":3,\"multiplier\":2.0,\"feeVnd\":60000},\"holdExpiresAt\":"
+                + "\"fee\":{\"feeVnd\":60000},\"holdExpiresAt\":"
                 + (hold == null ? "null" : "\"" + hold + "\"") + "}}";
     }
 
@@ -150,7 +150,6 @@ class ConsultationCheckoutControllerTest {
                 .andExpect(jsonPath("$.data.reference").value("DFOI42"))
                 .andExpect(jsonPath("$.data.amount").value(60000))
                 .andExpect(jsonPath("$.data.fee.feeVnd").value(60000))
-                .andExpect(jsonPath("$.data.fee.tier").value(3))
                 .andExpect(jsonPath("$.data.holdExpiresAt").value(HOLD))
                 .andExpect(jsonPath("$.data.gateway").value("VNPAY"))
                 .andExpect(jsonPath("$.data.checkoutUrl").value("https://vnpay/pay?x"))
@@ -251,7 +250,7 @@ class ConsultationCheckoutControllerTest {
         when(gateway.code()).thenReturn("PAYOS");
         db.expect(once(), requestTo(DB + "/rpc/consultation_fees"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacists[0]").value(PHARMACIST))
-                .andRespond(withSuccess("[{\"pharmacist_id\":\"" + PHARMACIST + "\",\"tier\":3,\"multiplier\":2.0,"
+                .andRespond(withSuccess("[{\"pharmacist_id\":\"" + PHARMACIST + "\",\"tier\":null,\"multiplier\":null,"
                         + "\"fee_vnd\":60000}]", MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(DB + "/rpc/create_consultation_payment"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_gateway").value("PAYOS"))

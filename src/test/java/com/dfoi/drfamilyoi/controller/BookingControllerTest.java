@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationFees;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.service.BookingService;
@@ -28,6 +29,9 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -57,9 +61,11 @@ class BookingControllerTest {
     static final String BODY = "{\"pharmacistId\":\"" + PHARMACIST + "\",\"startsAt\":\"2026-10-14T09:30:00+07:00\",\"topic\":\" Đau đầu \"}";
 
     @Autowired MockMvc mvc;
+    @Autowired BookingService bookingService;
     @MockitoBean JwtDecoder jwtDecoder;
     @MockitoBean SupabaseClients supabase;
     @MockitoBean FcmClient fcm;
+    @MockitoBean Inbox inbox;
     @MockitoBean ReminderJob jobs;
 
     MockRestServiceServer db;
@@ -119,13 +125,13 @@ class BookingControllerTest {
                         + "\"serverNow\":\"2026-10-14T00:00:00+00:00\"}"), MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(FEES))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_pharmacists[0]").value(PHARMACIST))
-                .andRespond(withSuccess("[{\"pharmacist_id\":\"" + PHARMACIST + "\",\"tier\":2,\"multiplier\":1.5,"
+                .andRespond(withSuccess("[{\"pharmacist_id\":\"" + PHARMACIST + "\",\"tier\":null,\"multiplier\":null,"
                         + "\"fee_vnd\":45000}]", MediaType.APPLICATION_JSON));
         mvc.perform(get("/api/v1/bookings/slots").param("pharmacistId", PHARMACIST).header("Authorization", signedIn()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.slotMinutes").value(30))
-                .andExpect(jsonPath("$.data.fee.tier").value(2))
-                .andExpect(jsonPath("$.data.fee.multiplier").value(1.5))
+                .andExpect(jsonPath("$.data.fee.tier").doesNotExist())
+                .andExpect(jsonPath("$.data.fee.multiplier").doesNotExist())
                 .andExpect(jsonPath("$.data.fee.feeVnd").value(45000));
         db.verify();
     }
@@ -161,6 +167,17 @@ class BookingControllerTest {
         mvc.perform(post("/api/v1/bookings/" + BOOKING + "/accept").header("Authorization", signedIn()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.booking.status").value("CONFIRMED"));
+        verify(fcm, never()).send(any());
+        verify(inbox).record(isNull(), isNull(), eq("Lịch hẹn đã được xác nhận"), anyString(),
+                argThat(m -> "BOOKING_CONFIRMED".equals(m.get("type"))));
+    }
+
+    @Test
+    void notifyRequestedWithoutTokenRecordsInInbox() {
+        bookingService.notifyRequested(JsonMapper.builder().build().readTree(
+                "{\"patientName\":\"Lan\",\"startsAt\":\"2026-10-14T02:30:00+00:00\"}"), BOOKING);
+        verify(inbox).record(isNull(), isNull(), eq("Yêu cầu đặt lịch mới"), anyString(),
+                argThat(m -> "BOOKING_REQUESTED".equals(m.get("type"))));
         verify(fcm, never()).send(any());
     }
 

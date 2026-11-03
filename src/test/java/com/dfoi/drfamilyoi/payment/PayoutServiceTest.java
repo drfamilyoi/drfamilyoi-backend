@@ -2,6 +2,7 @@ package com.dfoi.drfamilyoi.payment;
 
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
@@ -30,6 +31,7 @@ class PayoutServiceTest {
     static final String RPC = "https://example.supabase.co/rest/v1/rpc/";
     MockRestServiceServer db;
     FcmClient fcm = mock(FcmClient.class);
+    Inbox inbox = mock(Inbox.class);
     PayoutGateway gateway = mock(PayoutGateway.class);
     PayoutService payouts;
 
@@ -40,7 +42,7 @@ class PayoutServiceTest {
         SupabaseClients supabase = new SupabaseClients(
                 new SupabaseProperties("https://example.supabase.co", "sb_publishable_test", "sb_secret_test"),
                 builder, JsonMapper.builder().build());
-        payouts = new PayoutService(supabase, new ConsultationRpc(supabase), fcm, gateway);
+        payouts = new PayoutService(supabase, new ConsultationRpc(supabase), fcm, gateway, inbox);
         when(fcm.send(any())).thenReturn(true);
     }
 
@@ -130,6 +132,22 @@ class PayoutServiceTest {
         db.expect(once(), requestTo(RPC + "complete_payout")).andRespond(withSuccess(PAID_BODY, MediaType.APPLICATION_JSON));
 
         assertEquals(Map.of("claimed", 2, "paid", 1, "failed", 1, "escalated", 0, "unconfirmed", 0), payouts.run());
+        db.verify();
+    }
+
+    @Test
+    void completedPayoutWithEmptyTokenRecordsInInbox() {
+        db.expect(once(), requestTo(RPC + "claim_due_payouts"))
+                .andRespond(withSuccess("{\"payouts\":[" + claim("po10") + "]}", MediaType.APPLICATION_JSON));
+        when(gateway.transfer(any())).thenReturn(new PayoutGateway.Transfer("SBPO-po10"));
+        db.expect(once(), requestTo(RPC + "complete_payout"))
+                .andRespond(withSuccess("{\"changed\":true,\"netVnd\":73500,\"period\":\"2026-09-01\","
+                        + "\"accountNumber\":\"0123456789\",\"token\":\"\"}", MediaType.APPLICATION_JSON));
+
+        assertEquals(1, payouts.run().get("paid"));
+        verify(inbox).record(isNull(), isNull(), startsWith("Đã chuyển"), anyString(),
+                argThat(m -> "PAYOUT_PAID".equals(m.get("type"))));
+        verify(fcm, never()).send(any());
         db.verify();
     }
 

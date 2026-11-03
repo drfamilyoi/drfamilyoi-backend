@@ -514,7 +514,9 @@ public class UserManagementService {
                     String pName = (patientName != null && !patientName.isBlank()) ? patientName : "bệnh nhân";
                     fcm.send(new Notification(token, "Phiên tư vấn đã bị hủy",
                             "Phiên tư vấn với " + pName + " đã bị hủy bởi quản trị viên do tài khoản bị tạm ngưng.",
-                            Map.of("type", "CONSULTATION_CANCELLED", "sessionId", sessionId != null ? sessionId : ""),
+                            // recipientId: inbox 089 ghi đúng dược sĩ, không suy từ phiên (mặc định là bệnh nhân).
+                            Map.of("type", "CONSULTATION_CANCELLED", "sessionId", sessionId != null ? sessionId : "",
+                                    "role", "PHARMACIST", "recipientId", pharmacistId),
                             "consultation_requests"));
                 }
             }

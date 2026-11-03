@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.service;
 import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
 import com.dfoi.drfamilyoi.consultation.ConsultationFees;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -36,9 +37,10 @@ public class BookingService {
     private final SupabaseClients clients;
     private final FcmClient fcm;
     private final ConsultationFees fees;
+    private final Inbox inbox;
 
-    public BookingService(SupabaseClients clients, FcmClient fcm, ConsultationFees fees) {
-        this.clients = clients; this.fcm = fcm; this.fees = fees;
+    public BookingService(SupabaseClients clients, FcmClient fcm, ConsultationFees fees, Inbox inbox) {
+        this.clients = clients; this.fcm = fcm; this.fees = fees; this.inbox = inbox;
     }
 
     /** The free slots (068) plus, DFOI-308, the {@code fee} one of them costs (null: the pharmacist has no price). */
@@ -138,7 +140,10 @@ public class BookingService {
     }
 
     private boolean push(String token, String title, String body, String type, String bookingId) {
-        if (token == null || token.isBlank()) return false;
+        if (token == null || token.isBlank()) {
+            inbox.record(null, null, title, body, Map.of("type", type, "bookingId", bookingId));
+            return false;
+        }
         try {
             return fcm.send(new Notification(token, title, body, Map.of("type", type, "bookingId", bookingId), CHANNEL));
         } catch (RuntimeException e) {
