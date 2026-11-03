@@ -127,6 +127,19 @@ public class PharmacistController {
         return pharmacists.activatePharmacist(id, body);
     }
 
+    @PatchMapping("/admin/pharmacists/{id}/reviewer")
+    public Map<String, Object> updateReviewer(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id,
+            @RequestBody(required = false) Map<String, Object> body) {
+        checkAdminRole(jwt);
+        Object flag = body != null ? body.get("is_clinical_reviewer") : null;
+        if (!(flag instanceof Boolean isReviewer)) {
+            throw HttpError.badRequest("is_clinical_reviewer must be a boolean");
+        }
+        return pharmacists.updateClinicalReviewer(id, isReviewer);
+    }
+
     private void checkAdminRole(Jwt jwt) {
         String userId = jwt.getSubject();
         if (!pharmacists.isAdmin(userId)) {

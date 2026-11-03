@@ -26,7 +26,7 @@ public class ReportManagementService {
 
     private static final ParameterizedTypeReference<List<Map<String, Object>>> ROWS = new ParameterizedTypeReference<>() {};
     private static final Pattern UUID_PATTERN = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
-    private static final Set<String> SORTABLE = Set.of("created_at", "updated_at", "status", "topic", "reference", "id");
+    private static final Set<String> SORTABLE = Set.of("created_at", "updated_at", "status", "topic", "priority", "reference", "id");
 
     private final SupabaseClients supabase;
 
@@ -77,7 +77,7 @@ public class ReportManagementService {
             // 1. Lấy toàn bộ danh sách khiếu nại từ bảng reports kèm thông tin người gửi & phiên tư vấn
             List<Map<String, Object>> rawReports = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/reports")
-                            .queryParam("select", "id,reporter_id,session_id,topic,reason,status,admin_notes,attachments,reference,created_at,updated_at,"
+                            .queryParam("select", "id,reporter_id,session_id,topic,reason,status,priority,admin_notes,attachments,reference,created_at,updated_at,"
                                     + "reporter:users!reports_reporter_id_fkey(id,full_name,email,phone,avatar_url,role),"
                                     + "session:consultation_sessions!reports_session_id_fkey(id,topic,status,rating,feedback,created_at,ended_at,"
                                     + "pharmacist:users!consultation_sessions_pharmacist_id_fkey(id,full_name,email,phone,avatar_url))")
@@ -190,7 +190,7 @@ public class ReportManagementService {
             List<Map<String, Object>> reports = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/reports")
                             .queryParam("id", "eq." + id)
-                            .queryParam("select", "id,reporter_id,session_id,topic,reason,status,admin_notes,attachments,reference,created_at,updated_at,"
+                            .queryParam("select", "id,reporter_id,session_id,topic,reason,status,priority,admin_notes,attachments,reference,created_at,updated_at,"
                                     + "reporter:users!reports_reporter_id_fkey(id,full_name,email,phone,avatar_url,role),"
                                     + "session:consultation_sessions!reports_session_id_fkey(id,topic,status,rating,feedback,created_at,ended_at,"
                                     + "pharmacist:users!consultation_sessions_pharmacist_id_fkey(id,full_name,email,phone,avatar_url))")
@@ -213,12 +213,50 @@ public class ReportManagementService {
             List<Map<String, Object>> relatedPayments = findRelatedPayments(detail);
             detail.put("related_payments", relatedPayments);
 
+            // 3. Tìm kiếm Đánh giá chuyên môn (Clinical Assessment) nếu có (AC7)
+            Map<String, Object> assessment = findClinicalAssessment(id);
+            detail.put("clinical_assessment", assessment);
+
             return detail;
 
         } catch (RestClientResponseException e) {
             log.error("[report-mgmt/getReportDetail] Lỗi gọi Supabase REST: {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể lấy chi tiết khiếu nại");
         }
+    }
+
+    private Map<String, Object> findClinicalAssessment(String reportId) {
+        try {
+            List<Map<String, Object>> assessments = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/report_assessments")
+                            .queryParam("report_id", "eq." + reportId)
+                            .queryParam("select", "id,finding,rationale,status,request_info_notes,created_at,completed_at,locked_at,"
+                                    + "reviewer:users!report_assessments_reviewer_id_fkey(id,full_name,email,avatar_url)")
+                            .queryParam("limit", "1")
+                            .build())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+
+            if (assessments != null && !assessments.isEmpty()) {
+                Map<String, Object> raw = assessments.get(0);
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("id", raw.get("id"));
+                out.put("finding", raw.get("finding"));
+                out.put("rationale", raw.get("rationale"));
+                out.put("status", raw.get("status"));
+                out.put("request_info_notes", raw.get("request_info_notes"));
+                out.put("created_at", raw.get("created_at"));
+                out.put("completed_at", raw.get("completed_at"));
+                out.put("locked_at", raw.get("locked_at"));
+                out.put("label", "Đánh giá chuyên môn (Tham vấn)");
+                out.put("reviewer", asMap(raw.get("reviewer")));
+                return out;
+            }
+        } catch (Exception e) {
+            log.warn("[report-mgmt/findClinicalAssessment] Không thể tải đánh giá chuyên môn: {}", e.getMessage());
+        }
+        return null;
     }
 
     private List<Map<String, Object>> findRelatedPayments(Map<String, Object> report) {
@@ -309,6 +347,7 @@ public class ReportManagementService {
 
     private static Map<String, Object> formatReportItem(Map<String, Object> raw) {
         Map<String, Object> item = new LinkedHashMap<>(raw);
+        item.put("priority", raw.get("priority") != null ? raw.get("priority") : "NORMAL");
 
         // Chuẩn hóa reporter nếu PostgREST trả về dạng List 1 phần tử
         item.put("reporter", asMap(raw.get("reporter")));
