@@ -471,7 +471,7 @@ public class PharmacistService {
             List<Map<String, Object>> list = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
                             // Lấy trạng thái suspend, ngày hết hạn và join lấy thông tin từ users
-                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,specialties,workplace,years_experience,consultation_fee_vnd,licence_expires_on,created_at,users(full_name,email,phone,avatar_url)")
+                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,specialties,workplace,years_experience,consultation_fee_vnd,licence_expires_on,is_clinical_reviewer,created_at,users(full_name,email,phone,avatar_url)")
                             .queryParam("order", "created_at.desc")
                             .build())
                     .accept(org.springframework.http.MediaType.APPLICATION_JSON)
@@ -500,6 +500,7 @@ public class PharmacistService {
                 }
 
                 row.put("licence_expired", isExpired(row.get("licence_expires_on"), today));
+                row.put("is_clinical_reviewer", Boolean.TRUE.equals(row.get("is_clinical_reviewer")));
                 outList.add(row);
             }
 
@@ -741,6 +742,7 @@ public class PharmacistService {
             LocalDate today = LocalDate.now(VN_ZONE);
 
             detail.put("licence_expired", isExpired(detail.get("licence_expires_on"), today));
+            detail.put("is_clinical_reviewer", Boolean.TRUE.equals(detail.get("is_clinical_reviewer")));
 
             List<Map<String, Object>> credsOut = new ArrayList<>();
             if (creds != null) {
@@ -794,6 +796,82 @@ public class PharmacistService {
         } catch (Exception e) {
             log.error("[pharmacist/isAdmin] Lỗi check admin cho {}: {}", userId, e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Kiểm tra user có quyền Clinical Reviewer (Dược sĩ kiểm duyệt chuyên môn) hay không
+     * Bắt buộc: is_clinical_reviewer = true VÀ suspended != true.
+     */
+    public boolean isClinicalReviewer(String userId) {
+        if (userId == null || userId.isBlank()) return false;
+        try {
+            List<Map<String, Object>> rows = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                            .queryParam("user_id", "eq." + userId)
+                            .queryParam("select", "is_clinical_reviewer,suspended")
+                            .build())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+            if (rows == null || rows.isEmpty()) return false;
+            Map<String, Object> profile = rows.get(0);
+            return Boolean.TRUE.equals(profile.get("is_clinical_reviewer"))
+                    && !Boolean.TRUE.equals(profile.get("suspended"));
+        } catch (Exception e) {
+            log.error("[pharmacist/isClinicalReviewer] Lỗi check reviewer cho {}: {}", userId, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Admin cấp hoặc thu hồi quyền Clinical Reviewer cho Dược sĩ (AC1)
+     */
+    public Map<String, Object> updateClinicalReviewer(String pharmacistId, boolean isReviewer) {
+        if (pharmacistId == null || !UUID.matcher(pharmacistId).matches()) {
+            throw HttpError.badRequest("pharmacist id must be a uuid");
+        }
+
+        try {
+            List<Map<String, Object>> rows = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                            .queryParam("user_id", "eq." + pharmacistId)
+                            .queryParam("select", "user_id,suspended")
+                            .build())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+
+            if (rows == null || rows.isEmpty()) {
+                throw new HttpError(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ dược sĩ");
+            }
+
+            boolean suspended = Boolean.TRUE.equals(rows.get(0).get("suspended"));
+            if (isReviewer && suspended) {
+                throw HttpError.badRequest("Không thể cấp quyền kiểm duyệt cho dược sĩ đang bị tạm ngưng");
+            }
+
+            supabase.asAdmin().patch()
+                    .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                            .queryParam("user_id", "eq." + pharmacistId)
+                            .build())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("is_clinical_reviewer", isReviewer))
+                    .retrieve()
+                    .toBodilessEntity();
+
+            log.info("[pharmacist/reviewer-audit] Cập nhật is_clinical_reviewer={} cho dược sĩ {}", isReviewer, pharmacistId);
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("pharmacist_id", pharmacistId);
+            result.put("is_clinical_reviewer", isReviewer);
+            result.put("status", "SUCCESS");
+            return result;
+        } catch (HttpError e) {
+            throw e;
+        } catch (PostgrestException e) {
+            log.error("[pharmacist/updateClinicalReviewer] Lỗi cập nhật: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể cập nhật quyền kiểm duyệt dược sĩ");
         }
     }
 

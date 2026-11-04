@@ -186,6 +186,9 @@ class ReportManagementControllerTest {
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/payments?patient_id=eq." + USER)))
                 .andRespond(withSuccess(paymentJson, MediaType.APPLICATION_JSON));
 
+        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_ID)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
         mvc.perform(get("/admin/reports/" + REPORT_ID).header("Authorization", as(ADMIN)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id", is(REPORT_ID)))
@@ -193,6 +196,57 @@ class ReportManagementControllerTest {
                 .andExpect(jsonPath("$.reporter.email", is("vana@example.com")))
                 .andExpect(jsonPath("$.related_payments", hasSize(1)))
                 .andExpect(jsonPath("$.related_payments[0].id", is("pay-1")));
+    }
+
+    @Test
+    void detailReportWithClinicalAssessment() throws Exception {
+        String reportJson = """
+                [
+                  {
+                    "id": "%s",
+                    "reporter_id": "%s",
+                    "session_id": "%s",
+                    "topic": "CONSULTATION",
+                    "reason": "Dược sĩ tư vấn sai liều",
+                    "status": "IN_PROGRESS",
+                    "reference": "KN000002",
+                    "created_at": "2026-10-13T10:00:00Z"
+                  }
+                ]
+                """.formatted(REPORT_ID, USER, SESSION_ID);
+
+        String assessmentJson = """
+                [
+                  {
+                    "id": "ass-1",
+                    "finding": "INAPPROPRIATE",
+                    "rationale": "Liều dùng quá cao cho bệnh nhân suy thận",
+                    "status": "COMPLETED",
+                    "created_at": "2026-10-13T11:00:00Z",
+                    "completed_at": "2026-10-13T11:30:00Z",
+                    "reviewer": {
+                      "id": "rev-1",
+                      "full_name": "DS. Lê Văn C"
+                    }
+                  }
+                ]
+                """;
+
+        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/reports?id=eq." + REPORT_ID)))
+                .andRespond(withSuccess(reportJson, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/payments?session_id=eq." + SESSION_ID)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/payments?patient_id=eq." + USER)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_ID)))
+                .andRespond(withSuccess(assessmentJson, MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/reports/" + REPORT_ID).header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.clinical_assessment.finding", is("INAPPROPRIATE")))
+                .andExpect(jsonPath("$.clinical_assessment.rationale", is("Liều dùng quá cao cho bệnh nhân suy thận")))
+                .andExpect(jsonPath("$.clinical_assessment.label", is("Đánh giá chuyên môn (Tham vấn)")))
+                .andExpect(jsonPath("$.clinical_assessment.reviewer.full_name", is("DS. Lê Văn C")));
     }
 
     @Test

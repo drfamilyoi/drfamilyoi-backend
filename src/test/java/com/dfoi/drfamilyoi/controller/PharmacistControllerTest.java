@@ -44,6 +44,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -390,6 +391,55 @@ class PharmacistControllerTest {
                     .andExpect(status().isBadRequest())
                     .andExpect(content().json("{\"error\":\"approve must be true or false\"}"));
         }
+        server.verify();
+    }
+
+    // -------------------------------------------------------------------------
+    // Clinical Reviewer Grant/Revoke (AC1)
+
+    @Test
+    void updateReviewerRefusesNonAdmin() throws Exception {
+        MockRestServiceServer server = adminServer(false);
+        mvc.perform(patch("/admin/pharmacists/" + ME + "/reviewer").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"is_clinical_reviewer\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().json("{\"error\":\"Admin role only\"}"));
+        server.verify();
+    }
+
+    @Test
+    void updateReviewerSuccess() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(requestTo(containsString("user_id=eq." + ME)))
+                .andExpect(requestTo(containsString("select=user_id,suspended")))
+                .andRespond(withSuccess("[{\"user_id\":\"" + ME + "\",\"suspended\":false}]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.PATCH))
+                .andExpect(requestTo(containsString("user_id=eq." + ME)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(patch("/admin/pharmacists/" + ME + "/reviewer").header("Authorization", signedInAsAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"is_clinical_reviewer\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pharmacist_id").value(ME))
+                .andExpect(jsonPath("$.is_clinical_reviewer").value(true))
+                .andExpect(jsonPath("$.status").value("SUCCESS"));
+        server.verify();
+    }
+
+    @Test
+    void updateReviewerRefusesSuspendedPharmacist() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(requestTo(containsString("user_id=eq." + ME)))
+                .andExpect(requestTo(containsString("select=user_id,suspended")))
+                .andRespond(withSuccess("[{\"user_id\":\"" + ME + "\",\"suspended\":true}]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(patch("/admin/pharmacists/" + ME + "/reviewer").header("Authorization", signedInAsAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"is_clinical_reviewer\":true}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().json("{\"error\":\"Không thể cấp quyền kiểm duyệt cho dược sĩ đang bị tạm ngưng\"}"));
         server.verify();
     }
 }
