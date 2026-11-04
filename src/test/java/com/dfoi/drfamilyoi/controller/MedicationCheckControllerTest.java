@@ -28,6 +28,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -370,6 +371,105 @@ class MedicationCheckControllerTest {
                 .andExpect(status().isBadGateway())
                 .andExpect(content().json("{\"error\": \"check unavailable\"}", true));
         server.verify();
+    }
+
+    static final String PANADOL = """
+            {"query": "Panadol", "match": "product",
+             "product": {"id": "d-pan", "ten_thuoc": "Panadol", "hoat_chat_chinh": "Paracetamol 500mg",
+                         "so_dang_ky": "VN-2222-22", "is_da_rut_so_dang_ky": false, "is_het_han": false},
+             "monographs": [{"id": "m-para", "active_ingredient_name": "Paracetamol",
+               "pharmacological_class": "Giảm đau, hạ sốt", "contraindications": "", "interactions": ""}]}
+            """;
+    static final String HAPACOL = """
+            {"query": "Hapacol", "match": "product",
+             "product": {"id": "d-hap", "ten_thuoc": "Hapacol 500", "hoat_chat_chinh": "Paracetamol 500mg",
+                         "so_dang_ky": "VD-3333-33", "is_da_rut_so_dang_ky": false, "is_het_han": false},
+             "monographs": [{"id": "m-para", "active_ingredient_name": "Paracetamol",
+               "pharmacological_class": "Giảm đau, hạ sốt", "contraindications": "", "interactions": ""}]}
+            """;
+
+    // DFOI-343: S22 saves a whole prescription, so the new drugs are checked with each other too.
+    @Test
+    void namesCheckTheBatchWithItselfAndThePlans() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", TWO_PLANS);
+        findDrugs(server, "[\"Augmentin\", \"Vitamin C\", \"Warfarin\", \"Aspirin\"]",
+                "[" + AUGMENTIN + "," + VITAMIN_C + "," + WARFARIN_ASPIRIN + "," + ASPIRIN + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"names\": [\" Augmentin \", \"Vitamin C\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.checked[0]").value("Augmentin"))
+                .andExpect(jsonPath("$.checked[1]").value("Vitamin C"))
+                // Amoxicilin–Warfarin touches the batch; the plans' own Warfarin–Aspirin pair does not.
+                .andExpect(jsonPath("$.conflicts.length()").value(1))
+                .andExpect(jsonPath("$.conflicts[0].drugs[0]").value("Amoxicilin"))
+                .andExpect(jsonPath("$.conflicts[0].drugs[1]").value("Warfarin"));
+        server.verify();
+    }
+
+    @Test
+    void twoNewDrugsThatInteractAreCaughtWithNoPlans() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", "[]");
+        findDrugs(server, "[\"Augmentin\", \"Warfarin\"]", "[" + AUGMENTIN + "," + WARFARIN + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"names\": [\"Augmentin\", \"Warfarin\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("CAUTION"))
+                .andExpect(jsonPath("$.conflicts[0].type").value("INTERACTION"));
+        server.verify();
+    }
+
+    @Test
+    void anotherProductOfTheSameIngredientIsADuplicate() throws Exception {
+        MockRestServiceServer server = postgrest();
+        reads(server, "[]", "[{\"custom_medicine_name\": \"Panadol\", \"commercial_drugs\": null}]");
+        findDrugs(server, "[\"Hapacol\", \"Panadol\"]", "[" + HAPACOL + "," + PANADOL + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"names\": [\"Hapacol\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk").value("CAUTION"))
+                .andExpect(jsonPath("$.conflicts.length()").value(1))
+                .andExpect(jsonPath("$.conflicts[0].type").value("DUPLICATE"))
+                .andExpect(jsonPath("$.conflicts[0].risk").value("CAUTION"))
+                .andExpect(jsonPath("$.conflicts[0].drugs[0]").value("Paracetamol"))
+                .andExpect(jsonPath("$.conflicts[0].evidence").value("Hapacol, Panadol"));
+        server.verify();
+    }
+
+    @Test
+    void aFinishedCourseIsNotAnActivePlan() throws Exception {
+        MockRestServiceServer server = postgrest();
+        server.expect(once(), requestTo(startsWith("https://example.supabase.co/rest/v1/health_profiles")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(containsString("end_date=gte.")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        findDrugs(server, "[\"Warfarin\"]", "[" + WARFARIN + "]");
+
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\": \"Warfarin\"}"))
+                .andExpect(status().isOk());
+        server.verify();
+    }
+
+    @Test
+    void aWrongShapedNamesIs400BeforeAnyRead() throws Exception {
+        String many = "[" + String.join(",", java.util.Collections.nCopies(31, "\"x\"")) + "]";
+        for (String body : new String[]{"{\"names\":[]}", "{\"names\":\"x\"}", "{\"names\":[\"\"]}",
+                "{\"names\":[1]}", "{\"names\":" + many + "}"}) {
+            mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().json("{\"error\": \"names must be 1–30 non-empty strings\"}", true));
+        }
+        mvc.perform(post("/ai/medication-check").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"names\": [\"" + "a".repeat(201) + "\"]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().json("{\"error\": \"name over 200 characters\"}", true));
+        verifyNoInteractions(supabase, gemini);
     }
 
     @Test

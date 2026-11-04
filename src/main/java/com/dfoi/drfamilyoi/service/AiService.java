@@ -33,6 +33,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -64,6 +65,8 @@ public class AiService {
     /** A phone photo resized by the app is ~1 MB; Gemini takes up to 20 MB inline. */
     static final long MAX_IMAGE_BYTES = 8L * 1024 * 1024;
     static final int MAX_OCR_DRUGS = 30;
+    /** S22 checks the drugs ticked on one prescription: at most what OCR returns. */
+    static final int MAX_BATCH = MAX_OCR_DRUGS;
 
     private final AiProperties props;
     private final SupabaseClients supabase;
@@ -184,34 +187,46 @@ public class AiService {
      * allergies and chronic conditions. No model call, so it needs no key and costs nothing.
      */
     public MedicationCheck checkMedication(Jwt jwt, JsonNode body) {
-        String name = "";
+        // The drugs about to be saved: one from S19 ({"name"}), a whole prescription from S22 ({"names"}, DFOI-343).
+        Set<String> asked = new LinkedHashSet<>();
         if (body != null && body.has("name")) {
             JsonNode n = body.get("name");
             if (!n.isString() || n.asString("").isBlank()) throw HttpError.badRequest("name must be a non-empty string");
-            name = n.asString("").trim();
+            asked.add(n.asString("").trim());
         }
-        if (name.length() > MAX_DRUG_NAME) throw HttpError.badRequest("name over " + MAX_DRUG_NAME + " characters");
+        if (body != null && body.has("names")) {
+            JsonNode list = body.get("names");
+            if (!list.isArray() || list.isEmpty() || list.size() > MAX_BATCH)
+                throw HttpError.badRequest("names must be 1–" + MAX_BATCH + " non-empty strings");
+            for (JsonNode n : list) {
+                if (!n.isString() || n.asString("").isBlank())
+                    throw HttpError.badRequest("names must be 1–" + MAX_BATCH + " non-empty strings");
+                asked.add(n.asString("").trim());
+            }
+        }
+        for (String n : asked)
+            if (n.length() > MAX_DRUG_NAME) throw HttpError.badRequest("name over " + MAX_DRUG_NAME + " characters");
         try {
             RestClient db = supabase.asUser(jwt);
             HealthProfile profile = profile(db, jwt);
             List<CuratedPair> curated = interactions.pairs(db);
-            Set<String> names = new LinkedHashSet<>();
-            if (!name.isEmpty()) names.add(name);
+            Set<String> names = new LinkedHashSet<>(asked);
             names.addAll(names(currentPlans(db, jwt)));
             List<String> checked = List.copyOf(names);
             List<JsonNode> items = new ArrayList<>();
             if (!checked.isEmpty()) findDrugs(db, checked).forEach(items::add);
 
-            List<MedicationCheck.Conflict> conflicts =
-                    Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile), curated);
+            List<MedicationCheck.Conflict> conflicts = new ArrayList<>(
+                    Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile), curated));
+            conflicts.addAll(Verifier.duplicates(items));
             List<MedicationCheck.Conflict> foods = CuratedInteractions.foodNotes(items, null, curated);
-            if (!name.isEmpty()) {
-                // S19 → S23 is about the drug being saved: the plans' own pairs were shown by S24.
-                // A conflict touches it by an ingredient of its monographs or, for a product
+            if (!asked.isEmpty()) {
+                // S19/S22 → S23 is about the drugs being saved: the plans' own pairs were shown by S24.
+                // A conflict touches them by an ingredient of their monographs or, for a product
                 // allergy, by the product's name.
                 Set<String> mine = new LinkedHashSet<>();
                 for (JsonNode item : items) {
-                    if (!name.equals(item.path("query").asString("").trim())) continue;
+                    if (!asked.contains(item.path("query").asString("").trim())) continue;
                     for (JsonNode m : item.path("monographs")) mine.add(m.path("active_ingredient_name").asString(""));
                     mine.add(item.path("product").path("ten_thuoc").asString(""));
                 }
@@ -227,12 +242,12 @@ public class AiService {
             for (JsonNode item : items) byQuery.put(item.path("query").asString(""), item);
             List<String> unverified = new ArrayList<>();
             Map<String, List<String>> ingredients = new LinkedHashMap<>();
-            for (String asked : checked) {
+            for (String query : checked) {
                 List<String> found = new ArrayList<>();
-                JsonNode item = byQuery.get(asked);
+                JsonNode item = byQuery.get(query);
                 if (item != null) for (JsonNode m : item.path("monographs")) found.add(m.path("active_ingredient_name").asString(""));
-                ingredients.put(asked, found);
-                if (found.isEmpty()) unverified.add(asked);
+                ingredients.put(query, found);
+                if (found.isEmpty()) unverified.add(query);
             }
             return new MedicationCheck(risk, conflicts, checked, unverified, ingredients,
                     Verifier.unchecked(Verifier.allergies(profile), Verifier.conditions(profile)), foods);
@@ -318,6 +333,8 @@ public class AiService {
                         .queryParam("select", CurrentPlan.SELECT)
                         .queryParam("patient_id", "eq." + jwt.getSubject())
                         .queryParam("status", "eq.ACTIVE")
+                        // A finished course stays ACTIVE until someone stops it; it is not taken any more.
+                        .queryParam("end_date", "gte." + LocalDate.now(DashboardService.VN_ZONE))
                         .build())
                 .retrieve().body(JsonNode.class);
         List<CurrentPlan> plans = new ArrayList<>();

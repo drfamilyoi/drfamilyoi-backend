@@ -31,6 +31,9 @@ public class CallController {
 
     public record StartBody(String type) { }
 
+    /** DFOI-362: the app's per-install id; absent from apps older than migration 091. */
+    public record DeviceBody(String deviceId) { }
+
     private final CallService calls;
     private final ObjectMapper json;
 
@@ -47,13 +50,15 @@ public class CallController {
     }
 
     @PostMapping("/api/v1/calls/{callId}/join")
-    public Map<String, Object> join(@AuthenticationPrincipal Jwt jwt, @PathVariable String callId) {
-        return calls.join(jwt.getSubject(), callId);
+    public Map<String, Object> join(@AuthenticationPrincipal Jwt jwt, @PathVariable String callId,
+                                    @RequestBody(required = false) DeviceBody body) {
+        return calls.join(jwt.getSubject(), callId, body == null ? null : body.deviceId());
     }
 
     @PostMapping("/api/v1/calls/{callId}/end")
-    public Map<String, Object> end(@AuthenticationPrincipal Jwt jwt, @PathVariable String callId) {
-        return calls.end(jwt.getSubject(), callId);
+    public Map<String, Object> end(@AuthenticationPrincipal Jwt jwt, @PathVariable String callId,
+                                   @RequestBody(required = false) DeviceBody body) {
+        return calls.end(jwt.getSubject(), callId, body == null ? null : body.deviceId());
     }
 
     /** JSON or form-encoded: ZegoCloud's docs say the first, their sample code reads the second. */
