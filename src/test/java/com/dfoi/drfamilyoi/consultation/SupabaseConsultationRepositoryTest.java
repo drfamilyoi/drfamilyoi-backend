@@ -15,6 +15,17 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 /** HTTP is intercepted by MockRestServiceServer: no real socket, Supabase or auth fetch. */
 class SupabaseConsultationRepositoryTest {
+    @Test void rankedDirectoryHasDedicatedRpcAndActorBinding() {
+        RestClient.Builder builder=RestClient.builder().baseUrl("https://unused.invalid");
+        MockRestServiceServer server=MockRestServiceServer.bindTo(builder).build();
+        var clients=mock(SupabaseClients.class); when(clients.asAdmin()).thenReturn(builder.build());
+        UUID actor=UUID.randomUUID();
+        server.expect(requestTo("https://unused.invalid/rest/v1/rpc/consultation_ranked_directory_api"))
+                .andExpect(content().json("{\"p_operation\":\"ranked_directory\",\"p_actor\":\""+actor+"\",\"p_arguments\":{\"cursor\":\"opaque\"}}"))
+                .andRespond(withSuccess("{\"code\":0,\"data\":{}}",MediaType.APPLICATION_JSON));
+        new SupabaseConsultationRepository(clients).call("ranked_directory",actor,Map.of("cursor","opaque"));
+        server.verify();
+    }
     @Test void customerProfileUsesOnlyDedicatedRestrictedRpc() {
         RestClient.Builder builder=RestClient.builder().baseUrl("https://unused.invalid");
         MockRestServiceServer server=MockRestServiceServer.bindTo(builder).build();
