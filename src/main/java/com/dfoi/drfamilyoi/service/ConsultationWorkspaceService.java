@@ -78,9 +78,22 @@ public class ConsultationWorkspaceService {
         return rpc.call("consult_emr", args("p_actor", actor, "p_session", uuid(session, "consultation id")));
     }
 
-    public JsonNode reviews(String actor, int page, int size) {
+    public JsonNode reviews(String actor, int page, int size, Integer minRating, Integer maxRating) {
         if (page < 0 || page > 10000 || size < 1 || size > 50) throw HttpError.badRequest("page 0..10000, size 1..50");
-        return rpc.call("pharmacist_reviews", args("p_actor", actor, "p_limit", size, "p_offset", page * size));
+        if ((minRating != null && (minRating < 1 || minRating > 5))
+                || (maxRating != null && (maxRating < 1 || maxRating > 5))
+                || (minRating != null && maxRating != null && minRating > maxRating))
+            throw HttpError.badRequest("rating range 1..5");
+        if (minRating == null && maxRating == null)
+            return rpc.call("pharmacist_reviews", args("p_actor", actor, "p_limit", size, "p_offset", page * size));
+        return rpc.call("pharmacist_reviews_filtered", args("p_actor", actor, "p_limit", size,
+                "p_offset", page * size, "p_min_rating", minRating, "p_max_rating", maxRating));
+    }
+
+    public JsonNode reviewHistory(String actor, String session, long after) {
+        if (after < 0) throw HttpError.badRequest("after >= 0");
+        return rpc.call("pharmacist_review_history", args("p_actor", actor,
+                "p_session", uuid(session, "consultation id"), "p_after", after));
     }
 
     private void push(String token, String title, String body, String type, String session, String role) {
