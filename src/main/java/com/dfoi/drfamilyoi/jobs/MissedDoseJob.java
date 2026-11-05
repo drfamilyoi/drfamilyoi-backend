@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -34,6 +35,7 @@ public class MissedDoseJob {
             @JsonProperty("log_id") String logId,
             @JsonProperty("patient_id") String patientId,
             @JsonProperty("patient_name") String patientName,
+            @JsonProperty("caregiver_id") String caregiverId,
             @JsonProperty("caregiver_fcm") String caregiverFcm,
             String medicine,
             String dosage,
@@ -71,8 +73,18 @@ public class MissedDoseJob {
         int sent = 0, dead = 0, failed = 0;
         for (MissedDose r : rows) {
             try {
-                boolean ok = fcm.send(new Notification(r.caregiverFcm(), "Người thân chưa uống thuốc", body(r),
-                        Map.of("type", "MISSED_DOSE", "patientId", r.patientId(), "logId", r.logId()), CHANNEL));
+                // A host may have removed this member after the batch was claimed.
+                // Resolve current membership and token again; failures never send cached data.
+                JsonNode target = supabase.asAdmin().post().uri("/rest/v1/rpc/family_alert_target")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("p_caregiver", r.caregiverId(), "p_patient", r.patientId(), "p_log", r.logId()))
+                        .retrieve().body(JsonNode.class);
+                if (target == null || target.isNull()) continue;
+                String token = target.asString();
+                if (token == null || token.isBlank()) continue;
+                boolean ok = fcm.send(new Notification(token, "Nhắc nhở gia đình", "Mở ứng dụng để xem nhắc nhở của nhóm hiện tại.",
+                        Map.of("type", "MISSED_DOSE", "patientId", r.patientId(), "logId", r.logId(),
+                                "recipientId", r.caregiverId()), CHANNEL));
                 if (ok) sent++; else dead++;
             } catch (RuntimeException e) {
                 failed++;
