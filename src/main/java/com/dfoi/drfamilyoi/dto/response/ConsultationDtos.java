@@ -23,6 +23,8 @@ public final class ConsultationDtos {
                           String topic, String requestNote, Status status, Instant createdAt, Instant acceptedAt,
                           Instant endedAt, UUID endedBy, UUID cancelledBy, Instant expiresAt) { }
     public record Directory(List<Pharmacist> items, UUID nextAfterId, Instant serverNow) { }
+    public record RankedDirectory(List<Pharmacist> items, String nextCursor, String snapshotCursor,
+                                  Instant expiresAt, Instant serverNow) { }
     public record Sessions(List<Session> items, UUID nextAfterId, Instant serverNow) { }
     public record Detail(Session session, Instant serverNow) { }
     public record PendingRequest(UUID id, UUID patientId, String patientName, String topic, String requestNote,

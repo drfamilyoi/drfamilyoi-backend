@@ -77,8 +77,16 @@ public class ConsultationWorkspaceController {
 
     @GetMapping("/api/v1/pharmacist/reviews")
     public JsonNode reviews(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue = "0") int page,
-                            @RequestParam(defaultValue = "20") int size) {
-        return consultations.reviews(jwt.getSubject(), page, size);
+                            @RequestParam(defaultValue = "20") int size,
+                            @RequestParam(required = false) Integer minRating,
+                            @RequestParam(required = false) Integer maxRating) {
+        return consultations.reviews(jwt.getSubject(), page, size, minRating, maxRating);
+    }
+
+    @GetMapping("/api/v1/pharmacist/reviews/{id}/history")
+    public JsonNode reviewHistory(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                                  @RequestParam(defaultValue = "0") long after) {
+        return consultations.reviewHistory(jwt.getSubject(), id, after);
     }
 
     // ---- complaints (DFOI-55) ----------------------------------------------------------------

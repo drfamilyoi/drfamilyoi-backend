@@ -182,6 +182,40 @@ class ConsultationWorkspaceControllerTest {
     }
 
     @Test
+    void reviewFiltersAreValidatedAndForwardedBeforePaging() throws Exception {
+        db.expect(once(), requestTo(RPC + "pharmacist_reviews_filtered"))
+                .andExpect(jsonPath("$.p_actor").value(PAT))
+                .andExpect(jsonPath("$.p_min_rating").value(1))
+                .andExpect(jsonPath("$.p_max_rating").value(2))
+                .andExpect(jsonPath("$.p_offset").value(20))
+                .andRespond(withSuccess("{\"ratingCount\":25,\"filteredCount\":21,\"hasMore\":false,\"items\":[]}", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/api/v1/pharmacist/reviews").param("page", "1").param("minRating", "1")
+                .param("maxRating", "2").header("Authorization", as(PAT)))
+                .andExpect(status().isOk()).andExpect(MockMvcResultMatchers.jsonPath("$.ratingCount").value(25));
+        for (String[] range : new String[][]{{"0", "2"}, {"5", "3"}, {"1", "6"}}) {
+            mvc.perform(get("/api/v1/pharmacist/reviews").param("minRating", range[0]).param("maxRating", range[1])
+                    .header("Authorization", as(PAT))).andExpect(status().isBadRequest());
+        }
+        db.verify();
+    }
+
+    @Test
+    void exactReviewHistoryForwardsActorAndRejectsInvalidIdsAndCursors() throws Exception {
+        db.expect(once(), requestTo(RPC + "pharmacist_review_history"))
+                .andExpect(jsonPath("$.p_actor").value(PAT)).andExpect(jsonPath("$.p_session").value(SESSION))
+                .andExpect(jsonPath("$.p_after").value(51))
+                .andRespond(withSuccess("{\"readOnly\":true,\"messages\":[],\"calls\":[],\"note\":\"saved\"}", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/api/v1/pharmacist/reviews/" + SESSION + "/history").param("after", "51")
+                .header("Authorization", as(PAT))).andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.readOnly").value(true));
+        mvc.perform(get("/api/v1/pharmacist/reviews/bad/history").header("Authorization", as(PAT)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/pharmacist/reviews/" + SESSION + "/history").param("after", "-1")
+                .header("Authorization", as(PAT))).andExpect(status().isBadRequest());
+        db.verify();
+    }
+
+    @Test
     void noteReviewsAndMinePassTheirArguments() throws Exception {
         db.expect(once(), requestTo(RPC + "consult_note_save"))
                 .andExpect(jsonPath("$.p_content").value("S: lo tương tác"))

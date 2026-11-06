@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -41,6 +42,46 @@ public class DashboardController {
     public Map<String, Object> getDashboard(@AuthenticationPrincipal Jwt jwt) {
         checkAdminRole(jwt);
         return service.getDashboard();
+    }
+
+    @Operation(
+        summary = "Thống kê phiên tư vấn theo kỳ (day=30 ngày, week=12 tuần, month=12 tháng, year=5 năm)",
+        description = "Chỉ ADMIN mới gọi được. Nhóm theo created_at giờ VN và consultation_sessions.status.",
+        security = @SecurityRequirement(name = "bearerAuth"),
+        responses = {
+            @ApiResponse(responseCode = "200", description = "Thành công"),
+            @ApiResponse(responseCode = "400", description = "granularity hoặc anchor không hợp lệ"),
+            @ApiResponse(responseCode = "403", description = "Không phải ADMIN"),
+            @ApiResponse(responseCode = "401", description = "Thiếu hoặc sai JWT token")
+        }
+    )
+    @GetMapping("/admin/dashboard/sessions")
+    public Map<String, Object> getSessionsStats(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(required = false) String granularity,
+            @RequestParam(required = false) String anchor) {
+        checkAdminRole(jwt);
+        return service.getSessionsStats(granularity, anchor);
+    }
+
+    @Operation(
+        summary = "Thống kê doanh thu theo kỳ (month=12 tháng, year=5 năm)",
+        description = "Chỉ ADMIN mới gọi được. Gói đăng ký PAID + tư vấn SETTLED theo paid_at giờ VN.",
+        security = @SecurityRequirement(name = "bearerAuth"),
+        responses = {
+            @ApiResponse(responseCode = "200", description = "Thành công"),
+            @ApiResponse(responseCode = "400", description = "granularity hoặc anchor không hợp lệ"),
+            @ApiResponse(responseCode = "403", description = "Không phải ADMIN"),
+            @ApiResponse(responseCode = "401", description = "Thiếu hoặc sai JWT token")
+        }
+    )
+    @GetMapping("/admin/dashboard/revenue")
+    public Map<String, Object> getRevenueStats(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(required = false) String granularity,
+            @RequestParam(required = false) String anchor) {
+        checkAdminRole(jwt);
+        return service.getRevenueStats(granularity, anchor);
     }
 
     private void checkAdminRole(Jwt jwt) {
