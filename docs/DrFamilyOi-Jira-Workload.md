@@ -14,3 +14,6 @@ Huy manually applied 092/093/094. Authorized live verification: 66 API assertion
 ## 5 November 2026 — PRs opened into dev
 
 Huy authorized PR creation for both tickets. Created separate ready-for-review PRs: mobile DFOI-368 https://github.com/drfamilyoi/drfamilyoi-mobile/pull/124 and DFOI-369 https://github.com/drfamilyoi/drfamilyoi-mobile/pull/125; backend DFOI-368 https://github.com/drfamilyoi/drfamilyoi-backend/pull/64 and DFOI-369 https://github.com/drfamilyoi/drfamilyoi-backend/pull/65. All target dev; no merge or deployment performed. Feature-to-feature merge simulation found only the two shared project documentation files conflict; application code merges cleanly. Combine both documentation histories when merging the second ticket and run combined checks. Provider payments/calls are outside these tickets acceptance scope. Existing unrelated working changes preserved.
+# Jira workload continuation
+
+5 November 2026: DFOI-368 coding/offline checks complete, manual setup and acceptance pending. No Jira fields changed. DFOI-369 not started until 368 push verification. See DFOI-368-handoff.md.
