@@ -38,6 +38,30 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, ConsultationRequestService.class, ConsultationFees.class, ConsultationExceptionHandler.class})
 @TestPropertySource(properties={"supabase.url=https://example.supabase.co", "supabase.publishable-key=test"})
 class ConsultationControllerTest {
+    @Test void rankedDirectoryUsesOpaqueCursorWithoutChangingLegacyUuidPaging() throws Exception {
+        String cursor = "opaque-server-token";
+        success("ranked_directory", Map.of("items", List.of(), "nextCursor", cursor,
+                "snapshotCursor", "browse", "expiresAt", CREATED.plusSeconds(900), "serverNow", CREATED));
+        mvc.perform(get("/api/v1/consultations/pharmacists").param("ranking", "ranked-v1")
+                .param("cursor", cursor).header("Authorization", "Bearer patient"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.nextCursor").value(cursor))
+                .andExpect(jsonPath("$.data.nextAfterId").doesNotExist());
+        verify(repository).call("ranked_directory",PATIENT,Map.of("limit",20,"cursor",cursor));
+        mvc.perform(get("/api/v1/consultations/pharmacists").param("ranking", "ranked-v1")
+                .param("afterId", PHARMACIST.toString()).header("Authorization", "Bearer patient"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/consultations").param("afterId", cursor)
+                .header("Authorization", "Bearer patient")).andExpect(status().isBadRequest());
+    }
+
+    @Test void rankedSnapshotExpiryRemainsTypedAndDoesNotAffectSessions() throws Exception {
+        failure("ranked_directory",410,4401,"DIRECTORY_SNAPSHOT_EXPIRED");
+        mvc.perform(get("/api/v1/consultations/pharmacists").param("ranking", "ranked-v1")
+                .param("cursor", "expired").header("Authorization", "Bearer patient"))
+                .andExpect(status().isGone()).andExpect(jsonPath("$.code").value(4401));
+        verify(repository,never()).call(eq("list"),any(),anyMap());
+    }
+
     static final UUID PATIENT = UUID.fromString("00000000-0000-4000-8000-000000000001");
     static final UUID PHARMACIST = UUID.fromString("00000000-0000-4000-8000-000000000002");
     static final UUID SESSION = UUID.fromString("00000000-0000-4000-8000-000000000003");

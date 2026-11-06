@@ -33,6 +33,22 @@ public class ConsultationRequestService {
         for (JsonNode item : data.path("items")) withFee(item, priced.get(item.path("id").asString("")));
         return convert(data, Directory.class);
     }
+    public RankedDirectory rankedDirectory(Jwt jwt, int limit, String ranking, String cursor, String afterId) {
+        if (!"ranked-v1".equals(ranking) || afterId != null || limit < 1 || limit > 100)
+            throw invalid("invalid ranked directory query");
+        Map<String, Object> args = new HashMap<>();
+        args.put("limit", limit);
+        if (cursor != null) {
+            if (cursor.length() > 128 || cursor.isBlank()) throw invalid("invalid directory cursor");
+            args.put("cursor", cursor);
+        }
+        JsonNode data = call("ranked_directory", actor(jwt), args);
+        List<String> ids = new ArrayList<>();
+        for (JsonNode item : data.path("items")) ids.add(item.path("id").asString(""));
+        Map<String, JsonNode> priced = fees.of(ids);
+        for (JsonNode item : data.path("items")) withFee(item, priced.get(item.path("id").asString("")));
+        return convert(data, RankedDirectory.class);
+    }
     public PublicPharmacistProfile pharmacistProfile(Jwt jwt, String id, int offset) {
         if (offset < 0 || offset > 10000) throw invalid("invalid review offset");
         UUID pharmacist = uuid(id);

@@ -11,7 +11,7 @@ import java.util.UUID;
 
 @Repository
 public class SupabaseConsultationRepository implements ConsultationRepository {
-    private static final Set<String> OPERATIONS = Set.of("directory", "create", "list", "detail", "cancel",
+    private static final Set<String> OPERATIONS = Set.of("directory", "ranked_directory", "create", "list", "detail", "cancel",
             "sweep", "claim_events", "ack_event", "pending", "accept", "reject");
     private static final Set<String> CHAT_OPERATIONS = Set.of("send_message", "message_history",
             "claim_message_event", "ack_message_event");
@@ -28,7 +28,8 @@ public class SupabaseConsultationRepository implements ConsultationRepository {
         // Explicit exception to ordinary asUser forwarding: migration 063 exposes only this
         // service_role-only RPC, with actor/ownership checks inside one database transaction.
         // No generic table query or caller-controlled RPC name is available through this port.
-        String rpc = "profile".equals(operation) ? "consultation_profile_api"
+        String rpc = "ranked_directory".equals(operation) ? "consultation_ranked_directory_api"
+                : "profile".equals(operation) ? "consultation_profile_api"
                 : CHAT_OPERATIONS.contains(operation) ? "consultation_chat_api" : "consultation_request_api";
         return clients.asAdmin().post().uri("/rest/v1/rpc/" + rpc)
                 .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
