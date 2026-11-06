@@ -1,22 +1,35 @@
 package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.Year;
+import java.time.YearMonth;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -25,10 +38,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 @Service
 public class DashboardService {
@@ -38,13 +54,35 @@ public class DashboardService {
 
     /** Giá trị thật của payments.status cho giao dịch thành công trong hệ thống (DFOI-51 / AdminPaymentService). */
     public static final String PAYMENT_STATUS_PAID = "PAID";
+    public static final String PAYMENT_STATUS_SETTLED = "SETTLED";
+    public static final String SESSION_STATUS_COMPLETED = "COMPLETED";
+
+    public static final String RPC_DASHBOARD_SESSIONS = "/rest/v1/rpc/get_dashboard_sessions";
+    public static final String RPC_DASHBOARD_REVENUE = "/rest/v1/rpc/get_dashboard_revenue";
+
+    private static final Set<String> SESSION_GRANULARITIES = Set.of("day", "week", "month", "year");
+    private static final Set<String> REVENUE_GRANULARITIES = Set.of("month", "year");
+
+    private static final Pattern DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+    private static final Pattern MONTH_PATTERN = Pattern.compile("^\\d{4}-\\d{2}$");
+    private static final Pattern YEAR_PATTERN = Pattern.compile("^\\d{4}$");
+
+    private static final DateTimeFormatter LABEL_DAY = DateTimeFormatter.ofPattern("dd/MM");
+    private static final DateTimeFormatter LABEL_MONTH = DateTimeFormatter.ofPattern("MM/yyyy");
+    private static final DateTimeFormatter LABEL_YEAR = DateTimeFormatter.ofPattern("yyyy");
+
+    private static final Duration CACHE_TTL = Duration.ofMinutes(5);
 
     private static final ParameterizedTypeReference<List<Map<String, Object>>> ROWS =
             new ParameterizedTypeReference<>() {};
 
+    /** Khóa cache Caffeine theo (metric, granularity, anchor). */
+    public record CacheKey(String metric, String granularity, String anchor) {}
+
     private final SupabaseClients supabase;
     private volatile Clock clock;
     private volatile Executor executor;
+    private volatile Cache<CacheKey, Map<String, Object>> statsCache;
 
     @Autowired
     public DashboardService(SupabaseClients supabase) {
@@ -55,14 +93,383 @@ public class DashboardService {
         this.supabase = supabase;
         this.clock = clock != null ? clock : Clock.system(VN_ZONE);
         this.executor = executor != null ? executor : Executors.newVirtualThreadPerTaskExecutor();
+        this.statsCache = buildCache();
     }
 
     public void setClock(Clock clock) {
         this.clock = clock != null ? clock : Clock.system(VN_ZONE);
+        this.statsCache = buildCache();
     }
 
     public void setExecutor(Executor executor) {
         this.executor = executor != null ? executor : Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    public void invalidateCache() {
+        this.statsCache.invalidateAll();
+    }
+
+    private Cache<CacheKey, Map<String, Object>> buildCache() {
+        Ticker ticker = () -> TimeUnit.MILLISECONDS.toNanos(this.clock.millis());
+        return Caffeine.newBuilder()
+                .expireAfterWrite(CACHE_TTL)
+                .maximumSize(500)
+                .ticker(ticker)
+                .build();
+    }
+
+    // -------------------------------------------------------------------------
+    // GET /admin/dashboard/sessions & GET /admin/dashboard/revenue
+    // -------------------------------------------------------------------------
+
+    /**
+     * GET /admin/dashboard/sessions?granularity=day|week|month|year&anchor=YYYY-MM-DD
+     * Cửa sổ kết thúc ở kỳ chứa anchor: day=30 ngày, week=12 tuần (Thứ Hai - Chủ Nhật),
+     * month=12 tháng, year=5 năm.
+     */
+    public Map<String, Object> getSessionsStats(String granularity, String anchor) {
+        String gran = validateGranularity(granularity, SESSION_GRANULARITIES);
+        LocalDate today = LocalDate.now(clock.withZone(VN_ZONE));
+        WindowSpec window = computeWindow(gran, parseSessionsAnchor(gran, anchor, today), today);
+        return getOrComputeStats("sessions", RPC_DASHBOARD_SESSIONS, gran, window, this::normalizeSessionsResponse);
+    }
+
+    /**
+     * GET /admin/dashboard/revenue?granularity=month|year&anchor=YYYY-MM|YYYY
+     * Cửa sổ: month=12 tháng, year=5 năm.
+     */
+    public Map<String, Object> getRevenueStats(String granularity, String anchor) {
+        String gran = validateGranularity(granularity, REVENUE_GRANULARITIES);
+        LocalDate today = LocalDate.now(clock.withZone(VN_ZONE));
+        WindowSpec window = computeWindow(gran, parseRevenueAnchor(gran, anchor, today), today);
+        return getOrComputeStats("revenue", RPC_DASHBOARD_REVENUE, gran, window, this::normalizeRevenueResponse);
+    }
+
+    @FunctionalInterface
+    private interface StatsNormalizer {
+        Map<String, Object> normalize(String granularity, WindowSpec window, JsonNode rpcResult);
+    }
+
+    private Map<String, Object> getOrComputeStats(
+            String metric,
+            String rpcUri,
+            String granularity,
+            WindowSpec window,
+            StatsNormalizer normalizer) {
+        CacheKey cacheKey = new CacheKey(metric, granularity, window.effectiveAnchor().toString());
+        return statsCache.get(cacheKey, k -> {
+            log.debug("[dashboard/{}] Querying RPC granularity={} anchor={}", metric, granularity, window.effectiveAnchor());
+            JsonNode rpcResult = callDashboardRpc(rpcUri, metric, granularity, window.effectiveAnchor());
+            return normalizer.normalize(granularity, window, rpcResult);
+        });
+    }
+
+    private record WindowSpec(LocalDate effectiveAnchor, LocalDate from, LocalDate to, List<LocalDate> bucketStarts) {}
+
+    private static String validateGranularity(String granularity, Set<String> allowed) {
+        if (granularity == null || granularity.isBlank()) {
+            throw HttpError.badRequest("granularity is required and must be one of " + allowed);
+        }
+        String normalized = granularity.trim().toLowerCase();
+        if (!allowed.contains(normalized)) {
+            throw HttpError.badRequest("granularity must be one of " + allowed);
+        }
+        return normalized;
+    }
+
+    private static LocalDate parseSessionsAnchor(String granularity, String anchor, LocalDate today) {
+        if (anchor == null || anchor.isBlank()) {
+            return today;
+        }
+        String trimmed = anchor.trim();
+        try {
+            if (DATE_PATTERN.matcher(trimmed).matches()) {
+                return LocalDate.parse(trimmed);
+            }
+            if ("month".equals(granularity) && MONTH_PATTERN.matcher(trimmed).matches()) {
+                return YearMonth.parse(trimmed).atDay(1);
+            }
+            if ("year".equals(granularity) && YEAR_PATTERN.matcher(trimmed).matches()) {
+                int y = Integer.parseInt(trimmed);
+                if (y < 1900 || y > 9999) throw HttpError.badRequest("invalid anchor year");
+                return Year.of(y).atDay(1);
+            }
+        } catch (DateTimeParseException | NumberFormatException e) {
+            throw HttpError.badRequest("invalid anchor date");
+        }
+        throw HttpError.badRequest("anchor must be YYYY-MM-DD");
+    }
+
+    private static LocalDate parseRevenueAnchor(String granularity, String anchor, LocalDate today) {
+        if (anchor == null || anchor.isBlank()) {
+            return today;
+        }
+        String trimmed = anchor.trim();
+        try {
+            if ("month".equals(granularity)) {
+                if (MONTH_PATTERN.matcher(trimmed).matches()) {
+                    return YearMonth.parse(trimmed).atDay(1);
+                }
+                if (DATE_PATTERN.matcher(trimmed).matches()) {
+                    return LocalDate.parse(trimmed).withDayOfMonth(1);
+                }
+                throw HttpError.badRequest("anchor for month must be YYYY-MM");
+            }
+            if ("year".equals(granularity)) {
+                if (YEAR_PATTERN.matcher(trimmed).matches()) {
+                    int y = Integer.parseInt(trimmed);
+                    if (y < 1900 || y > 9999) throw HttpError.badRequest("invalid anchor year");
+                    return Year.of(y).atDay(1);
+                }
+                if (MONTH_PATTERN.matcher(trimmed).matches()) {
+                    return YearMonth.parse(trimmed).atDay(1).withDayOfYear(1);
+                }
+                if (DATE_PATTERN.matcher(trimmed).matches()) {
+                    return LocalDate.parse(trimmed).withDayOfYear(1);
+                }
+                throw HttpError.badRequest("anchor for year must be YYYY");
+            }
+        } catch (DateTimeParseException | NumberFormatException e) {
+            throw HttpError.badRequest("invalid anchor");
+        }
+        throw HttpError.badRequest("invalid anchor");
+    }
+
+    /**
+     * Tính cửa sổ và danh sách mốc bắt đầu của từng bucket theo giờ VN.
+     * Nếu anchor ở tương lai so với kỳ hiện tại thì tự lùi về kỳ hiện tại.
+     */
+    static WindowSpec computeWindow(String granularity, LocalDate rawAnchor, LocalDate today) {
+        LocalDate clampedDate = rawAnchor.isAfter(today) ? today : rawAnchor;
+        List<LocalDate> starts = new ArrayList<>();
+        LocalDate from;
+        LocalDate to;
+        LocalDate effectiveAnchor;
+
+        switch (granularity) {
+            case "day" -> {
+                effectiveAnchor = clampedDate;
+                from = effectiveAnchor.minusDays(29);
+                to = effectiveAnchor;
+                for (int i = 0; i < 30; i++) {
+                    starts.add(from.plusDays(i));
+                }
+            }
+            case "week" -> {
+                LocalDate currentMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+                LocalDate anchorMonday = clampedDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+                if (anchorMonday.isAfter(currentMonday)) {
+                    anchorMonday = currentMonday;
+                }
+                effectiveAnchor = anchorMonday;
+                from = anchorMonday.minusWeeks(11);
+                to = anchorMonday.plusDays(6);
+                for (int i = 0; i < 12; i++) {
+                    starts.add(from.plusWeeks(i));
+                }
+            }
+            case "month" -> {
+                LocalDate currentMonth = today.withDayOfMonth(1);
+                LocalDate anchorMonth = clampedDate.withDayOfMonth(1);
+                if (anchorMonth.isAfter(currentMonth)) {
+                    anchorMonth = currentMonth;
+                }
+                effectiveAnchor = anchorMonth;
+                from = anchorMonth.minusMonths(11);
+                to = YearMonth.from(anchorMonth).atEndOfMonth();
+                for (int i = 0; i < 12; i++) {
+                    starts.add(from.plusMonths(i));
+                }
+            }
+            case "year" -> {
+                LocalDate currentYear = today.withDayOfYear(1);
+                LocalDate anchorYear = clampedDate.withDayOfYear(1);
+                if (anchorYear.isAfter(currentYear)) {
+                    anchorYear = currentYear;
+                }
+                effectiveAnchor = anchorYear;
+                from = anchorYear.minusYears(4);
+                to = LocalDate.of(anchorYear.getYear(), 12, 31);
+                for (int i = 0; i < 5; i++) {
+                    starts.add(from.plusYears(i));
+                }
+            }
+            default -> throw HttpError.badRequest("invalid granularity");
+        }
+        return new WindowSpec(effectiveAnchor, from, to, List.copyOf(starts));
+    }
+
+    static String formatBucketLabel(String granularity, LocalDate bucketStart) {
+        return switch (granularity) {
+            case "day" -> bucketStart.format(LABEL_DAY);
+            case "week" -> bucketStart.format(LABEL_DAY) + " - " + bucketStart.plusDays(6).format(LABEL_DAY);
+            case "month" -> bucketStart.format(LABEL_MONTH);
+            case "year" -> bucketStart.format(LABEL_YEAR);
+            default -> bucketStart.toString();
+        };
+    }
+
+    private JsonNode callDashboardRpc(String rpcUri, String metric, String granularity, LocalDate effectiveAnchor) {
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("p_granularity", granularity);
+        args.put("p_anchor", effectiveAnchor.toString());
+        try {
+            return supabase.asAdmin().post()
+                    .uri(rpcUri)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(args)
+                    .retrieve()
+                    .body(JsonNode.class);
+        } catch (PostgrestException e) {
+            log.error("[dashboard/{}] PostgREST error for granularity={} anchor={}: status={} code={}",
+                    metric, granularity, effectiveAnchor, e.getStatus(), e.getCode());
+            if ("P0001".equals(e.getCode()) && String.valueOf(e.getMessage()).startsWith("invalid:")) {
+                throw HttpError.badRequest(String.valueOf(e.getMessage()).substring("invalid:".length()).strip());
+            }
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể truy vấn thống kê " + metric);
+        } catch (RuntimeException e) {
+            log.error("[dashboard/{}] Unexpected error for granularity={} anchor={}: {}",
+                    metric, granularity, effectiveAnchor, e.getClass().getSimpleName());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể truy vấn thống kê " + metric);
+        }
+    }
+
+    private Map<String, Object> normalizeSessionsResponse(String granularity, WindowSpec window, JsonNode rpcResult) {
+        Map<String, JsonNode> byStart = indexBucketsByStart(rpcResult);
+        List<Map<String, Object>> buckets = new ArrayList<>(window.bucketStarts().size());
+        long computedCompletedTotal = 0L;
+
+        for (LocalDate start : window.bucketStarts()) {
+            String startKey = start.toString();
+            JsonNode b = byStart.get(startKey);
+            long completed = b != null ? b.path("completed").asLong(0L) : 0L;
+            long cancelled = b != null ? b.path("cancelled").asLong(0L) : 0L;
+            long expired = b != null ? b.path("expired").asLong(0L) : 0L;
+            long active = b != null ? b.path("active").asLong(0L) : 0L;
+            long total = b != null && b.hasNonNull("total")
+                    ? b.path("total").asLong(0L)
+                    : (completed + cancelled + expired + active);
+            String label = b != null && b.hasNonNull("label") && !b.path("label").asString("").isBlank()
+                    ? b.path("label").asString()
+                    : formatBucketLabel(granularity, start);
+
+            computedCompletedTotal += completed;
+
+            Map<String, Object> bucket = new LinkedHashMap<>();
+            bucket.put("start", startKey);
+            bucket.put("label", label);
+            bucket.put("completed", completed);
+            bucket.put("cancelled", cancelled);
+            bucket.put("expired", expired);
+            bucket.put("active", active);
+            bucket.put("total", total);
+            buckets.add(Collections.unmodifiableMap(bucket));
+        }
+
+        long total = rpcResult != null && rpcResult.hasNonNull("total")
+                ? rpcResult.path("total").asLong(computedCompletedTotal)
+                : computedCompletedTotal;
+        long previousTotal = rpcResult != null && rpcResult.hasNonNull("previousTotal")
+                ? rpcResult.path("previousTotal").asLong(0L)
+                : 0L;
+        Double growthPercent = calcGrowthPct(total, previousTotal);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("granularity", granularity);
+        out.put("from", window.from().toString());
+        out.put("to", window.to().toString());
+        out.put("buckets", Collections.unmodifiableList(buckets));
+        out.put("total", total);
+        out.put("previousTotal", previousTotal);
+        out.put("growthPercent", growthPercent);
+        return Collections.unmodifiableMap(out);
+    }
+
+    private Map<String, Object> normalizeRevenueResponse(String granularity, WindowSpec window, JsonNode rpcResult) {
+        Map<String, JsonNode> byStart = indexBucketsByStart(rpcResult);
+        BigDecimal commissionRateFromDb = rpcResult != null && rpcResult.hasNonNull("commissionRate")
+                ? toBigDecimal(rpcResult.get("commissionRate"))
+                : BigDecimal.ZERO;
+
+        List<Map<String, Object>> buckets = new ArrayList<>(window.bucketStarts().size());
+        BigDecimal computedTotal = BigDecimal.ZERO;
+
+        for (LocalDate start : window.bucketStarts()) {
+            String startKey = start.toString();
+            JsonNode b = byStart.get(startKey);
+            BigDecimal subscription = b != null && b.hasNonNull("subscription")
+                    ? toBigDecimal(b.get("subscription"))
+                    : BigDecimal.ZERO;
+            BigDecimal consultationGross = b != null && b.hasNonNull("consultationGross")
+                    ? toBigDecimal(b.get("consultationGross"))
+                    : BigDecimal.ZERO;
+            BigDecimal consultationCommission = b != null && b.hasNonNull("consultationCommission")
+                    ? toBigDecimal(b.get("consultationCommission"))
+                    : consultationGross.multiply(commissionRateFromDb).setScale(0, RoundingMode.HALF_UP);
+            BigDecimal total = b != null && b.hasNonNull("total")
+                    ? toBigDecimal(b.get("total"))
+                    : subscription.add(consultationGross);
+            BigDecimal platform = b != null && b.hasNonNull("platform")
+                    ? toBigDecimal(b.get("platform"))
+                    : subscription.add(consultationCommission);
+            String label = b != null && b.hasNonNull("label") && !b.path("label").asString("").isBlank()
+                    ? b.path("label").asString()
+                    : formatBucketLabel(granularity, start);
+
+            computedTotal = computedTotal.add(total);
+
+            Map<String, Object> bucket = new LinkedHashMap<>();
+            bucket.put("start", startKey);
+            bucket.put("label", label);
+            bucket.put("subscription", toJsonNumber(subscription));
+            bucket.put("consultationGross", toJsonNumber(consultationGross));
+            bucket.put("consultationCommission", toJsonNumber(consultationCommission));
+            bucket.put("total", toJsonNumber(total));
+            bucket.put("platform", toJsonNumber(platform));
+            buckets.add(Collections.unmodifiableMap(bucket));
+        }
+
+        BigDecimal total = rpcResult != null && rpcResult.hasNonNull("total")
+                ? toBigDecimal(rpcResult.get("total"))
+                : computedTotal;
+        BigDecimal previousTotal = rpcResult != null && rpcResult.hasNonNull("previousTotal")
+                ? toBigDecimal(rpcResult.get("previousTotal"))
+                : BigDecimal.ZERO;
+        Double growthPercent = calcGrowthPct(total, previousTotal);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("granularity", granularity);
+        out.put("from", window.from().toString());
+        out.put("to", window.to().toString());
+        out.put("buckets", Collections.unmodifiableList(buckets));
+        out.put("total", toJsonNumber(total));
+        out.put("previousTotal", toJsonNumber(previousTotal));
+        out.put("growthPercent", growthPercent);
+        return Collections.unmodifiableMap(out);
+    }
+
+    private static Map<String, JsonNode> indexBucketsByStart(JsonNode rpcResult) {
+        Map<String, JsonNode> byStart = new HashMap<>();
+        if (rpcResult == null) return byStart;
+        JsonNode bucketsNode = rpcResult.isArray() ? rpcResult : rpcResult.path("buckets");
+        if (bucketsNode != null && bucketsNode.isArray()) {
+            for (JsonNode b : bucketsNode) {
+                String s = b.path("start").asString("");
+                if (s.length() >= 10) {
+                    byStart.put(s.substring(0, 10), b);
+                }
+            }
+        }
+        return byStart;
+    }
+
+    private static Number toJsonNumber(BigDecimal bd) {
+        if (bd == null) return 0L;
+        BigDecimal stripped = bd.stripTrailingZeros();
+        if (stripped.scale() <= 0) {
+            return stripped.longValue();
+        }
+        return stripped;
     }
 
     // -------------------------------------------------------------------------
@@ -92,6 +499,7 @@ public class DashboardService {
 
         CompletableFuture<Long> sessionsPrevMonthFuture = safeAsync("sessions.prevMonth",
                 () -> countRows("consultation_sessions", "id", Map.of(
+                        "status", "eq." + SESSION_STATUS_COMPLETED,
                         "and", "(created_at.gte." + prevMonthStart + ",created_at.lt." + prevMonthEnd + ")"
                 )));
 
@@ -128,7 +536,7 @@ public class DashboardService {
         List<Map<String, Object>> dailySeries = buildDailySeries(
                 firstDayThisMonth, today, sessionsThisMonth, paidThisMonth);
 
-        // 3. Xây dựng paymentMethods (số giao dịch PAID theo payment_method trong tháng)
+        // 3. Xây dựng paymentMethods (số giao dịch hợp lệ theo payment_method trong tháng)
         List<Map<String, Object>> paymentMethods = buildPaymentMethods(paidThisMonth);
 
         // 4. Xây dựng sessionsByWeekday (T2 đến CN trong tháng)
@@ -191,6 +599,7 @@ public class DashboardService {
         List<Map<String, Object>> rows = supabase.asAdmin().get()
                 .uri(u -> u.path("/rest/v1/consultation_sessions")
                         .queryParam("select", "created_at")
+                        .queryParam("status", "eq." + SESSION_STATUS_COMPLETED)
                         .queryParam("and", "(created_at.gte." + fromInclusive + ",created_at.lt." + toExclusive + ")")
                         .build())
                 .accept(MediaType.APPLICATION_JSON)
@@ -204,7 +613,9 @@ public class DashboardService {
         List<Map<String, Object>> rows = supabase.asAdmin().get()
                 .uri(u -> u.path("/rest/v1/payments")
                         .queryParam("select", selectCols)
-                        .queryParam("status", "eq." + PAYMENT_STATUS_PAID)
+                        .queryParam("or", "(and(purpose.eq.CONSULTATION,status.eq." + PAYMENT_STATUS_SETTLED
+                                + "),and(package.not.is.null,status.eq." + PAYMENT_STATUS_PAID
+                                + "),and(purpose.eq.SUBSCRIPTION,status.eq." + PAYMENT_STATUS_PAID + "))")
                         .queryParam("and", "(paid_at.gte." + fromInclusive + ",paid_at.lt." + toExclusive + ")")
                         .build())
                 .accept(MediaType.APPLICATION_JSON)
@@ -543,6 +954,18 @@ public class DashboardService {
     }
 
     private static BigDecimal toBigDecimal(Object v) {
+        if (v instanceof JsonNode jn) {
+            if (jn.isNull() || jn.isMissingNode()) return BigDecimal.ZERO;
+            if (jn.isNumber()) return jn.decimalValue();
+            String text = jn.asString("").trim();
+            if (!text.isEmpty()) {
+                try {
+                    return new BigDecimal(text);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            return BigDecimal.ZERO;
+        }
         if (v instanceof BigDecimal bd) return bd;
         if (v instanceof Long l) return BigDecimal.valueOf(l);
         if (v instanceof Integer i) return BigDecimal.valueOf(i);
