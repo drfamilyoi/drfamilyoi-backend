@@ -131,6 +131,12 @@ public class AdminFinanceController {
         return payouts.retry(jwt.getSubject(), id);
     }
 
+    @PostMapping("/admin/payouts/{id}/approve")
+    public Map<String, Object> approvePayout(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        admin(jwt);
+        return payouts.approve(jwt.getSubject(), id);
+    }
+
     /** {@code {pharmacistId, amountVnd, reason}}: a signed ADJUSTMENT row in this month's earnings. */
     @PostMapping("/admin/earnings/adjustments")
     public JsonNode adjust(@AuthenticationPrincipal Jwt jwt, @RequestBody Map<String, Object> body) {

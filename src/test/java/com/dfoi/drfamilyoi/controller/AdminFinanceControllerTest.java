@@ -203,6 +203,29 @@ class AdminFinanceControllerTest {
     }
 
     @Test
+    void approveStartsTheTransfer() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/admin_approve_payout"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_admin").value(ADMIN))
+                .andRespond(withSuccess("{\"payoutId\":\"" + PAYOUT + "\",\"netVnd\":73500,\"bank\":{\"bankBin\":\"970436\","
+                        + "\"accountNumber\":\"0123456789\",\"accountHolderName\":\"N\"}}", MediaType.APPLICATION_JSON));
+        when(gateway.transfer(any())).thenReturn(new PayoutGateway.Transfer("SBPO-" + PAYOUT));
+        db.expect(once(), requestTo(DB + "/rpc/complete_payout"))
+                .andRespond(withSuccess("{\"changed\":true,\"netVnd\":73500,\"period\":\"2026-09-01\",\"accountNumber\":\"0123456789\","
+                        + "\"token\":null}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_payouts")))
+                .andRespond(withSuccess("[{\"id\":\"" + PAYOUT + "\",\"pharmacist_id\":\"" + PHARM + "\",\"status\":\"PAID\",\"attempts\":3}]",
+                        MediaType.APPLICATION_JSON));
+        db.expect(ExpectedCount.manyTimes(), requestTo(startsWith(DB + "/users")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/pharmacist_earnings")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/payouts/" + PAYOUT + "/approve").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID"));
+        db.verify();
+    }
+
+    @Test
     void adjustmentsAndSummaryForwardAndRefuseNonAdmins() throws Exception {
         db.expect(once(), requestTo(DB + "/rpc/admin_add_adjustment"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_amount_vnd").value(-5000))
