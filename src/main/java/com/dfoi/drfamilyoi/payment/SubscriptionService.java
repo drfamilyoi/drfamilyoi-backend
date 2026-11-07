@@ -48,9 +48,10 @@ public class SubscriptionService {
     private static final Logger log = LoggerFactory.getLogger(SubscriptionService.class);
     private static final Pattern UUID_TEXT =
             Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
-    // DFOI-308: GOLD is no longer sold; its name stays for the push of a late GOLD callback.
-    private static final Set<String> PACKAGES = Set.of("FAMILY");
-    private static final Map<String, String> NAMES = Map.of("FAMILY", "Gia đình", "GOLD", "Gold Health");
+    // DFOI-373: GOLD is sold again; prices and periods are migration 096's.
+    private static final Set<String> PACKAGES = Set.of("FAMILY", "GOLD");
+    private static final Set<String> PERIODS = Set.of("MONTHLY", "YEARLY");
+    private static final Map<String, String> NAMES = Map.of("FAMILY", "Gia đình là số 1", "GOLD", "Sức khỏe là Vàng");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/yyyy").withZone(VnpayGateway.VN);
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(VnpayGateway.VN);
     static final Duration QUERY_AFTER = Duration.ofSeconds(10);
@@ -91,9 +92,11 @@ public class SubscriptionService {
         this.notices = notices;
     }
 
-    /** {@code POST /subscriptions/checkout}: a PENDING payment and where to pay it. */
-    public Map<String, Object> checkout(String userId, String pkg, String gatewayCode, String clientIp) {
-        if (pkg == null || !PACKAGES.contains(pkg)) throw HttpError.badRequest("package must be FAMILY");
+    /** {@code POST /subscriptions/checkout}: a PENDING payment and where to pay it. No period = MONTHLY. */
+    public Map<String, Object> checkout(String userId, String pkg, String gatewayCode, String period, String clientIp) {
+        if (pkg == null || !PACKAGES.contains(pkg)) throw HttpError.badRequest("package must be FAMILY or GOLD");
+        String term = period == null ? "MONTHLY" : period;
+        if (!PERIODS.contains(term)) throw HttpError.badRequest("period must be MONTHLY or YEARLY");
         PaymentGateway gateway = gateways.get(gatewayCode)
                 .orElseThrow(() -> HttpError.badRequest("gateway must be VNPAY, MOMO or PAYOS"));
         if (!gateway.configured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "gateway not available");
@@ -103,7 +106,8 @@ public class SubscriptionService {
         args.put("p_package", pkg);
         args.put("p_gateway", gateway.code());
         args.put("p_charge_vnd", gateway.code().equals("PAYOS") && props.payosTestDivisor() != null
-                ? price(pkg) / props.payosTestDivisor() : null);
+                ? price(pkg, term) / props.payosTestDivisor() : null);
+        args.put("p_period", term);
         JsonNode row = rpc("create_subscription_payment", args).get(0);
         PaymentGateway.Order order = order(row, clientIp);
 
@@ -119,6 +123,7 @@ public class SubscriptionService {
         out.put("paymentId", row.path("id").asString(""));
         out.put("reference", order.reference());
         out.put("package", pkg);
+        out.put("period", term);
         out.put("gateway", gateway.code());
         out.put("amount", order.amount());
         out.put("checkoutUrl", checkout.url());
@@ -512,13 +517,15 @@ public class SubscriptionService {
     }
 
     /** The package's list price (060); only the PayOS test divisor needs it before checkout. */
-    private long price(String pkg) {
+    private long price(String pkg, String period) {
         JsonNode rows = supabase.asAdmin().get()
-                .uri(u -> u.path("/rest/v1/subscription_packages").queryParam("select", "price_vnd")
+                .uri(u -> u.path("/rest/v1/subscription_packages").queryParam("select", "price_vnd,yearly_price_vnd")
                         .queryParam("code", "eq." + pkg).build())
                 .retrieve().body(JsonNode.class);
         if (rows == null || rows.size() != 1) throw new IllegalStateException("no price for " + pkg);
-        return rows.get(0).path("price_vnd").asLong();
+        JsonNode price = rows.get(0).path("YEARLY".equals(period) ? "yearly_price_vnd" : "price_vnd");
+        if (!price.isNumber()) throw HttpError.badRequest("package not sold yearly");
+        return price.asLong();
     }
 
     private JsonNode rpc(String function, Map<String, Object> args) {
