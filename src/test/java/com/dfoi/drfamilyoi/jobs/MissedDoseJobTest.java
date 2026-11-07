@@ -31,6 +31,10 @@ class MissedDoseJobTest {
     private MissedDoseJob job;
 
     private void setUp(String response, int status) {
+        setUp(response, status, response.contains("departed") ? "null" : "\"tok\"", 200);
+    }
+
+    private void setUp(String response, int status, String target, int targetStatus) {
         RestClient.Builder builder = RestClient.builder().baseUrl("https://unused.invalid");
         server = MockRestServiceServer.bindTo(builder).build();
         var clients = mock(SupabaseClients.class);
@@ -40,6 +44,14 @@ class MissedDoseJobTest {
                 .andExpect(content().json("{\"p_overdue_minutes\":30}"))
                 .andRespond(withStatus(org.springframework.http.HttpStatusCode.valueOf(status))
                         .contentType(MediaType.APPLICATION_JSON).body(response));
+        if (status == 200 && !response.equals("[]")) {
+            int count = response.contains("L2") ? 2 : 1;
+            for (int i=0;i<count;i++) server.expect(requestTo("https://unused.invalid/rest/v1/rpc/family_alert_target"))
+                    .andExpect(method(HttpMethod.POST))
+                    .andExpect(content().json("{\"p_caregiver\":\"C1\",\"p_patient\":\"P1\",\"p_log\":\"L" + (i+1) + "\"}"))
+                    .andRespond(withStatus(org.springframework.http.HttpStatusCode.valueOf(targetStatus))
+                            .contentType(MediaType.APPLICATION_JSON).body(target));
+        }
         job = new MissedDoseJob(clients, fcm);
     }
 
@@ -53,9 +65,9 @@ class MissedDoseJobTest {
         server.verify();
         assertEquals("tok", n.getValue().token());
         assertEquals("missed_doses", n.getValue().channel());
-        assertEquals("Người thân chưa uống thuốc", n.getValue().title());
-        assertEquals("Bà Lan chưa uống Metformin (1 viên) lúc 20:00, đã trễ 35 phút.", n.getValue().body());
-        assertEquals(java.util.Map.of("type", "MISSED_DOSE", "patientId", "P1", "logId", "L1"), n.getValue().data());
+        assertEquals("Nhắc nhở gia đình", n.getValue().title());
+        assertEquals("Mở ứng dụng để xem nhắc nhở của nhóm hiện tại.", n.getValue().body());
+        assertEquals(java.util.Map.of("type", "MISSED_DOSE", "patientId", "P1", "logId", "L1", "recipientId", "C1"), n.getValue().data());
     }
 
     @Test
@@ -74,7 +86,34 @@ class MissedDoseJobTest {
 
     @Test
     void bodyOmitsAMissingDosage() {
-        var r = new MissedDoseJob.MissedDose("l", "p", "An", "t", "Aspirin", null, "08:30:00", 31);
+        var r = new MissedDoseJob.MissedDose("l", "p", "An", "c", "t", "Aspirin", null, "08:30:00", 31);
         assertEquals("An chưa uống Aspirin lúc 08:30, đã trễ 31 phút.", MissedDoseJob.body(r));
+    }
+
+    @Test
+    void departedCaregiverNeverReceivesAnAlreadyClaimedAlert() {
+        setUp("[" + ROW.replace("Bà Lan", "departed") + "]", 200);
+        assertEquals(new MissedDoseJob.Outcome(1, 0, 0, 0), job.run());
+        verify(fcm, never()).send(any());
+        server.verify();
+    }
+
+    @Test
+    void recheckFailureNeverFallsBackToCachedHealthAlert() {
+        setUp("[" + ROW + "]", 200, "{}", 500);
+        assertEquals(new MissedDoseJob.Outcome(1, 0, 0, 1), job.run());
+        verify(fcm, never()).send(any());
+        server.verify();
+    }
+
+    @Test
+    void usesCurrentDeviceTokenRatherThanClaimedToken() {
+        setUp("[" + ROW + "]", 200, "\"new-token\"", 200);
+        when(fcm.send(any())).thenReturn(true);
+        assertEquals(new MissedDoseJob.Outcome(1, 1, 0, 0), job.run());
+        var sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertEquals("new-token", sent.getValue().token());
+        server.verify();
     }
 }
