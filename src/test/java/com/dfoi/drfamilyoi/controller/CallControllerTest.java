@@ -175,6 +175,45 @@ class CallControllerTest {
     }
 
     @Test
+    void unreachableCalleeNamesTheRole() throws Exception {
+        db.expect(once(), requestTo(RPC + "call_start"))
+                .andRespond(withSuccess("{\"call_id\":\"" + CALL + "\",\"session_id\":\"" + SESSION + "\",\"type\":\"VOICE\","
+                        + "\"callee_id\":\"" + PH + "\",\"callee_role\":\"PHARMACIST\",\"callee_token\":null,\"callee_tokens\":[]}",
+                        MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(RPC + "call_end")).andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/consultations/" + SESSION + "/calls").header("Authorization", as(PAT))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"type\":\"VOICE\"}"))
+                .andExpect(status().is(422))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.error").value("callee unreachable PHARMACIST"));
+        db.verify();
+    }
+
+    @Test
+    void busyCalleeIs409WithTheRole() throws Exception {
+        db.expect(once(), requestTo(RPC + "call_start"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"conflict: callee busy PATIENT\"}"));
+        mvc.perform(post("/api/v1/consultations/" + SESSION + "/calls").header("Authorization", as(PH))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"type\":\"VOICE\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.error").value("callee busy PATIENT"));
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void endWithReasonBusyTellsTheOtherSide() throws Exception {
+        db.expect(once(), requestTo(RPC + "call_end"))
+                .andRespond(withSuccess("{\"call_id\":\"" + CALL + "\",\"ended\":true,\"end_tokens\":[\"tok-caller\"]}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/calls/" + CALL + "/end").header("Authorization", as(PH))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"deviceId\":\"device-ph-A1\",\"reason\":\"BUSY\"}"))
+                .andExpect(status().isOk());
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertEquals("BUSY", sent.getValue().data().get("reason"));
+    }
+
+    @Test
     void badIdsNeverReachTheDatabase() throws Exception {
         mvc.perform(post("/api/v1/consultations/nope/calls").header("Authorization", as(PAT))
                 .contentType(MediaType.APPLICATION_JSON).content("{\"type\":\"VOICE\"}")).andExpect(status().isBadRequest());

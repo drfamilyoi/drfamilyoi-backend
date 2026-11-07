@@ -84,7 +84,8 @@ public class CallService {
             // Nobody's phone can ring: close the row now (else the session is blocked for 90 s) and tell the
             // caller instead of letting them wait out the 45 s timeout. No CALL_ENDED: there is no device to tell.
             rpc.call("call_end", args("p_actor", actor, "p_call", callId));
-            throw new HttpError(HttpStatus.UNPROCESSABLE_CONTENT, "callee unreachable");
+            String role = r.path("callee_role").asString("");
+            throw new HttpError(HttpStatus.UNPROCESSABLE_CONTENT, role.isBlank() ? "callee unreachable" : "callee unreachable " + role);
         }
         return joinInfo(callId, r.path("session_id").asString(), callType, actor);
     }
@@ -124,9 +125,14 @@ public class CallService {
      * already told. A device that lost the answer race can't end the winner's call (migration 091).
      */
     public Map<String, Object> end(String actor, String call, String device) {
+        return end(actor, call, device, null);
+    }
+
+    /** DFOI-370: {@code reason = BUSY} when the callee's device dropped the ring because it is in another call. */
+    public Map<String, Object> end(String actor, String call, String device, String reason) {
         String callId = uuid(call, "call id");
         JsonNode r = rpc.call("call_end", withDevice(args("p_actor", actor, "p_call", callId), device));
-        pushEnded(r, callId);
+        pushEnded(r, callId, "BUSY".equals(reason) ? "BUSY" : null);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("callId", r.path("call_id").asString());
         out.put("endedAt", r.path("ended_at").asString(null));
@@ -153,9 +159,15 @@ public class CallService {
      * however the two race (DFOI-306).
      */
     private void pushEnded(JsonNode r, String callId) {
+        pushEnded(r, callId, null);
+    }
+
+    private void pushEnded(JsonNode r, String callId, String reason) {
         if (r == null) return;
+        Map<String, String> data = reason == null ? Map.of("type", ENDED, "callId", callId)
+                : Map.of("type", ENDED, "callId", callId, "reason", reason);
         for (String token : tokens(r, "end_tokens", "other_token")) {
-            push(Notification.dataOnly(token, Map.of("type", ENDED, "callId", callId)), ENDED);
+            push(Notification.dataOnly(token, data), ENDED);
         }
     }
 
