@@ -138,6 +138,43 @@ public class CallService {
         return rpc.call("consultation_calls", args("p_actor", actor, "p_session", uuid(session, "consultation id")));
     }
 
+    /** DFOI-377: the patient's "Gia hạn" — one more plan call, one more period (migration 099). */
+    public JsonNode extend(String actor, String session) {
+        return rpc.call("plan_call_extend", args("p_actor", actor, "p_session", uuid(session, "consultation id")));
+    }
+
+    /**
+     * {@code POST /jobs/plan-calls}, every minute: calls past their plan limit are closed at the limit and both sides
+     * told CALL_ENDED; plan consultations that are over (time used, or idle 2 minutes) are COMPLETED and both sides
+     * told CONSULT_ENDED. Never throws per push.
+     */
+    public Map<String, Object> timeouts() {
+        JsonNode r = rpc.call("claim_plan_call_timeouts", args());
+        int calls = 0, sessions = 0;
+        for (JsonNode c : r.path("endedCalls")) {
+            calls++;
+            for (JsonNode t : c.path("tokens")) {
+                push(Notification.dataOnly(t.asString(""), Map.of("type", ENDED, "callId", c.path("callId").asString())), ENDED);
+            }
+        }
+        for (JsonNode s : r.path("endedSessions")) {
+            sessions++;
+            String id = s.path("sessionId").asString();
+            for (String side : new String[] {"patientTokens", "pharmacistTokens"}) {
+                for (JsonNode t : s.path(side)) {
+                    push(new Notification(t.asString(""), "Phiên tư vấn đã kết thúc", "Đã hết thời gian của lượt gọi.",
+                            Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", id,
+                                    "role", side.startsWith("patient") ? "PATIENT" : "PHARMACIST"),
+                            ConsultationWorkspaceService.CHANNEL), ConsultationWorkspaceService.ENDED);
+                }
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("endedCalls", calls);
+        out.put("endedSessions", sessions);
+        return out;
+    }
+
     /**
      * ZegoCloud's server callback. 401 on a bad signature, before anything is read or written; 2xx for every
      * verified callback, recorded or not (anything else makes ZegoCloud retry). A database failure is a 5xx on
