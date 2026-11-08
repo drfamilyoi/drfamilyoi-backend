@@ -32,7 +32,7 @@ public class PayoutService {
     static final Pattern UUID_TEXT =
             Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
     private static final Pattern MONTH = Pattern.compile("\\d{4}-\\d{2}");
-    private static final List<String> STATUSES = List.of("PROCESSING", "PAID", "FAILED");
+    private static final List<String> STATUSES = List.of("PENDING_APPROVAL", "PROCESSING", "PAID", "FAILED");
     public static final String PAID_TYPE = "PAYOUT_PAID";
     public static final String FAILED_TYPE = "PAYOUT_FAILED";
     private static final String COLUMNS = "id,pharmacist_id,period,gross_vnd,commission_rate,commission_vnd,net_vnd,status,"
@@ -197,6 +197,14 @@ public class PayoutService {
     /** {@code POST /admin/payouts/{id}/retry}: synchronous transfer inside the admin request. */
     public Map<String, Object> retry(String adminId, String id) {
         JsonNode claim = rpc("admin_retry_payout", ConsultationRpc.args("p_admin", adminId,
+                "p_payout", ConsultationRpc.uuid(id, "payout id")));
+        transfer(claim);
+        return detail(id);
+    }
+
+    /** {@code POST /admin/payouts/{id}/approve} (DFOI-379): a PENDING_APPROVAL statement is approved and transferred now. */
+    public Map<String, Object> approve(String adminId, String id) {
+        JsonNode claim = rpc("admin_approve_payout", ConsultationRpc.args("p_admin", adminId,
                 "p_payout", ConsultationRpc.uuid(id, "payout id")));
         transfer(claim);
         return detail(id);
