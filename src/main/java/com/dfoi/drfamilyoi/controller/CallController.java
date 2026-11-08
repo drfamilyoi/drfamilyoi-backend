@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -47,6 +48,11 @@ public class CallController {
     public Map<String, Object> start(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
                                      @RequestBody(required = false) StartBody body) {
         return calls.start(jwt.getSubject(), id, body == null ? null : body.type());
+    }
+
+    @GetMapping("/api/v1/consultations/{id}/calls")
+    public JsonNode log(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return calls.log(jwt.getSubject(), id);
     }
 
     @PostMapping("/api/v1/calls/{callId}/join")

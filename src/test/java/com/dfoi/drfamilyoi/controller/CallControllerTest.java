@@ -96,6 +96,33 @@ class CallControllerTest {
     }
 
     @Test
+    void callLogIsTheDatabasesAnswerForAParticipant() throws Exception {
+        db.expect(once(), requestTo(RPC + "consultation_calls"))
+                .andExpect(jsonPath("$.p_actor").value(PAT))
+                .andExpect(jsonPath("$.p_session").value(SESSION))
+                .andRespond(withSuccess("{\"calls\":[{\"callId\":\"" + CALL + "\",\"type\":\"VIDEO\","
+                        + "\"outcome\":\"COMPLETED\",\"connectedSeconds\":332}],\"totalConnectedSeconds\":332,\"count\":1}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v1/consultations/" + SESSION + "/calls").header("Authorization", as(PAT)))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.totalConnectedSeconds").value(332))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.calls[0].outcome").value("COMPLETED"));
+        db.verify();
+    }
+
+    @Test
+    void callLogOfSomeoneElsesSessionIs403() throws Exception {
+        db.expect(once(), requestTo(RPC + "consultation_calls"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"forbidden: not a participant\"}"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v1/consultations/" + SESSION + "/calls").header("Authorization", as(PAT)))
+                .andExpect(status().isForbidden());
+        db.verify();
+    }
+
+    @Test
     void unauthenticatedIsRefused() throws Exception {
         mvc.perform(post("/api/v1/consultations/" + SESSION + "/calls")).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/v1/calls/" + CALL + "/join")).andExpect(status().isUnauthorized());

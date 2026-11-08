@@ -217,6 +217,12 @@ public class PayoutService {
                 "p_pharmacist", ConsultationRpc.uuid(pharmacistId, "pharmacist id"), "p_amount_vnd", amountVnd, "p_reason", reason));
     }
 
+    /** DFOI-374 AC7: one owner's call quota ledger, newest first (migration 098). */
+    public JsonNode callQuota(String adminId, String ownerId) {
+        return rpc("admin_call_quota_ledger", ConsultationRpc.args("p_admin", adminId,
+                "p_owner", ConsultationRpc.uuid(ownerId, "owner id")));
+    }
+
     /** {@code GET /admin/finance/summary?month=YYYY-MM}. */
     public JsonNode summary(String adminId, String month) {
         return rpc("admin_finance_summary", ConsultationRpc.args("p_admin", adminId, "p_month", month(month).toString()));

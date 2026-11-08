@@ -55,7 +55,8 @@ public class PaymentController {
     public Map<String, Object> checkout(@AuthenticationPrincipal Jwt jwt,
                                         @RequestBody(required = false) Map<String, Object> body,
                                         HttpServletRequest request) {
-        return subscriptions.checkout(jwt.getSubject(), text(body, "package"), text(body, "gateway"), clientIp(request));
+        return subscriptions.checkout(jwt.getSubject(), text(body, "package"), text(body, "gateway"),
+                text(body, "period"), clientIp(request));
     }
 
     @GetMapping("/payments/{id}")

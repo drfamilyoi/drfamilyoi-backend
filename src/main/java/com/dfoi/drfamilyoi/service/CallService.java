@@ -133,6 +133,11 @@ public class CallService {
         return out;
     }
 
+    /** DFOI-367: every call of the session, oldest first, with a server-side outcome (migration 097). */
+    public JsonNode log(String actor, String session) {
+        return rpc.call("consultation_calls", args("p_actor", actor, "p_session", uuid(session, "consultation id")));
+    }
+
     /**
      * ZegoCloud's server callback. 401 on a bad signature, before anything is read or written; 2xx for every
      * verified callback, recorded or not (anything else makes ZegoCloud retry). A database failure is a 5xx on

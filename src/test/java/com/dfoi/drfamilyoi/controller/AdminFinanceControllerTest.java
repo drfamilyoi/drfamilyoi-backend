@@ -61,6 +61,7 @@ class AdminFinanceControllerTest {
     static final String ADMIN = "00000000-0000-0000-0000-0000000000ad";
     static final String PHARM = "00000000-0000-0000-0000-0000000000a1";
     static final String USER = "00000000-0000-0000-0000-00000000000a";
+    static final String OWNER = "00000000-0000-0000-0000-0000000000c1";
     static final String PAYOUT = "22222222-2222-2222-2222-222222222222";
     static final String DB = "https://example.supabase.co/rest/v1";
 
@@ -222,6 +223,19 @@ class AdminFinanceControllerTest {
         mvc.perform(post("/admin/payouts/" + PAYOUT + "/approve").header("Authorization", as(ADMIN)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PAID"));
+     }
+  
+    @Test
+    void adminReadsAnOwnersCallQuotaLedger() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/admin_call_quota_ledger"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_admin").value(ADMIN))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_owner").value(OWNER))
+                .andRespond(withSuccess("{\"ownerId\":\"" + OWNER + "\",\"groupRemaining\":3,\"entries\":[]}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/call-quota/" + OWNER).header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groupRemaining").value(3));
+        mvc.perform(get("/admin/call-quota/" + OWNER).header("Authorization", as(USER))).andExpect(status().isForbidden());
         db.verify();
     }
 

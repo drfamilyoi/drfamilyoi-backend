@@ -150,6 +150,12 @@ public class AdminFinanceController {
         return payouts.summary(jwt.getSubject(), month);
     }
 
+    @GetMapping("/admin/call-quota/{ownerId}")
+    public JsonNode callQuota(@AuthenticationPrincipal Jwt jwt, @PathVariable String ownerId) {
+        admin(jwt);
+        return payouts.callQuota(jwt.getSubject(), ownerId);
+    }
+
     @GetMapping("/admin/fee-change-requests")
     public JsonNode feeChanges(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String status,
                                @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
