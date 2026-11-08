@@ -177,6 +177,7 @@ class PaymentControllerTest {
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_package").value("FAMILY"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_gateway").value("VNPAY"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_charge_vnd").doesNotExist())
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_period").value("MONTHLY"))
                 .andRespond(withSuccess("[{\"id\":\"" + PAYMENT + "\",\"reference\":\"DFOI42\",\"order_code\":42,"
                         + "\"amount\":399999,\"created_at\":\"" + CREATED + "\"}]", MediaType.APPLICATION_JSON));
         when(gateway.checkout(any())).thenReturn(new PaymentGateway.Checkout("https://vnpay/pay?x", null));
@@ -198,8 +199,8 @@ class PaymentControllerTest {
     @Test
     void payosChargesThePriceOverTheTestDivisor() throws Exception {
         when(gateway.code()).thenReturn("PAYOS");
-        db.expect(once(), requestTo(DB + "/subscription_packages?select=price_vnd&code=eq.FAMILY"))
-                .andRespond(withSuccess("[{\"price_vnd\":399999}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/subscription_packages?select=price_vnd,yearly_price_vnd&code=eq.FAMILY"))
+                .andRespond(withSuccess("[{\"price_vnd\":399999,\"yearly_price_vnd\":null}]", MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_charge_vnd").value(3999))
                 .andRespond(withSuccess("[{\"id\":\"" + PAYMENT + "\",\"reference\":\"DFOI42\",\"order_code\":42,"
@@ -209,6 +210,37 @@ class PaymentControllerTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"FAMILY\",\"gateway\":\"PAYOS\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.qrCode").value("0002"));
+        db.verify();
+    }
+
+    @Test
+    void yearlyGoldCheckoutPassesThePeriodAndPayosDividesTheYearlyPrice() throws Exception {
+        when(gateway.code()).thenReturn("PAYOS");
+        db.expect(once(), requestTo(DB + "/subscription_packages?select=price_vnd,yearly_price_vnd&code=eq.GOLD"))
+                .andRespond(withSuccess("[{\"price_vnd\":399000,\"yearly_price_vnd\":3990000}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_package").value("GOLD"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_period").value("YEARLY"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_charge_vnd").value(39900))
+                .andRespond(withSuccess("[{\"id\":\"" + PAYMENT + "\",\"reference\":\"DFOI43\",\"order_code\":43,"
+                        + "\"amount\":39900,\"created_at\":\"" + CREATED + "\"}]", MediaType.APPLICATION_JSON));
+        when(gateway.checkout(any())).thenReturn(new PaymentGateway.Checkout("https://pay.payos.vn/y", "0002"));
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"package\":\"gold\",\"gateway\":\"PAYOS\",\"period\":\"yearly\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.package").value("GOLD"))
+                .andExpect(jsonPath("$.period").value("YEARLY"));
+        db.verify();
+    }
+
+    @Test
+    void anUnknownPeriodIsRefusedBeforeTheDatabase() throws Exception {
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"package\":\"FAMILY\",\"gateway\":\"VNPAY\",\"period\":\"WEEKLY\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("period must be MONTHLY or YEARLY"));
         db.verify();
     }
 
@@ -279,7 +311,7 @@ class PaymentControllerTest {
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
         verify(fcm).send(sent.capture());
         assertEquals("tok-a", sent.getValue().token());
-        assertEquals("Gói Gia đình đã kích hoạt", sent.getValue().title());
+        assertEquals("Gói Gia đình là số 1 đã kích hoạt", sent.getValue().title());
         assertEquals("Thanh toán thành công. Hiệu lực đến 09/11/2026.", sent.getValue().body());
         assertEquals(SubscriptionService.TYPE, sent.getValue().data().get("type"));
         verify(notifications, never()).trySession(any());
@@ -627,11 +659,11 @@ class PaymentControllerTest {
     }
 
     @Test
-    void goldIsNoLongerSold() throws Exception {
+    void anUnknownPackageIsRefusedBeforeTheDatabase() throws Exception {
         mvc.perform(post("/subscriptions/checkout").header("Authorization", signedIn())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"GOLD\",\"gateway\":\"VNPAY\"}"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"PLATINUM\",\"gateway\":\"VNPAY\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("package must be FAMILY"));
+                .andExpect(jsonPath("$.error").value("package must be FAMILY or GOLD"));
         db.verify();
     }
 
