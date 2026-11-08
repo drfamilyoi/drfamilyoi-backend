@@ -27,6 +27,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
@@ -41,6 +42,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 
 /**
@@ -185,6 +187,8 @@ public class AiService {
      * saved — or none, for the plans alone — and every active plan go through
      * find_drugs once, then through the verifier's conflict net with the profile's
      * allergies and chronic conditions. No model call, so it needs no key and costs nothing.
+     * With {@code patientId} the host is adding a drug for a family member, so it is checked
+     * against that member's profile and plans; migration 096 refuses anyone who may not edit them.
      */
     public MedicationCheck checkMedication(Jwt jwt, JsonNode body) {
         // The drugs about to be saved: one from S19 ({"name"}), a whole prescription from S22 ({"names"}, DFOI-343).
@@ -206,12 +210,13 @@ public class AiService {
         }
         for (String n : asked)
             if (n.length() > MAX_DRUG_NAME) throw HttpError.badRequest("name over " + MAX_DRUG_NAME + " characters");
+        String member = patientOf(body);
         try {
             RestClient db = supabase.asUser(jwt);
-            HealthProfile profile = profile(db, jwt);
+            HealthProfile profile = member == null ? profile(db, jwt) : memberProfile(db, member);
             List<CuratedPair> curated = interactions.pairs(db);
             Set<String> names = new LinkedHashSet<>(asked);
-            names.addAll(names(currentPlans(db, jwt)));
+            names.addAll(names(currentPlans(db, member == null ? jwt.getSubject() : member)));
             List<String> checked = List.copyOf(names);
             List<JsonNode> items = new ArrayList<>();
             if (!checked.isEmpty()) findDrugs(db, checked).forEach(items::add);
@@ -219,6 +224,7 @@ public class AiService {
             List<MedicationCheck.Conflict> conflicts = new ArrayList<>(
                     Verifier.conflicts(items, Verifier.allergies(profile), Verifier.conditions(profile), curated));
             conflicts.addAll(Verifier.duplicates(items));
+            if (member != null) conflicts = forMember(conflicts);
             List<MedicationCheck.Conflict> foods = CuratedInteractions.foodNotes(items, null, curated);
             if (!asked.isEmpty()) {
                 // S19/S22 → S23 is about the drugs being saved: the plans' own pairs were shown by S24.
@@ -251,6 +257,10 @@ public class AiService {
             }
             return new MedicationCheck(risk, conflicts, checked, unverified, ingredients,
                     Verifier.unchecked(Verifier.allergies(profile), Verifier.conditions(profile)), foods);
+        } catch (HttpClientErrorException.Forbidden e) {
+            if (member != null) throw new HttpError(HttpStatus.FORBIDDEN, "not allowed to edit this member's medicines");
+            log.error("[ai/medication-check] {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "check unavailable");
         } catch (RuntimeException e) {
             // "No conflict" while blind to the profile or the plans is the one wrong
             // answer here, so every failed read is a 502, never an empty check.
@@ -264,6 +274,32 @@ public class AiService {
      * An actual error is not: checking medication while silently blind to the
      * user's allergies is the one failure worth refusing, so it throws.
      */
+    /** {@code patientId} from the body, or null for the caller. A UUID, since it goes into query strings. */
+    static String patientOf(JsonNode body) {
+        if (body == null || !body.has("patientId")) return null;
+        try {
+            return UUID.fromString(body.get("patientId").asString("")).toString();
+        } catch (IllegalArgumentException e) {
+            throw HttpError.badRequest("patientId must be a uuid");
+        }
+    }
+
+    /** The profile's wording speaks to the patient; here the host is reading it about someone else. */
+    static List<MedicationCheck.Conflict> forMember(List<MedicationCheck.Conflict> conflicts) {
+        return conflicts.stream().map(c -> new MedicationCheck.Conflict(c.type(), c.risk(), c.drugs(), c.about(), c.evidence(),
+                c.message() == null ? null : c.message().replace("Hồ sơ của bạn", "Hồ sơ của người này"), c.source())).toList();
+    }
+
+    /** Only what the check reads. health_profiles RLS is own-row, so this goes through 096's gate. */
+    private HealthProfile memberProfile(RestClient db, String member) {
+        Object medical = db.post()
+                .uri("/rest/v1/rpc/member_medical_data")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("p_member", member))
+                .retrieve().body(Object.class);
+        return new HealthProfile(null, null, null, null, medical);
+    }
+
     private HealthProfile profile(RestClient db, Jwt jwt) {
         List<HealthProfile> rows = db.get()
                 .uri(u -> u.path("/rest/v1/health_profiles")
@@ -328,10 +364,14 @@ public class AiService {
      * times. Empty reads as "unknown" in the prompt, never as "takes nothing".
      */
     private List<CurrentPlan> currentPlans(RestClient db, Jwt jwt) {
+        return currentPlans(db, jwt.getSubject());
+    }
+
+    private List<CurrentPlan> currentPlans(RestClient db, String patient) {
         JsonNode rows = db.get()
                 .uri(u -> u.path("/rest/v1/medication_plans")
                         .queryParam("select", CurrentPlan.SELECT)
-                        .queryParam("patient_id", "eq." + jwt.getSubject())
+                        .queryParam("patient_id", "eq." + patient)
                         .queryParam("status", "eq.ACTIVE")
                         // A finished course stays ACTIVE until someone stops it; it is not taken any more.
                         .queryParam("end_date", "gte." + LocalDate.now(DashboardService.VN_ZONE))
