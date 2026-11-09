@@ -6,6 +6,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,10 +26,12 @@ public class PlanCallController {
         this.plan = plan;
     }
 
-    /** Patient: ask for a pharmacist. */
+    /** Patient: ask for a pharmacist — any on-duty one, or (106) only {@code pharmacistId}. */
     @PostMapping
-    public JsonNode create(@AuthenticationPrincipal Jwt jwt) {
-        return plan.create(jwt.getSubject());
+    public JsonNode create(@AuthenticationPrincipal Jwt jwt,
+                           @RequestBody(required = false) java.util.Map<String, Object> body) {
+        Object pharmacist = body == null ? null : body.get("pharmacistId");
+        return plan.create(jwt.getSubject(), pharmacist instanceof String s ? s : null);
     }
 
     /** Pharmacist: open requests, oldest first, without the ones they rejected. */

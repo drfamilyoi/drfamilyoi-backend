@@ -89,6 +89,7 @@ class PlanCallControllerTest {
     void createPushesEveryOnDutyPharmacistAndNeverReturnsTheirTokens() throws Exception {
         db.expect(once(), requestTo(RPC + "plan_call_create"))
                 .andExpect(jsonPath("$.p_actor").value(PAT))
+                .andExpect(jsonPath("$.p_pharmacist").value(org.hamcrest.Matchers.nullValue()))
                 .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"remainingSeconds\":180,"
                         + "\"existing\":false,\"source\":\"GROUP_QUOTA\",\"pharmacistTokens\":[\"tok-1\",\"tok-2\"]}",
                         MediaType.APPLICATION_JSON));
@@ -104,6 +105,28 @@ class PlanCallControllerTest {
             assertEquals(REQ, n.data().get("requestId"));
             assertEquals("consultation_requests", n.channel());
         }
+    }
+
+    @Test
+    void createForAChosenPharmacistSendsItToTheDatabase() throws Exception {
+        db.expect(once(), requestTo(RPC + "plan_call_create"))
+                .andExpect(jsonPath("$.p_pharmacist").value(PH1))
+                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"pharmacistTokens\":[\"tok\"]}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE).header("Authorization", as(PAT))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"pharmacistId\":\"" + PH1 + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.pharmacistTokens").doesNotExist());
+        db.verify();
+        verify(fcm, times(1)).send(any());
+    }
+
+    @Test
+    void createWithABadPharmacistIdIs400() throws Exception {
+        mvc.perform(post(BASE).header("Authorization", as(PAT))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"pharmacistId\":\"x\"}"))
+                .andExpect(status().isBadRequest());
+        db.verify();
     }
 
     @Test
