@@ -103,18 +103,49 @@ class BookingControllerTest {
         return n.getValue();
     }
 
+    static final String PLAN_RPC = "https://example.supabase.co/rest/v1/rpc/plan_booking_create";
+
     @Test
-    void directCreateIsClosedPaymentComesFirst() throws Exception {
+    void createWithAPlanCallBooksAndPushesThePharmacist() throws Exception {
+        db.expect(once(), requestTo(PLAN_RPC))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_actor").value(USER))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.topic").value("Đau đầu"))
+                .andRespond(withSuccess(ok("{\"booking\":" + booking("REQUESTED")
+                        + ",\"quota\":{\"source\":\"TRIAL\",\"remaining\":1},"
+                        + "\"notify\":{\"token\":\"tok-ph\",\"type\":\"BOOKING_REQUESTED\"}}"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.booking.id").value(BOOKING))
+                .andExpect(jsonPath("$.data.quota.source").value("TRIAL"))
+                .andExpect(jsonPath("$.data.notify").doesNotExist());
+        db.verify();
+        Notification n = pushed();
+        assertEquals("tok-ph", n.token());
+        assertEquals("BOOKING_REQUESTED", n.data().get("type"));
+    }
+
+    @Test
+    void createWithNoCallsLeftIsStill4002() throws Exception {
+        db.expect(once(), requestTo(PLAN_RPC)).andRespond(withSuccess(
+                "{\"code\":4002,\"httpStatus\":403,\"message\":\"payment required\"}", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(4002))
+                .andExpect(jsonPath("$.message").value("payment required"));
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void createRejectsABadBodyWithoutCallingTheDatabase() throws Exception {
         String auth = signedIn();
-        for (String body : new String[]{BODY, "{}"}) {
+        for (String body : new String[]{"{}", "{\"pharmacistId\":\"x\",\"startsAt\":\"2026-10-14T09:30:00+07:00\",\"topic\":\"a\"}"}) {
             mvc.perform(post("/api/v1/bookings").header("Authorization", auth)
                             .contentType(MediaType.APPLICATION_JSON).content(body))
-                    .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.code").value(4002))
-                    .andExpect(jsonPath("$.message").value("payment required"));
+                    .andExpect(status().isBadRequest());
         }
-        db.verify();   // no expectation was set: any call would have failed
-        verify(fcm, never()).send(any());
+        db.verify();
     }
 
     @Test

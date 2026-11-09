@@ -284,7 +284,7 @@ index on open calls per session).
 
 Consultations are prepaid per session (migration 082). Money rules live in Postgres; this server only talks to the gateways.
 
-- `POST /api/v1/consultations/checkout` opens the payment; `POST /api/v1/consultations` and `POST /api/v1/bookings` now answer 403/4002 (no direct creates).
+- `POST /api/v1/consultations/checkout` opens the payment; `POST /api/v1/consultations` answers 403/4002 (no direct create). `POST /api/v1/bookings` books with a trial/plan call (`plan_booking_create`, migration 106, Flutter repo); with none left it answers 403/4002 and the app pays through checkout.
 - Patient pushes (DFOI-331, `SubscriptionService`, channel `payments`): `CONSULTATION_PAID` when a confirm creates the request or booking. It is not sent when the confirm ended in a refund, because the outbox's `PAYMENT_REFUNDED` covers that. `CONSULTATION_PAYMENT_EXPIRED` when reconcile closes an unpaid consultation after 15 minutes. `POST /payments/{id}/cancel` is for the patient who leaves the payment screen: it asks the gateway first, then calls `fail_payment` CANCELLED, which releases the slot hold. Reconcile's late-paid sweep asks again about those as well.
 - `POST /jobs/payments/refunds` (cron `payments-refunds`, `*/5`, `X-Cron-Secret`): refunds + payment pushes. Env `PAYMENTS_SANDBOX_REFUND_FAIL=true` makes every sandbox refund throw, to demo the retry ladder.
 - Admin: `GET /admin/payments?purpose=CONSULTATION[&status=][&escalated=true]`, `POST /admin/payments/{id}/refund-retry`, `GET|PUT /admin/consultation-pricing`, `PUT /admin/pharmacists/{id}/years-experience`, `GET /admin/invoices`.

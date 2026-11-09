@@ -100,6 +100,28 @@ public class BookingService {
         return Map.of("expired", data.path("expired").asInt(0), "notified", notified);
     }
 
+    /** 106: free booking with a trial/plan call; pushes BOOKING_REQUESTED to the pharmacist like a paid one. */
+    public JsonNode createWithQuota(Jwt jwt, String pharmacistId, String startsAt, String topic, String note) {
+        UUID actor = actor(jwt);
+        if (startsAt == null || startsAt.isBlank()) throw invalid("startsAt required");
+        Map<String, Object> args = new HashMap<>();
+        args.put("pharmacistId", uuid(pharmacistId).toString());
+        args.put("startsAt", startsAt);
+        args.put("topic", text(topic, 200, true));
+        args.put("requestNote", text(note, 2000, false));
+        Map<String, Object> body = new HashMap<>();
+        body.put("p_actor", actor);
+        body.put("p_arguments", args);
+        JsonNode data = rpc("plan_booking_create", body);
+        JsonNode notify = data.path("notify");
+        if (data instanceof ObjectNode obj) obj.remove("notify");
+        JsonNode booking = data.path("booking");
+        push(notify.path("token").asString(null), "Yêu cầu đặt lịch mới",
+                booking.path("patientName").asString("Bệnh nhân") + " · " + time(booking.path("startsAt").asString(null)),
+                "BOOKING_REQUESTED", booking.path("id").asString(""));
+        return data;
+    }
+
     /**
      * DFOI-308: a booking is created by {@code confirm_payment} once paid (the direct create is closed);
      * this sends the pharmacist the BOOKING_REQUESTED push the old create sent.
@@ -158,13 +180,17 @@ public class BookingService {
     }
 
     private JsonNode call(String operation, UUID actor, Map<String, Object> args) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("p_operation", operation);
+        body.put("p_actor", actor);
+        body.put("p_arguments", args);
+        return rpc("consultation_booking_api", body);
+    }
+
+    private JsonNode rpc(String function, Map<String, Object> body) {
         JsonNode result;
         try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("p_operation", operation);
-            body.put("p_actor", actor);
-            body.put("p_arguments", args);
-            result = clients.asAdmin().post().uri("/rest/v1/rpc/consultation_booking_api")
+            result = clients.asAdmin().post().uri("/rest/v1/rpc/" + function)
                     .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
         } catch (RuntimeException e) {
             throw new ConsultationFailure(502, 4008, "booking service unavailable");
