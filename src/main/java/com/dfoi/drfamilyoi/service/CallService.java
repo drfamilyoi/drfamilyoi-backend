@@ -178,6 +178,7 @@ public class CallService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("endedCalls", calls);
         out.put("endedSessions", sessions);
+        out.put("expiredRequests", r.path("expiredRequests").asInt(0)); // DFOI-376 (103): quick-match requests past 3 min
         return out;
     }
 
