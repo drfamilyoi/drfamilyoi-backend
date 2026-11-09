@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.AiQuota;
 import com.dfoi.drfamilyoi.ai.CuratedPair;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.InteractionTable;
@@ -59,6 +60,8 @@ class MedicationCheckControllerTest {
 
     @MockitoBean
     JwtDecoder jwtDecoder;
+    @MockitoBean
+    AiQuota quota;
     @MockitoBean
     SupabaseClients supabase;
     @MockitoBean

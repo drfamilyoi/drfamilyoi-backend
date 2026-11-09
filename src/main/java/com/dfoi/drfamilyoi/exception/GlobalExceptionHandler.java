@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @RestControllerAdvice
@@ -33,6 +34,21 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpError.class)
     public ResponseEntity<Map<String, String>> handleHttpError(HttpError ex) {
         return ResponseEntity.status(ex.getStatus()).body(Map.of("error", ex.getMessage()));
+    }
+
+    @ExceptionHandler(AiQuotaExhausted.class)
+    public ResponseEntity<Map<String, Object>> handleAiQuota(AiQuotaExhausted ex) {
+        var r = ex.getReservation();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ex.getMessage());
+        body.put("code", AiQuotaExhausted.CODE);
+        body.put("pool", r.pool());
+        body.put("period", r.period());
+        body.put("limit", r.limit());
+        body.put("resetsAt", r.resetsAt());
+        body.put("plan", r.plan());
+        body.put("upgradeTo", r.upgradeTo());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(body);
     }
 
     // Never log the message of these: it can quote the body, which is health data.
