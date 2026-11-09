@@ -118,7 +118,37 @@ class PlanCallControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.pharmacistTokens").doesNotExist());
         db.verify();
-        verify(fcm, times(1)).send(any());
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm, times(1)).send(sent.capture());
+        Notification n = sent.getValue();
+        assertEquals("Yêu cầu gọi theo gói", n.title());
+        assertEquals("Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.", n.body());
+        assertEquals("consultation_requests", n.channel());
+        assertEquals(PlanCallService.REQUEST, n.data().get("type"));
+        assertEquals(REQ, n.data().get("requestId"));
+    }
+
+    @Test
+    void createWithAnEmptyBodyBroadcastsWithANullPharmacist() throws Exception {
+        db.expect(once(), requestTo(RPC + "plan_call_create"))
+                .andExpect(jsonPath("$.p_pharmacist").value(org.hamcrest.Matchers.nullValue()))
+                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"pharmacistTokens\":[\"tok\"]}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE).header("Authorization", as(PAT)).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk());
+        db.verify();
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertEquals("Có người cần tư vấn ngay. Nhận trước khi hết 3 phút.", sent.getValue().body());
+    }
+
+    @Test
+    void createWithANonStringPharmacistIdIs400() throws Exception {
+        for (String body : new String[]{"{\"pharmacistId\":5}", "{\"pharmacistId\":true}", "{\"pharmacistId\":{}}"}) {
+            mvc.perform(post(BASE).header("Authorization", as(PAT)).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        db.verify();
     }
 
     @Test

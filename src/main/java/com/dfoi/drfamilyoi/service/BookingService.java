@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/** DFOI-232 scheduled consultation bookings. All rules live in the {@code consultation_booking_api} RPC (068). */
+/** DFOI-232 scheduled consultation bookings. Rules live in the {@code consultation_booking_api} RPC (068) and, for free bookings with a trial/plan call, {@code plan_booking_create} (106). */
 @Service
 public class BookingService {
     private static final Logger log = LoggerFactory.getLogger(BookingService.class);
@@ -103,10 +103,9 @@ public class BookingService {
     /** 106: free booking with a trial/plan call; pushes BOOKING_REQUESTED to the pharmacist like a paid one. */
     public JsonNode createWithQuota(Jwt jwt, String pharmacistId, String startsAt, String topic, String note) {
         UUID actor = actor(jwt);
-        if (startsAt == null || startsAt.isBlank()) throw invalid("startsAt required");
         Map<String, Object> args = new HashMap<>();
         args.put("pharmacistId", uuid(pharmacistId).toString());
-        args.put("startsAt", startsAt);
+        args.put("startsAt", instant(startsAt));
         args.put("topic", text(topic, 200, true));
         args.put("requestNote", text(note, 2000, false));
         Map<String, Object> body = new HashMap<>();
@@ -116,20 +115,22 @@ public class BookingService {
         JsonNode notify = data.path("notify");
         if (data instanceof ObjectNode obj) obj.remove("notify");
         JsonNode booking = data.path("booking");
-        push(notify.path("token").asString(null), "Yêu cầu đặt lịch mới",
-                booking.path("patientName").asString("Bệnh nhân") + " · " + time(booking.path("startsAt").asString(null)),
-                "BOOKING_REQUESTED", booking.path("id").asString(""));
+        pushRequested(notify.path("token").asString(null), booking.path("patientName").asString("Bệnh nhân"),
+                booking.path("startsAt").asString(null), booking.path("id").asString(""));
         return data;
     }
 
     /**
-     * DFOI-308: a booking is created by {@code confirm_payment} once paid (the direct create is closed);
-     * this sends the pharmacist the BOOKING_REQUESTED push the old create sent.
+     * DFOI-308: a paid booking is created by {@code confirm_payment} (free ones by {@link #createWithQuota});
+     * this sends the pharmacist the BOOKING_REQUESTED push.
      */
     public void notifyRequested(JsonNode notify, String bookingId) {
-        push(notify.path("token").asString(null), "Yêu cầu đặt lịch mới",
-                notify.path("patientName").asString("Bệnh nhân") + " · " + time(notify.path("startsAt").asString(null)),
-                "BOOKING_REQUESTED", bookingId);
+        pushRequested(notify.path("token").asString(null), notify.path("patientName").asString("Bệnh nhân"),
+                notify.path("startsAt").asString(null), bookingId);
+    }
+
+    private void pushRequested(String token, String patientName, String startsAt, String bookingId) {
+        push(token, "Yêu cầu đặt lịch mới", patientName + " · " + time(startsAt), "BOOKING_REQUESTED", bookingId);
     }
 
     /** Sends the push described by {@code notify} (best effort) and returns the data without it. */
@@ -200,6 +201,11 @@ public class BookingService {
         if (code != 0) throw new ConsultationFailure(result.path("httpStatus").asInt(502), code,
                 result.path("message").asString("booking request failed"));
         return result.path("data");
+    }
+
+    private static String instant(String value) {
+        try { return OffsetDateTime.parse(value).toInstant().toString(); }
+        catch (DateTimeParseException | NullPointerException e) { throw invalid("invalid startsAt"); }
     }
 
     private static UUID actor(Jwt jwt) {

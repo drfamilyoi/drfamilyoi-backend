@@ -72,6 +72,9 @@ public class BookingController {
     }
 
     private static String str(Map<String, Object> body, String key) {
-        return body != null && body.get(key) instanceof String s ? s : null;
+        Object v = body == null ? null : body.get(key);
+        if (v == null) return null;
+        if (v instanceof String s) return s;
+        throw new com.dfoi.drfamilyoi.consultation.ConsultationFailure(400, 4001, "invalid " + key);
     }
 }
