@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.AiQuota;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.InteractionTable;
 import com.dfoi.drfamilyoi.ai.SpendCap;
@@ -50,6 +51,8 @@ class AiPrescriptionOcrTest {
 
     @MockitoBean
     JwtDecoder jwtDecoder;
+    @MockitoBean
+    AiQuota quota;
     @MockitoBean
     SupabaseClients supabase;
     @MockitoBean
