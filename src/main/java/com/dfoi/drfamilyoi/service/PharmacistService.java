@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.common.LicenceRules;
 import com.dfoi.drfamilyoi.dto.request.PharmacistApplicationForm;
 import com.dfoi.drfamilyoi.dto.request.ReviewApplicationRequest;
 import com.dfoi.drfamilyoi.dto.response.PharmacistSession;
@@ -43,10 +44,6 @@ public class PharmacistService {
     private static final Logger log = LoggerFactory.getLogger(PharmacistService.class);
     private static final Pattern UUID = Pattern.compile(
             "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", Pattern.CASE_INSENSITIVE);
-    /** Same pattern as {@code isValidLicenceNumber} in the app's rules.dart. Loose on purpose: Admin reads the scan. */
-    private static final Pattern LICENCE = Pattern.compile(
-            "^[0-9]{2,5}\\s*-\\s*[0-9]{3,6}\\s*/\\s*[A-Za-zÀ-ỹ]{2,10}(-CCHN)?$",
-            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern BANK_BIN = Pattern.compile("^[0-9]{6}$");
     private static final Pattern ACCOUNT = Pattern.compile("^[0-9A-Za-z]{4,19}$");
     private static final ParameterizedTypeReference<List<Map<String, Object>>> ROWS = new ParameterizedTypeReference<>() {};
@@ -55,6 +52,8 @@ public class PharmacistService {
     private static final String UNIQUE_VIOLATION = "23505";
     static final String DOCS_BUCKET = "pharmacist-docs";
     static final String ALREADY_APPLIED = "An application already exists for this account";
+    static final String LICENCE_NUMBER_INVALID =
+            "licenceNumber is not a valid licence number (e.g. 257/CCHN-D-SYT-TV or 16/HNA-CCHND)";
     private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     /** Vietnamese letters to ASCII, as {@code _fold} in rules.dart. */
@@ -167,13 +166,14 @@ public class PharmacistService {
         // Step 1 · practice details
         if (isBlank(f.certificateName())) throw HttpError.badRequest("certificateName is required");
         if (!isValidLicenceNumber(f.licenceNumber())) {
-            throw HttpError.badRequest("licenceNumber is not a valid licence number");
+            throw HttpError.badRequest(LICENCE_NUMBER_INVALID);
         }
         List<String> specialties = f.specialties() == null ? List.of()
                 : f.specialties().stream().filter(s -> !isBlank(s)).map(String::trim).toList();
         if (specialties.isEmpty()) throw HttpError.badRequest("at least one specialty is required");
-        Integer licenceYear = wholeNumber(f.licenceYear(), 1950, Year.now().getValue() + 1,
-                "licenceYear must be a year");
+        LocalDate licenceIssuedOn = licenceIssuedOn(f.licenceIssuedOn(), LocalDate.now(VN_ZONE));
+        // licence_year (deprecated) chỉ còn được suy ra từ ngày cấp, không nhận từ client.
+        Integer licenceYear = licenceIssuedOn.getYear();
         Integer years = wholeNumber(f.yearsExperience(), 0, 80, "yearsExperience must be a whole number of years");
         Integer fee = wholeNumber(f.proposedFeeVnd(), 50000, Integer.MAX_VALUE,
                 "proposedFeeVnd phải từ 50000 và chia hết cho 1000");
@@ -237,8 +237,9 @@ public class PharmacistService {
             row.put("user_id", uid);
             row.put("status", "PENDING");
             row.put("certificate_name", f.certificateName().trim());
-            row.put("licence_number", f.licenceNumber().trim());
+            row.put("licence_number", LicenceRules.normalizeLicenceNumber(f.licenceNumber()));
             row.put("licence_issuer", trimOrNull(f.licenceIssuer()));
+            row.put("licence_issued_on", licenceIssuedOn.toString());
             row.put("licence_year", licenceYear);
             row.put("specialties", specialties);
             row.put("workplace", trimOrNull(f.workplace()));
@@ -366,7 +367,26 @@ public class PharmacistService {
     }
 
     static boolean isValidLicenceNumber(String raw) {
-        return raw != null && LICENCE.matcher(raw.trim()).matches();
+        return LicenceRules.isValidLicenceNumber(raw);
+    }
+
+    /**
+     * Ngày cấp CCHN: bắt buộc, {@code yyyy-MM-dd}, trong [1990-01-01, hôm nay giờ VN].
+     * Khớp CHECK {@code licence_issued_on} trong docs/sql/07_licence_issued_on.sql.
+     */
+    static LocalDate licenceIssuedOn(String raw, LocalDate todayVn) {
+        if (isBlank(raw)) throw HttpError.badRequest("licenceIssuedOn is required (yyyy-MM-dd)");
+        LocalDate d;
+        try {
+            d = LocalDate.parse(raw.trim());
+        } catch (DateTimeParseException e) {
+            throw HttpError.badRequest("licenceIssuedOn must be a date in yyyy-MM-dd format");
+        }
+        if (d.isAfter(todayVn)) throw HttpError.badRequest("licenceIssuedOn cannot be in the future");
+        if (d.isBefore(LicenceRules.MIN_ISSUED_ON)) {
+            throw HttpError.badRequest("licenceIssuedOn cannot be before 1990-01-01");
+        }
+        return d;
     }
 
     // -------------------------------------------------------------------------
@@ -414,10 +434,10 @@ public class PharmacistService {
 
     public List<Map<String, Object>> getApplications(String status){
         try{
-            return supabase.asAdmin().get()
+            List<Map<String, Object>> rows = supabase.asAdmin().get()
                     .uri(u -> {
                         u.path("rest/v1/pharmacist_applications");
-                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_year,certificate_path,id_document_paths,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
+                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_issued_on,licence_year,certificate_path,id_document_paths,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
                         if(status != null && !status.isBlank()){
                             u.queryParam("status", "eq." + status.toUpperCase());
                         }
@@ -427,6 +447,16 @@ public class PharmacistService {
                     .accept(MediaType.APPLICATION_JSON)
                     .retrieve()
                     .body(ROWS);
+            if (rows == null) return List.of();
+            List<Map<String, Object>> out = new ArrayList<>(rows.size());
+            for (Map<String, Object> raw : rows) {
+                Map<String, Object> row = new LinkedHashMap<>(raw);
+                // licence_year (deprecated): suy ra từ licence_issued_on khi có; đơn cũ (ngày cấp null) giữ năm đã lưu.
+                Integer year = yearOf(row.get("licence_issued_on"));
+                if (year != null) row.put("licence_year", year);
+                out.add(row);
+            }
+            return out;
         }
         catch(PostgrestException e){
             log.error("[pharmacist/getApplications] Lỗi gọi DB: {}", e.getMessage());
@@ -470,8 +500,8 @@ public class PharmacistService {
         try {
             List<Map<String, Object>> list = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
-                            // Lấy trạng thái suspend, ngày hết hạn và join lấy thông tin từ users
-                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,specialties,workplace,years_experience,consultation_fee_vnd,licence_expires_on,is_clinical_reviewer,created_at,users(full_name,email,phone,avatar_url)")
+                            // Lấy trạng thái suspend, ngày cấp CCHN và join lấy thông tin từ users (CCHN không có hạn)
+                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,licence_issued_on,specialties,workplace,years_experience,consultation_fee_vnd,is_clinical_reviewer,created_at,users(full_name,email,phone,avatar_url)")
                             .queryParam("order", "created_at.desc")
                             .build())
                     .accept(org.springframework.http.MediaType.APPLICATION_JSON)
@@ -484,7 +514,6 @@ public class PharmacistService {
             int online = 0;
             int suspended = 0;
             double totalExp = 0;
-            LocalDate today = LocalDate.now(VN_ZONE);
             List<Map<String, Object>> outList = new ArrayList<>(total);
 
             for (Map<String, Object> raw : list) {
@@ -499,7 +528,6 @@ public class PharmacistService {
                     try { totalExp += Double.parseDouble(s); } catch (NumberFormatException ignored) {}
                 }
 
-                row.put("licence_expired", isExpired(row.get("licence_expires_on"), today));
                 row.put("is_clinical_reviewer", Boolean.TRUE.equals(row.get("is_clinical_reviewer")));
                 outList.add(row);
             }
@@ -558,7 +586,8 @@ public class PharmacistService {
     }
 
     /**
-     * Kích hoạt lại Dược sĩ (kèm tự động duyệt CCHN mới & cập nhật licence_expires_on)
+     * Kích hoạt lại Dược sĩ (kèm tự động duyệt CCHN mới & đồng bộ số/nơi cấp/ngày cấp CCHN vào profile).
+     * CCHN không có hạn nên không còn ghi licence_expires_on.
      */
     public Map<String, String> activatePharmacist(String pharmacistId, Map<String, Object> body) {
         if (pharmacistId == null || !UUID.matcher(pharmacistId).matches()) {
@@ -570,16 +599,7 @@ public class PharmacistService {
             profileUpdate.put("suspended", false);
             profileUpdate.put("suspension_reason", null);
 
-            // 1. Kiểm tra xem body có truyền trực tiếp licence_expires_on không
-            Object customExpiresOn = body != null ? body.get("licence_expires_on") : null;
-            if (customExpiresOn == null && body != null) {
-                customExpiresOn = body.get("expires_on");
-            }
-            if (customExpiresOn != null && !customExpiresOn.toString().isBlank()) {
-                profileUpdate.put("licence_expires_on", customExpiresOn.toString().trim());
-            }
-
-            // 2. Tìm và duyệt CCHN mới nhất từ bảng pharmacist_credentials
+            // 1. Tìm và duyệt CCHN mới nhất từ bảng pharmacist_credentials
             String targetCredId = body != null && body.get("credential_id") instanceof String cid && !cid.isBlank() ? cid : null;
             Map<String, Object> targetCred = null;
 
@@ -612,7 +632,7 @@ public class PharmacistService {
                 if (unverifiedList != null && !unverifiedList.isEmpty()) {
                     targetCred = unverifiedList.get(0);
                 } else {
-                    // Nếu không có bản ghi verified=false, tìm CCHN mới nhất có expires_on
+                    // Nếu không có bản ghi verified=false, lấy CCHN mới nhất
                     List<Map<String, Object>> latestList = supabase.asAdmin().get()
                             .uri(u -> u.path("/rest/v1/pharmacist_credentials")
                                     .queryParam("user_id", "eq." + pharmacistId)
@@ -629,7 +649,7 @@ public class PharmacistService {
                 }
             }
 
-            // 3. Phê duyệt credential và đồng bộ ngày hết hạn sang profile
+            // 2. Phê duyệt credential và đồng bộ thông tin CCHN sang profile
             if (targetCredId != null) {
                 // Nếu chỉ định credential_id cụ thể -> duyệt bản ghi đó
                 supabase.asAdmin().patch()
@@ -653,15 +673,14 @@ public class PharmacistService {
                         .toBodilessEntity();
             }
 
-            // Đồng bộ thông tin CCHN mới nhất vào profile
-            if (targetCred != null) {
-                Object credExpiresOn = targetCred.get("expires_on");
+            // Đồng bộ thông tin CCHN mới nhất vào profile (chỉ khi credential đó là CCHN)
+            if (targetCred != null && LicenceRules.CCHN_KIND.equals(targetCred.get("kind"))) {
+                Object credIssuedOn = targetCred.get("issued_on");
                 Object credRef = targetCred.get("reference");
                 Object credIssuer = targetCred.get("issuer");
 
-                // Nếu profile chưa có licence_expires_on từ body thì lấy từ CCHN này
-                if (!profileUpdate.containsKey("licence_expires_on") && credExpiresOn != null && !credExpiresOn.toString().isBlank()) {
-                    profileUpdate.put("licence_expires_on", credExpiresOn.toString().trim());
+                if (credIssuedOn != null && !credIssuedOn.toString().isBlank()) {
+                    profileUpdate.put("licence_issued_on", credIssuedOn.toString().trim());
                 }
                 // Đồng bộ số CCHN và nơi cấp nếu có
                 if (credRef != null && !credRef.toString().isBlank()) {
@@ -672,7 +691,7 @@ public class PharmacistService {
                 }
             }
 
-            // 4. Cập nhật profile (suspended = false, licence_expires_on mới, suspension_reason = null)
+            // 3. Cập nhật profile (suspended = false, suspension_reason = null, thông tin CCHN mới)
             supabase.asAdmin().patch()
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
                             .queryParam("user_id", "eq." + pharmacistId)
@@ -737,18 +756,22 @@ public class PharmacistService {
                     .retrieve()
                     .body(ROWS);
 
-            // 3. Gắn cờ expired
+            // 3. Gắn cờ expired (chỉ cho credential không phải CCHN; CCHN không có hạn)
             Map<String, Object> detail = new HashMap<>(rows.get(0));
             LocalDate today = LocalDate.now(VN_ZONE);
 
-            detail.put("licence_expired", isExpired(detail.get("licence_expires_on"), today));
+            // select=* vẫn trả cột cũ licence_expires_on cho tới khi cột bị drop: không đưa ra ngoài.
+            // TODO: bỏ dòng remove này khi đã drop pharmacist_profiles.licence_expires_on.
+            detail.remove("licence_expires_on");
+            detail.putIfAbsent("licence_issued_on", null);
             detail.put("is_clinical_reviewer", Boolean.TRUE.equals(detail.get("is_clinical_reviewer")));
 
             List<Map<String, Object>> credsOut = new ArrayList<>();
             if (creds != null) {
                 for (Map<String, Object> item : creds) {
                     Map<String, Object> c = new HashMap<>(item);
-                    c.put("expired", isExpired(c.get("expires_on"), today));
+                    boolean cchn = LicenceRules.CCHN_KIND.equals(c.get("kind"));
+                    c.put("expired", !cchn && isExpired(c.get("expires_on"), today));
                     credsOut.add(c);
                 }
             }
@@ -758,6 +781,18 @@ public class PharmacistService {
         } catch (PostgrestException e) {
             log.error("[pharmacist/getPharmacistDetail] Lỗi DB: {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể lấy chi tiết dược sĩ");
+        }
+    }
+
+    /** Năm của một cột date (yyyy-MM-dd...), {@code null} nếu thiếu hoặc không đọc được. */
+    private static Integer yearOf(Object date) {
+        if (date == null) return null;
+        String s = date.toString();
+        if (s.length() < 10) return null;
+        try {
+            return LocalDate.parse(s.substring(0, 10)).getYear();
+        } catch (DateTimeParseException e) {
+            return null;
         }
     }
 

@@ -25,6 +25,8 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,6 +69,8 @@ class PharmacistControllerTest {
     static final String DB = "https://example.supabase.co";
     static final byte[] JPEG = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x00, 0x10};
     static final byte[] PNG = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A};
+    static final String LICENCE_INVALID =
+            "licenceNumber is not a valid licence number (e.g. 257/CCHN-D-SYT-TV or 16/HNA-CCHND)";
 
     @Autowired
     MockMvc mvc;
@@ -96,8 +100,8 @@ class PharmacistControllerTest {
         SupabaseClients real = new SupabaseClients(
                 new SupabaseProperties(DB, "sb_publishable_test", "sb_secret_test"),
                 builder, JsonMapper.builder().build());
-        when(supabase.asUser(any())).thenAnswer(inv -> real.asUser(inv.getArgument(0)));
-        when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
+        org.mockito.Mockito.doAnswer(inv -> real.asUser(inv.getArgument(0))).when(supabase).asUser(any());
+        org.mockito.Mockito.doAnswer(inv -> real.asAdmin()).when(supabase).asAdmin();
         return server;
     }
 
@@ -203,9 +207,9 @@ class PharmacistControllerTest {
     private static Map<String, String[]> validParams() {
         Map<String, String[]> p = new LinkedHashMap<>();
         p.put("certificateName", new String[]{"DS. Trần Minh Khoa"});
-        p.put("licenceNumber", new String[]{"04-1198/HCM-CCHN"});
+        p.put("licenceNumber", new String[]{"257/CCHN-D-SYT-TV"});
         p.put("licenceIssuer", new String[]{"Sở Y tế TP.HCM"});
-        p.put("licenceYear", new String[]{"2019"});
+        p.put("licenceIssuedOn", new String[]{"2019-05-20"});
         p.put("specialties", new String[]{"Dược lâm sàng", "Nhi"});
         p.put("workplace", new String[]{"Nhà thuốc An Khang"});
         p.put("yearsExperience", new String[]{"6"});
@@ -244,11 +248,15 @@ class PharmacistControllerTest {
         String auth = signedIn();
         Map<String, Consumer<Map<String, String[]>>> paramCases = new LinkedHashMap<>();
         paramCases.put("certificateName is required", p -> p.remove("certificateName"));
-        paramCases.put("licenceNumber is not a valid licence number", p -> p.put("licenceNumber", new String[]{"1198"}));
+        paramCases.put(LICENCE_INVALID, p -> p.put("licenceNumber", new String[]{"1198"}));
         paramCases.put("at least one specialty is required", p -> p.remove("specialties"));
         paramCases.put("yearsExperience must be a whole number of years", p -> p.put("yearsExperience", new String[]{"6.5"}));
         paramCases.put("proposedFeeVnd phải từ 50000 và chia hết cho 1000", p -> p.put("proposedFeeVnd", new String[]{"49000"}));
-        paramCases.put("licenceYear must be a year", p -> p.put("licenceYear", new String[]{"19"}));
+        paramCases.put("licenceIssuedOn is required (yyyy-MM-dd)", p -> p.remove("licenceIssuedOn"));
+        paramCases.put("licenceIssuedOn must be a date in yyyy-MM-dd format", p -> p.put("licenceIssuedOn", new String[]{"20/05/2019"}));
+        paramCases.put("licenceIssuedOn cannot be in the future", p -> p.put("licenceIssuedOn",
+                new String[]{LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(1).toString()}));
+        paramCases.put("licenceIssuedOn cannot be before 1990-01-01", p -> p.put("licenceIssuedOn", new String[]{"1989-12-31"}));
         paramCases.put("termsVersion is required", p -> p.remove("termsVersion"));
         paramCases.put("bankBin must be a 6-digit NAPAS BIN", p -> p.put("bankBin", new String[]{"97043"}));
         paramCases.put("bankName is required", p -> p.remove("bankName"));
@@ -297,6 +305,51 @@ class PharmacistControllerTest {
 
     @Test
     void applicationUploadsEveryFileUnderTheApplicantThenFilesThePendingRow() throws Exception {
+        submitsWithLicence("257/CCHN-D-SYT-TV", "257/CCHN-D-SYT-TV");
+    }
+
+    @Test
+    void applicationAcceptsBothLicenceFormatsWithSpacesAndLowerCase() throws Exception {
+        submitsWithLicence("0897/CCHN-D-SYT-HB", "0897/CCHN-D-SYT-HB");
+        submitsWithLicence("16/HNA-CCHND", "16/HNA-CCHND");
+        submitsWithLicence(" 257 / cchn-d-syt-tv ", "257/CCHN-D-SYT-TV");
+        submitsWithLicence("16 / hna-cchnd", "16/HNA-CCHND");
+    }
+
+    @Test
+    void applicationRefusesWrongLicenceNumbersBeforeTouchingSupabase() throws Exception {
+        String auth = signedIn();
+        for (String bad : List.of("04-1198/HCM-CCHN", "257/CCHN-D-SGD-TV", "16/HNA-CCHN", "1234567/HNA-CCHND")) {
+            Map<String, String[]> params = validParams();
+            params.put("licenceNumber", new String[]{bad});
+            mvc.perform(application(params, validFiles()).header("Authorization", auth))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value(LICENCE_INVALID));
+        }
+        verifyNoInteractions(supabase);
+    }
+
+    @Test
+    void applicationIgnoresALicenceYearSentByTheClient() throws Exception {
+        MockRestServiceServer server = supabaseServer();
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.POST))
+                // Suy ra từ licenceIssuedOn, không lấy từ licenceYear của client.
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.licence_year").value(2019))
+                .andRespond(withSuccess("{\"id\":\"app-1\",\"status\":\"PENDING\"}", MediaType.APPLICATION_JSON));
+        Map<String, String[]> params = validParams();
+        params.put("licenceYear", new String[]{"2005"});
+        mvc.perform(application(params, validFiles()).header("Authorization", signedIn()))
+                .andExpect(status().isCreated());
+        server.verify();
+    }
+
+    private void submitsWithLicence(String input, String stored) throws Exception {
         MockRestServiceServer server = supabaseServer();
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.GET))
@@ -315,6 +368,8 @@ class PharmacistControllerTest {
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.proposed_fee_vnd").value(50000))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.account_number").value("0071000412345"))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.bank_bin").value("970436"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.licence_number").value(stored))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.licence_issued_on").value("2019-05-20"))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.licence_year").value(2019))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.specialties.length()").value(2))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.certificate_path").value(startsWith(ME + "/cchn-")))
@@ -325,9 +380,82 @@ class PharmacistControllerTest {
         List<MockMultipartFile> files = validFiles();
         files.add(new MockMultipartFile("extraCertificateFiles", "cc.pdf", "application/pdf",
                 "%PDF-1.7".getBytes(StandardCharsets.US_ASCII)));
-        mvc.perform(application(validParams(), files).header("Authorization", signedIn()))
+        Map<String, String[]> params = validParams();
+        params.put("licenceNumber", new String[]{input});
+        mvc.perform(application(params, files).header("Authorization", signedIn()))
                 .andExpect(status().isCreated())
                 .andExpect(content().json("{\"applicationId\":\"app-1\",\"status\":\"PENDING\"}", true));
+        server.verify();
+    }
+
+    // -------------------------------------------------------------------------
+    // Chi tiết dược sĩ: CCHN không có hạn
+
+    @Test
+    void pharmacistDetailHasIssuedOnAndOnlyNonCchnCredentialsCanExpire() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(requestTo(containsString("user_id=eq." + ME)))
+                .andRespond(withSuccess("""
+                        [{"user_id":"%s","licence_number":"257/CCHN-D-SYT-TV","licence_issued_on":"2019-05-20",
+                          "licence_expires_on":"2020-01-01","is_clinical_reviewer":null,
+                          "users":{"id":"%s","full_name":"A"},"pharmacist_applications":[]}]""".formatted(ME, ME),
+                        MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_credentials")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(requestTo(containsString("user_id=eq." + ME)))
+                .andRespond(withSuccess("""
+                        [{"id":"c1","kind":"CCHN","reference":"257/CCHN-D-SYT-TV","issued_on":"2019-05-20","expires_on":"2020-01-01","verified":true},
+                         {"id":"c2","kind":"CME","title":"CME 2024","issued_on":"2024-01-01","expires_on":"2025-01-01","verified":true},
+                         {"id":"c3","kind":"CME","title":"CME 2026","issued_on":"2026-01-01","expires_on":"2099-01-01","verified":true}]""",
+                        MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/pharmacists/" + ME).header("Authorization", signedInAsAdmin()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.licence_expired").doesNotExist())
+                .andExpect(jsonPath("$.licence_expires_on").doesNotExist())
+                .andExpect(jsonPath("$.licence_issued_on").value("2019-05-20"))
+                .andExpect(jsonPath("$.licence_number").value("257/CCHN-D-SYT-TV"))
+                .andExpect(jsonPath("$.is_clinical_reviewer").value(false))
+                .andExpect(jsonPath("$.pharmacist_credentials[0].kind").value("CCHN"))
+                .andExpect(jsonPath("$.pharmacist_credentials[0].expired").value(false))
+                .andExpect(jsonPath("$.pharmacist_credentials[0].issued_on").value("2019-05-20"))
+                .andExpect(jsonPath("$.pharmacist_credentials[1].expired").value(true))
+                .andExpect(jsonPath("$.pharmacist_credentials[2].expired").value(false));
+        server.verify();
+    }
+
+    @Test
+    void pharmacistDetailForAnOldProfileReturnsANullIssuedOn() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andRespond(withSuccess("[{\"user_id\":\"" + ME + "\",\"licence_number\":\"16/HNA-CCHND\"}]",
+                        MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_credentials")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/pharmacists/" + ME).header("Authorization", signedInAsAdmin()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.licence_issued_on").isEmpty())
+                .andExpect(jsonPath("$.licence_expired").doesNotExist());
+        server.verify();
+    }
+
+    @Test
+    void pharmacistListNoLongerReadsLicenceExpiresOn() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(requestTo(containsString("licence_issued_on")))
+                .andExpect(requestTo(org.hamcrest.Matchers.not(containsString("licence_expires_on"))))
+                .andRespond(withSuccess("[{\"user_id\":\"" + ME + "\",\"licence_issued_on\":\"2019-05-20\",\"on_duty\":true}]",
+                        MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/pharmacists").header("Authorization", signedInAsAdmin()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].licence_issued_on").value("2019-05-20"))
+                .andExpect(jsonPath("$.data[0].licence_expired").doesNotExist());
         server.verify();
     }
 
