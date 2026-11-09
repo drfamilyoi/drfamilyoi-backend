@@ -7,6 +7,7 @@ import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
+import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.service.CallService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
@@ -75,6 +76,8 @@ class CallControllerTest {
     SupabaseClients supabase;
     @MockitoBean
     FcmClient fcm;
+    @MockitoBean
+    ReminderJob jobs;
 
     MockRestServiceServer db;
 
@@ -87,6 +90,7 @@ class CallControllerTest {
                 builder, JsonMapper.builder().build());
         when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
         when(fcm.send(any())).thenReturn(true);
+        when(jobs.cronAuthorised(any())).thenAnswer(inv -> "s3cret".equals(inv.getArgument(0)));
     }
 
     private String as(String uid) {
@@ -109,6 +113,36 @@ class CallControllerTest {
                 .andExpect(MockMvcResultMatchers.jsonPath("$.totalConnectedSeconds").value(332))
                 .andExpect(MockMvcResultMatchers.jsonPath("$.calls[0].outcome").value("COMPLETED"));
         db.verify();
+    }
+
+    @Test
+    void extendIsTheDatabasesAnswer() throws Exception {
+        db.expect(once(), requestTo(RPC + "plan_call_extend"))
+                .andExpect(jsonPath("$.p_actor").value(PAT))
+                .andExpect(jsonPath("$.p_session").value(SESSION))
+                .andRespond(withSuccess("{\"calls\":[],\"count\":0,\"totalConnectedSeconds\":0,"
+                        + "\"plan\":{\"units\":2,\"limitSeconds\":600,\"usedSeconds\":250,\"canExtend\":false}}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/consultations/" + SESSION + "/extend").header("Authorization", as(PAT)))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.plan.limitSeconds").value(600));
+        db.verify();
+    }
+
+    @Test
+    void planCallJobNeedsTheCronSecretAndPushesEndedCallsAndSessions() throws Exception {
+        mvc.perform(post("/jobs/plan-calls")).andExpect(status().isUnauthorized());
+        db.expect(once(), requestTo(RPC + "claim_plan_call_timeouts"))
+                .andRespond(withSuccess("{\"endedCalls\":[{\"callId\":\"" + CALL + "\",\"sessionId\":\"" + SESSION
+                        + "\",\"tokens\":[\"tok-a\",\"tok-b\"]}],\"endedSessions\":[{\"sessionId\":\"" + SESSION
+                        + "\",\"patientTokens\":[\"tok-a\"],\"pharmacistTokens\":[\"tok-b\"]}]}", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/jobs/plan-calls").header("X-Cron-Secret", "s3cret"))
+                .andExpect(status().isOk());
+        db.verify();
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm, org.mockito.Mockito.times(4)).send(sent.capture());
+        assertTrue(sent.getAllValues().stream().anyMatch(n -> "CALL_ENDED".equals(n.data().get("type"))));
+        assertTrue(sent.getAllValues().stream().anyMatch(n -> "CONSULT_ENDED".equals(n.data().get("type"))));
     }
 
     @Test

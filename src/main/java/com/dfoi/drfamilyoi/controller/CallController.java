@@ -1,5 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.jobs.JobRun;
+import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.service.CallService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
@@ -10,6 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.core.JacksonException;
@@ -37,10 +40,12 @@ public class CallController {
 
     private final CallService calls;
     private final ObjectMapper json;
+    private final ReminderJob jobs;
 
-    public CallController(CallService calls, ObjectMapper json) {
+    public CallController(CallService calls, ObjectMapper json, ReminderJob jobs) {
         this.calls = calls;
         this.json = json;
+        this.jobs = jobs;
     }
 
     @PostMapping("/api/v1/consultations/{id}/calls")
@@ -53,6 +58,20 @@ public class CallController {
     @GetMapping("/api/v1/consultations/{id}/calls")
     public JsonNode log(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
         return calls.log(jwt.getSubject(), id);
+    }
+
+    @PostMapping("/api/v1/consultations/{id}/extend")
+    public JsonNode extend(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return calls.extend(jwt.getSubject(), id);
+    }
+
+    /** DFOI-377: pg_cron every minute. Unauthenticated in SecurityConfig like the other /jobs/*. */
+    @PostMapping("/jobs/plan-calls")
+    public ResponseEntity<?> planCalls(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
+        if (!jobs.cronAuthorised(secret)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        }
+        return ResponseEntity.ok(JobRun.run("plan-calls", calls::timeouts));
     }
 
     @PostMapping("/api/v1/calls/{callId}/join")
