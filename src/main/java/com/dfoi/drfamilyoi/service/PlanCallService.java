@@ -1,0 +1,102 @@
+package com.dfoi.drfamilyoi.service;
+
+import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
+import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Notification;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.Map;
+
+import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
+import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.uuid;
+
+/**
+ * DFOI-376: quick match on plan quota (migration 103, Flutter repo). It only creates a consultation: the patient
+ * asks, every on-duty pharmacist sees it at once, the first to accept becomes the session's pharmacist. After that
+ * it is an ordinary plan consultation (098/099 count it).
+ *
+ * Every rule is in the database: the source order (trial → own plan → host's pot), one open request per patient,
+ * the 3-minute wait, FIFO, per-pharmacist rejects, and "first accept wins" under a row lock. Reject, cancel and
+ * expiry never touch the quota ledger. Push is best effort; the waiting screen and p15 poll.
+ */
+@Service
+public class PlanCallService {
+
+    private static final Logger log = LoggerFactory.getLogger(PlanCallService.class);
+    /** To every on-duty pharmacist; tapping it opens p15. */
+    public static final String REQUEST = "PLAN_CALL_REQUEST";
+    /** To the patient once a pharmacist has accepted; tapping it opens the consultation chat. */
+    public static final String ACCEPTED = "PLAN_CALL_ACCEPTED";
+
+    private final ConsultationRpc rpc;
+    private final FcmClient fcm;
+
+    public PlanCallService(ConsultationRpc rpc, FcmClient fcm) {
+        this.rpc = rpc;
+        this.fcm = fcm;
+    }
+
+    /** 200 with the open request (an already open one comes back with {@code existing: true}); 409 with no calls left. */
+    public JsonNode create(String actor) {
+        JsonNode r = rpc.call("plan_call_create", args("p_actor", actor));
+        String id = r.path("id").asString("");
+        for (JsonNode t : r.path("pharmacistTokens")) {
+            push(new Notification(t.asString(""), "Yêu cầu gọi theo gói", "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút.",
+                    Map.of("type", REQUEST, "requestId", id), ConsultationNotificationService.CHANNEL), REQUEST);
+        }
+        return strip(r, "pharmacistTokens");
+    }
+
+    public JsonNode detail(String actor, String request) {
+        return rpc.call("plan_call_detail", args("p_actor", actor, "p_request", uuid(request, "request id")));
+    }
+
+    public JsonNode cancel(String actor, String request) {
+        return rpc.call("plan_call_cancel", args("p_actor", actor, "p_request", uuid(request, "request id")));
+    }
+
+    public JsonNode pending(String actor, int limit) {
+        if (limit < 1 || limit > 100) throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("limit must be between 1 and 100");
+        return rpc.call("plan_call_pending", args("p_actor", actor, "p_limit", limit));
+    }
+
+    /**
+     * {@code accepted: true} + {@code sessionId}: this pharmacist won. 409 "already taken": someone else was first.
+     * {@code accepted: false, reason: NO_QUOTA}: the patient ran out meanwhile; the request is closed.
+     */
+    public JsonNode accept(String actor, String request) {
+        JsonNode r = rpc.call("plan_call_accept", args("p_actor", actor, "p_request", uuid(request, "request id")));
+        if (r.path("accepted").asBoolean(false)) {
+            String session = r.path("sessionId").asString("");
+            for (JsonNode t : r.path("patientTokens")) {
+                push(new Notification(t.asString(""), "Đã có dược sĩ nhận", "Mở phiên tư vấn để bắt đầu.",
+                        Map.of("type", ACCEPTED, "requestId", request, "sessionId", session, "role", "PATIENT"),
+                        ConsultationNotificationService.CHANNEL), ACCEPTED);
+            }
+        }
+        return strip(r, "patientTokens");
+    }
+
+    public JsonNode reject(String actor, String request) {
+        return rpc.call("plan_call_reject", args("p_actor", actor, "p_request", uuid(request, "request id")));
+    }
+
+    /** Tokens are for this service only; the app never sees another person's device tokens. */
+    private static JsonNode strip(JsonNode r, String field) {
+        if (r instanceof ObjectNode o) o.remove(field);
+        return r;
+    }
+
+    private void push(Notification n, String type) {
+        if (n.token().isBlank()) return;
+        try {
+            fcm.send(n);
+        } catch (RuntimeException e) {
+            log.warn("[plan-call/push] {} {}", type, e.getClass().getSimpleName());
+        }
+    }
+}

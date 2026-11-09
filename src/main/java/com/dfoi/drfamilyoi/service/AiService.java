@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.ai.AgentLoop;
+import com.dfoi.drfamilyoi.ai.AiQuota;
 import com.dfoi.drfamilyoi.ai.AiProperties;
 import com.dfoi.drfamilyoi.ai.CuratedInteractions;
 import com.dfoi.drfamilyoi.ai.CuratedPair;
@@ -18,6 +19,7 @@ import com.dfoi.drfamilyoi.dto.request.ChatMessage;
 import com.dfoi.drfamilyoi.dto.response.AiReply;
 import com.dfoi.drfamilyoi.dto.response.MedicationCheck;
 import com.dfoi.drfamilyoi.dto.response.PrescriptionOcr;
+import com.dfoi.drfamilyoi.exception.AiQuotaExhausted;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -44,6 +46,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Backs {@code POST /ai/chat} — the assistant behind S28, which holds the metered
@@ -76,6 +79,7 @@ public class AiService {
     private final GeminiClient gemini;
     private final ObjectMapper json;
     private final InteractionTable interactions;
+    private final AiQuota quota;
 
     // ponytail: per-instance cache, refreshed hourly — a new monograph reaches the
     // verifier's name scan within the hour. Two requests racing a refresh both fetch;
@@ -84,13 +88,14 @@ public class AiService {
     private volatile long knownAt;
 
     public AiService(AiProperties props, SupabaseClients supabase, SpendCap cap, GeminiClient gemini, ObjectMapper json,
-                     InteractionTable interactions) {
+                     InteractionTable interactions, AiQuota quota) {
         this.props = props;
         this.supabase = supabase;
         this.cap = cap;
         this.gemini = gemini;
         this.json = json;
         this.interactions = interactions;
+        this.quota = quota;
     }
 
     public AiReply chat(Jwt jwt, JsonNode body) {
@@ -101,6 +106,34 @@ public class AiService {
         List<ChatMessage> messages = ChatMessage.parse(body);
         if (cap.overQuota(jwt.getSubject())) throw new HttpError(HttpStatus.TOO_MANY_REQUESTS, "too many requests");
 
+        return metered(jwt.getSubject(), () -> answer(jwt, messages));
+    }
+
+    /**
+     * DFOI-318: one message of the caller's plan is reserved before {@code answer} runs (so before
+     * Gemini), and given back if it fails — only an answered message counts. Used up → 429
+     * {@link AiQuotaExhausted} and {@code answer} never runs. Every chat call goes through here:
+     * S28, schedule drafts, S27 and "Giải thích thêm" all post to {@code /ai/chat}.
+     */
+    AiReply metered(String userId, Supplier<AiReply> answer) {
+        AiQuota.Reservation q;
+        try {
+            q = quota.reserve(userId);
+        } catch (RuntimeException e) {
+            // Fail closed: without the counter there is no limit, and the limit is the point.
+            log.error("[ai/quota] reserve failed: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "assistant unavailable");
+        }
+        if (!q.allowed()) throw new AiQuotaExhausted(q);
+        try {
+            return answer.get();
+        } catch (RuntimeException e) {
+            quota.giveBack(q.usageId());
+            throw e;
+        }
+    }
+
+    private AiReply answer(Jwt jwt, List<ChatMessage> messages) {
         try {
             RestClient db = supabase.asUser(jwt);
             HealthProfile profile = profile(db, jwt);

@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.ai.AiProperties;
+import com.dfoi.drfamilyoi.ai.AiQuota;
 import com.dfoi.drfamilyoi.service.AiService;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.InteractionTable;
@@ -36,6 +37,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -65,6 +68,8 @@ class AiControllerTest {
     @MockitoBean
     JwtDecoder jwtDecoder;
     @MockitoBean
+    AiQuota quota;
+    @MockitoBean
     SupabaseClients supabase;
     @MockitoBean
     GeminiClient gemini;
@@ -77,6 +82,49 @@ class AiControllerTest {
     @BeforeEach
     void forgetMonographNames() {
         ReflectionTestUtils.setField(ai, "knownNames", null);
+    }
+
+    static final AiQuota.Reservation ALLOWED =
+            new AiQuota.Reservation(true, "u-1", "OWN", "DAY", 15, 14, "2026-11-10T00:00:00+07:00", "FAMILY", "GOLD");
+
+    /** Every message has quota unless a test says otherwise (DFOI-318). */
+    @BeforeEach
+    void quotaLeft() {
+        when(quota.reserve(anyString())).thenReturn(ALLOWED);
+    }
+
+    @Test
+    void usedUpQuotaIs429WithTheResetTimeAndPlanAndNeverReachesGemini() throws Exception {
+        when(quota.reserve(anyString())).thenReturn(new AiQuota.Reservation(false, null, "FREE", "WEEK", 5, 0,
+                "2026-11-16T14:32:00+07:00", "FREE", "FAMILY"));
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("quota-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(content().json("{\"error\":\"ai quota exhausted\",\"code\":\"AI_QUOTA_EXHAUSTED\","
+                        + "\"pool\":\"FREE\",\"period\":\"WEEK\",\"limit\":5,\"resetsAt\":\"2026-11-16T14:32:00+07:00\","
+                        + "\"plan\":\"FREE\",\"upgradeTo\":\"FAMILY\"}", true));
+        verifyNoInteractions(gemini, supabase);
+    }
+
+    @Test
+    void aFailedAnswerGivesTheMessageBack() throws Exception {
+        MockRestServiceServer server = postgrest();
+        readsBeforeTheLoop(server, "[]");   // Gemini is a bare mock: the loop fails → 502
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("back-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isBadGateway());
+        verify(quota).giveBack("u-1");
+    }
+
+    @Test
+    void quotaServiceDownIsA502AndNoGeminiCall() throws Exception {
+        when(quota.reserve(anyString())).thenThrow(new IllegalStateException("PGRST202 ai_quota_reserve not found"));
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("down-" + System.nanoTime()))
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isBadGateway())
+                .andExpect(content().json("{\"error\":\"assistant unavailable\"}", true));
+        verifyNoInteractions(gemini);
+        verify(quota, never()).giveBack(any());
     }
 
     private String signedIn(String uid) {
