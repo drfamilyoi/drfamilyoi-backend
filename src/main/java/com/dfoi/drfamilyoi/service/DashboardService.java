@@ -819,22 +819,25 @@ public class DashboardService {
                 }
         ));
 
-        // 4. Dược sĩ có pharmacist_profiles.licence_expires_on < hôm nay (giờ VN), chưa suspended
+        // 4. Chứng chỉ KHÔNG phải CCHN (CME, ...) đã quá hạn: pharmacist_credentials.expires_on < hôm nay (giờ VN).
+        // CCHN không có ngày hết hạn nên không bao giờ nằm trong nhóm này; không còn đọc
+        // pharmacist_profiles.licence_expires_on. Giữ type EXPIRED_LICENCES và vị trí để frontend không đổi.
         groups.add(fetchAttentionGroup(
                 "EXPIRED_LICENCES",
-                "pharmacist_profiles",
-                "user_id,licence_number,licence_expires_on,created_at",
+                "pharmacist_credentials",
+                "id,user_id,kind,title,expires_on,created_at",
                 Map.of(
-                        "suspended", "eq.false",
-                        "licence_expires_on", "lt." + todayVn
+                        "kind", "neq.CCHN",
+                        "expires_on", "lt." + todayVn
                 ),
-                "created_at.desc",
+                "expires_on.desc",
                 row -> {
                     String id = str(row.get("user_id"));
-                    String licence = str(row.get("licence_number"));
-                    String expiresOn = str(row.get("licence_expires_on"));
-                    String label = (licence != null ? "CCHN " + licence : "Dược sĩ")
-                            + (expiresOn != null ? " (hết hạn " + expiresOn + ")" : " (hết hạn CCHN)");
+                    String kind = str(row.get("kind"));
+                    String title = str(row.get("title"));
+                    String expiresOn = str(row.get("expires_on"));
+                    String name = title != null ? title : (kind != null ? kind : "Chứng chỉ");
+                    String label = name + (expiresOn != null ? " (hết hạn " + expiresOn + ")" : " (đã hết hạn)");
                     return attentionItem(id, label, str(row.get("created_at")));
                 }
         ));

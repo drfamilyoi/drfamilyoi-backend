@@ -362,13 +362,16 @@ class DashboardControllerTest {
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/reports?")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
+        // EXPIRED_LICENCES giờ đếm chứng chỉ KHÔNG phải CCHN đã quá hạn, không đọc licence_expires_on.
         db.expect(requestTo(org.hamcrest.Matchers.allOf(
-                        org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_profiles?"),
-                        org.hamcrest.Matchers.containsString("licence_expires_on=lt.2026-10-10"))))
+                        org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_credentials?"),
+                        org.hamcrest.Matchers.containsString("kind=neq.CCHN"),
+                        org.hamcrest.Matchers.containsString("expires_on=lt.2026-10-10"),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("licence_expires_on")))))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("""
                         [
-                          {"user_id":"p1","licence_number":"99/HN-CCHN","licence_expires_on":"2026-10-01","created_at":"2026-01-01T00:00:00Z"}
+                          {"id":"c1","user_id":"p1","kind":"CME","title":"CME 2025","expires_on":"2026-10-01","created_at":"2026-01-01T00:00:00Z"}
                         ]
                         """, MediaType.APPLICATION_JSON).header("Content-Range", "0-0/1"));
 
@@ -382,7 +385,8 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.needsAttention[1].type", is("FEE_CHANGE_REQUESTS")))
                 .andExpect(jsonPath("$.needsAttention[4].type", is("EXPIRED_LICENCES")))
                 .andExpect(jsonPath("$.needsAttention[4].count", is(1)))
-                .andExpect(jsonPath("$.needsAttention[4].items[0].id", is("p1")));
+                .andExpect(jsonPath("$.needsAttention[4].items[0].id", is("p1")))
+                .andExpect(jsonPath("$.needsAttention[4].items[0].label", is("CME 2025 (hết hạn 2026-10-01)")));
         db.verify();
     }
 
@@ -721,8 +725,10 @@ class DashboardControllerTest {
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.allOf(
-                        org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_profiles?"),
-                        org.hamcrest.Matchers.containsString("licence_expires_on=lt." + todayIso))))
+                        org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_credentials?"),
+                        org.hamcrest.Matchers.containsString("kind=neq.CCHN"),
+                        org.hamcrest.Matchers.containsString("expires_on=lt." + todayIso),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("licence_expires_on")))))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
     }

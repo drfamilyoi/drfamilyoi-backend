@@ -14,7 +14,8 @@ public record PharmacistApplicationForm(
         String certificateName,
         String licenceNumber,
         String licenceIssuer,
-        String licenceYear,
+        /** Ngày cấp CCHN, {@code yyyy-MM-dd}, bắt buộc. licence_year được suy ra từ đây, không nhận từ client. */
+        String licenceIssuedOn,
         List<String> specialties,
         String workplace,
         String yearsExperience,

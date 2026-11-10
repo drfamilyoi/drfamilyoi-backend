@@ -1,10 +1,12 @@
 package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.common.LicenceRules;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,14 +42,57 @@ class PharmacistServiceTest {
     }
 
     @Test
-    void licenceNumberUsesTheAppsPattern() {
-        assertTrue(PharmacistService.isValidLicenceNumber("04-1198/HCM-CCHN"));
-        assertTrue(PharmacistService.isValidLicenceNumber(" 0412 - 001198 / Hà Nội "
-                .replace("Hà Nội", "HaNoi")));
-        assertTrue(PharmacistService.isValidLicenceNumber("04-1198/hcm"));
+    void licenceNumberAcceptsBothCchnFormats() {
+        // Mẫu mới (SYT/BYT) và mẫu cũ (<tỉnh>-CCHND).
+        assertTrue(PharmacistService.isValidLicenceNumber("257/CCHN-D-SYT-TV"));
+        assertTrue(PharmacistService.isValidLicenceNumber("0897/CCHN-D-SYT-HB"));
+        assertTrue(PharmacistService.isValidLicenceNumber("12/CCHN-D-BYT-HN"));
+        assertTrue(PharmacistService.isValidLicenceNumber("16/HNA-CCHND"));
+        assertTrue(PharmacistService.isValidLicenceNumber("1234/ĐNA-CCHND"));
+        // Khoảng trắng bị bỏ, không phân biệt hoa thường.
+        assertTrue(PharmacistService.isValidLicenceNumber(" 257 / cchn-d-syt-tv "));
+        assertTrue(PharmacistService.isValidLicenceNumber("16 / hna - cchnd"));
+        assertTrue(PharmacistService.isValidLicenceNumber("1234/đna-cchnd"));
+    }
+
+    @Test
+    void licenceNumberRefusesOtherShapes() {
         assertFalse(PharmacistService.isValidLicenceNumber("1198"));
+        assertFalse(PharmacistService.isValidLicenceNumber("04-1198/HCM-CCHN"));
+        assertFalse(PharmacistService.isValidLicenceNumber("1234567/CCHN-D-SYT-TV"));
+        assertFalse(PharmacistService.isValidLicenceNumber("257/CCHN-D-SGD-TV"));
+        assertFalse(PharmacistService.isValidLicenceNumber("257/CCHN-D-SYT-TVHCM"));
+        assertFalse(PharmacistService.isValidLicenceNumber("16/H-CCHND"));
+        assertFalse(PharmacistService.isValidLicenceNumber("16/HNA-CCHN"));
         assertFalse(PharmacistService.isValidLicenceNumber(""));
+        assertFalse(PharmacistService.isValidLicenceNumber("   "));
         assertFalse(PharmacistService.isValidLicenceNumber(null));
+    }
+
+    @Test
+    void licenceNumberIsStoredWithoutSpacesInUpperCase() {
+        assertEquals("257/CCHN-D-SYT-TV", LicenceRules.normalizeLicenceNumber(" 257 / cchn-d-syt-tv "));
+        assertEquals("16/ĐNA-CCHND", LicenceRules.normalizeLicenceNumber("16/đna-cchnd"));
+    }
+
+    @Test
+    void licenceIssuedOnMustBeAPastDateFrom1990() {
+        LocalDate today = LocalDate.of(2026, 11, 9);
+        assertEquals(LocalDate.of(2019, 5, 20), PharmacistService.licenceIssuedOn("2019-05-20", today));
+        assertEquals(today, PharmacistService.licenceIssuedOn("2026-11-09", today));
+        assertEquals(LocalDate.of(1990, 1, 1), PharmacistService.licenceIssuedOn(" 1990-01-01 ", today));
+
+        for (var c : new String[][]{
+                {null, "licenceIssuedOn is required (yyyy-MM-dd)"},
+                {"  ", "licenceIssuedOn is required (yyyy-MM-dd)"},
+                {"20/05/2019", "licenceIssuedOn must be a date in yyyy-MM-dd format"},
+                {"2019-02-30", "licenceIssuedOn must be a date in yyyy-MM-dd format"},
+                {"2026-11-10", "licenceIssuedOn cannot be in the future"},
+                {"1989-12-31", "licenceIssuedOn cannot be before 1990-01-01"}}) {
+            HttpError e = assertThrows(HttpError.class, () -> PharmacistService.licenceIssuedOn(c[0], today));
+            assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+            assertEquals(c[1], e.getMessage());
+        }
     }
 
     @Test
