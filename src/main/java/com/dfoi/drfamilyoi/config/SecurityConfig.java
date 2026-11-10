@@ -46,7 +46,8 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
-                                           org.springframework.beans.factory.ObjectProvider<com.dfoi.drfamilyoi.service.UserManagementService> userManagement) throws Exception {
+                                           org.springframework.beans.factory.ObjectProvider<com.dfoi.drfamilyoi.service.UserManagementService> userManagement,
+                                           org.springframework.beans.factory.ObjectProvider<com.dfoi.drfamilyoi.supabase.SupabaseClients> supabase) throws Exception {
         AuthenticationEntryPoint unauthorized = SecurityConfig::unauthorized;
         http
                 .csrf(csrf -> csrf.disable())
@@ -76,6 +77,8 @@ public class SecurityConfig {
         // Not a bean on purpose: a Filter bean is pulled into every @WebMvcTest slice and would also be
         // registered a second time as a servlet filter. It lives only inside this chain, after the JWT check.
         http.addFilterAfter(new BannedUserFilter(userManagement),
+                org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter.class);
+        http.addFilterAfter(RevokedSessionFilter.gotrue(supabase),
                 org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter.class);
 
         return http.build();
