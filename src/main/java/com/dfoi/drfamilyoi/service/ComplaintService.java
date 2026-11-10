@@ -6,6 +6,7 @@ import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -29,10 +30,17 @@ public class ComplaintService {
 
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
+    private final PharmacistFlagService flagService;
 
     public ComplaintService(ConsultationRpc rpc, FcmClient fcm) {
+        this(rpc, fcm, null);
+    }
+
+    @Autowired
+    public ComplaintService(ConsultationRpc rpc, FcmClient fcm, @Autowired(required = false) PharmacistFlagService flagService) {
         this.rpc = rpc;
         this.fcm = fcm;
+        this.flagService = flagService;
     }
 
     public JsonNode submit(String actor, String topic, String reason, String session, List<String> messageIds) {
@@ -78,6 +86,10 @@ public class ComplaintService {
             } catch (RuntimeException e) {
                 log.warn("[reports/push] {}", e.getClass().getSimpleName());
             }
+        }
+        if (flagService != null && ("RESOLVED".equalsIgnoreCase(status) || "RESOLVED".equalsIgnoreCase(r.path("status").asString("")))) {
+            String resolvedReportId = !r.path("id").asString("").isBlank() ? r.path("id").asString("") : report;
+            flagService.onReportResolved(resolvedReportId);
         }
         return r;
     }

@@ -91,9 +91,36 @@ public class PharmacistController {
 
     // phan lay ra list pharmacist va suspend + activate
     @GetMapping("/admin/pharmacists")
-    public Map<String, Object> getPharmacists(@AuthenticationPrincipal Jwt jwt) {
+    public Map<String, Object> getPharmacists(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(required = false) String flagStatus) {
         checkAdminRole(jwt);
-        return pharmacists.getPharmacistProfiles();
+        return pharmacists.getPharmacistProfiles(flagStatus);
+    }
+
+    // xem chi tiet co canh bao khieu nai lap lai cua duoc si
+    @GetMapping("/admin/pharmacists/{id}/flag")
+    public Map<String, Object> getPharmacistFlag(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id) {
+        checkAdminRole(jwt);
+        return pharmacists.getPharmacistFlagDetail(id);
+    }
+
+    // bo qua co canh bao khieu nai lap lai (dismiss)
+    @PostMapping("/admin/pharmacists/{id}/flag/dismiss")
+    public Map<String, Object> dismissPharmacistFlag(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id,
+            @RequestBody(required = false) Map<String, Object> body) {
+        checkAdminRole(jwt);
+        String reason = null;
+        if (body != null && body.get("reason") instanceof String s) {
+            reason = s;
+        } else if (body != null && body.get("reason") != null) {
+            reason = body.get("reason").toString();
+        }
+        return pharmacists.dismissPharmacistFlag(jwt.getSubject(), id, reason);
     }
 
     // xem chi tiet ho so mot duoc si
