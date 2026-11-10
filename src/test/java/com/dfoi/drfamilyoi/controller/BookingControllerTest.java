@@ -103,18 +103,86 @@ class BookingControllerTest {
         return n.getValue();
     }
 
+    static final String PLAN_RPC = "https://example.supabase.co/rest/v1/rpc/plan_booking_create";
+
     @Test
-    void directCreateIsClosedPaymentComesFirst() throws Exception {
+    void createWithAPlanCallBooksAndPushesThePharmacist() throws Exception {
+        db.expect(once(), requestTo(PLAN_RPC))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_actor").value(USER))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.topic").value("Đau đầu"))
+                .andRespond(withSuccess(ok("{\"booking\":" + booking("REQUESTED")
+                        + ",\"quota\":{\"source\":\"TRIAL\",\"remaining\":1},"
+                        + "\"notify\":{\"token\":\"tok-ph\",\"type\":\"BOOKING_REQUESTED\"}}"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.booking.id").value(BOOKING))
+                .andExpect(jsonPath("$.data.quota.source").value("TRIAL"))
+                .andExpect(jsonPath("$.data.notify").doesNotExist());
+        db.verify();
+        Notification n = pushed();
+        assertEquals("tok-ph", n.token());
+        assertEquals("Yêu cầu đặt lịch mới", n.title());
+        assertEquals("An · 09:30 14/10", n.body());
+        assertEquals("bookings", n.channel());
+        assertEquals("BOOKING_REQUESTED", n.data().get("type"));
+        assertEquals(BOOKING, n.data().get("bookingId"));
+    }
+
+    @Test
+    void createWithABlankNotifyTokenRecordsInboxOnly() throws Exception {
+        db.expect(once(), requestTo(PLAN_RPC)).andRespond(withSuccess(ok("{\"booking\":" + booking("REQUESTED")
+                + ",\"notify\":{\"token\":\"\",\"type\":\"BOOKING_REQUESTED\"}}"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY)).andExpect(status().isCreated());
+        verify(inbox).record(any(), any(), anyString(), anyString(), any());
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void createRejectsInvalidFieldsWithoutCallingTheDatabase() throws Exception {
         String auth = signedIn();
-        for (String body : new String[]{BODY, "{}"}) {
+        String when = "2026-10-14T09:30:00+07:00";
+        String head = "{\"pharmacistId\":\"" + PHARMACIST + "\",\"startsAt\":\"" + when + "\"";
+        String[] bodies = {
+                head.replace(when, "tomorrow") + ",\"topic\":\"a\"}",
+                head + ",\"topic\":\"  \"}",
+                head + ",\"topic\":\"" + "a".repeat(201) + "\"}",
+                head + ",\"topic\":\"a\",\"requestNote\":\"" + "a".repeat(2001) + "\"}",
+                head + ",\"topic\":5}",
+                head + ",\"topic\":\"a\",\"requestNote\":true}",
+                head.replace("\"" + PHARMACIST + "\"", "7") + ",\"topic\":\"a\"}",
+                head.replace("\"" + when + "\"", "7") + ",\"topic\":\"a\"}",
+        };
+        for (String body : bodies) {
             mvc.perform(post("/api/v1/bookings").header("Authorization", auth)
                             .contentType(MediaType.APPLICATION_JSON).content(body))
-                    .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.code").value(4002))
-                    .andExpect(jsonPath("$.message").value("payment required"));
+                    .andExpect(status().isBadRequest());
         }
-        db.verify();   // no expectation was set: any call would have failed
+        db.verify();
+    }
+
+    @Test
+    void createWithNoCallsLeftIsStill4002() throws Exception {
+        db.expect(once(), requestTo(PLAN_RPC)).andRespond(withSuccess(
+                "{\"code\":4002,\"httpStatus\":403,\"message\":\"payment required\"}", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(4002))
+                .andExpect(jsonPath("$.message").value("payment required"));
         verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void createRejectsABadBodyWithoutCallingTheDatabase() throws Exception {
+        String auth = signedIn();
+        for (String body : new String[]{"{}", "{\"pharmacistId\":\"x\",\"startsAt\":\"2026-10-14T09:30:00+07:00\",\"topic\":\"a\"}"}) {
+            mvc.perform(post("/api/v1/bookings").header("Authorization", auth)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        db.verify();
     }
 
     @Test

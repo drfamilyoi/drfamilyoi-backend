@@ -40,12 +40,16 @@ public class PlanCallService {
         this.fcm = fcm;
     }
 
-    /** 200 with the open request (an already open one comes back with {@code existing: true}); 409 with no calls left. */
-    public JsonNode create(String actor) {
-        JsonNode r = rpc.call("plan_call_create", args("p_actor", actor));
+    /** 200 with the open request (an already open one comes back with {@code existing: true}); 409 with no calls left
+     *  or (106) when the chosen pharmacist is not on duty. */
+    public JsonNode create(String actor, String pharmacist) {
+        JsonNode r = rpc.call("plan_call_create", args("p_actor", actor,
+                "p_pharmacist", pharmacist == null ? null : uuid(pharmacist, "pharmacist id")));
         String id = r.path("id").asString("");
         for (JsonNode t : r.path("pharmacistTokens")) {
-            push(new Notification(t.asString(""), "Yêu cầu gọi theo gói", "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút.",
+            push(new Notification(t.asString(""), "Yêu cầu gọi theo gói",
+                    pharmacist == null ? "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút."
+                                       : "Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.",
                     Map.of("type", REQUEST, "requestId", id), ConsultationNotificationService.CHANNEL), REQUEST);
         }
         return strip(r, "pharmacistTokens");

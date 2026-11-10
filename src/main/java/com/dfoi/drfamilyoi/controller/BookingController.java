@@ -1,7 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.common.ApiResponse;
-import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.service.BookingService;
@@ -28,12 +27,14 @@ public class BookingController {
     }
 
     /**
-     * DFOI-308 (D4): closed. A booking is created by {@code confirm_payment} once its checkout
-     * ({@code POST /api/v1/consultations/checkout} with {@code startsAt}) is paid.
+     * 106: books with a trial/plan call (the database holds one unit until the session or a refusal). With none left
+     * the database answers 403/4002 and the app pays through {@code POST /api/v1/consultations/checkout}.
      */
     @PostMapping("/api/v1/bookings")
-    public ApiResponse create() {
-        throw new ConsultationFailure(403, 4002, "payment required");
+    public ResponseEntity<ApiResponse> create(@AuthenticationPrincipal Jwt jwt,
+                                              @RequestBody(required = false) Map<String, Object> body) {
+        return ResponseEntity.status(201).body(ApiResponse.of(0, "OK", bookings.createWithQuota(jwt,
+                str(body, "pharmacistId"), str(body, "startsAt"), str(body, "topic"), str(body, "requestNote"))));
     }
 
     @GetMapping("/api/v1/bookings")
@@ -71,6 +72,9 @@ public class BookingController {
     }
 
     private static String str(Map<String, Object> body, String key) {
-        return body != null && body.get(key) instanceof String s ? s : null;
+        Object v = body == null ? null : body.get(key);
+        if (v == null) return null;
+        if (v instanceof String s) return s;
+        throw new com.dfoi.drfamilyoi.consultation.ConsultationFailure(400, 4001, "invalid " + key);
     }
 }
