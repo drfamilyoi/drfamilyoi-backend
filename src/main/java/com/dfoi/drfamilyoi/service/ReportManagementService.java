@@ -29,9 +29,18 @@ public class ReportManagementService {
     private static final Set<String> SORTABLE = Set.of("created_at", "updated_at", "status", "topic", "priority", "reference", "id");
 
     private final SupabaseClients supabase;
+    private final PharmacistFlagService flagService;
 
     public ReportManagementService(SupabaseClients supabase) {
+        this(supabase, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ReportManagementService(
+            SupabaseClients supabase,
+            @org.springframework.beans.factory.annotation.Autowired(required = false) PharmacistFlagService flagService) {
         this.supabase = supabase;
+        this.flagService = flagService;
     }
 
     /**
@@ -162,6 +171,8 @@ public class ReportManagementService {
                 pagedReports = filtered.subList(fromIndex, toIndex);
             }
 
+            enrichPharmacistFlags(pagedReports);
+
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("stats", stats);
             response.put("reports", pagedReports);
@@ -208,6 +219,7 @@ public class ReportManagementService {
 
             // 1. Kiểm tra và bổ sung thông tin dược sĩ nếu phiên tư vấn có pharmacist_id mà chưa join được
             ensurePharmacistInfo(detail);
+            enrichPharmacistFlags(List.of(detail));
 
             // 2. Tìm kiếm các giao dịch thanh toán liên quan (theo session_id và theo reporter_id)
             List<Map<String, Object>> relatedPayments = findRelatedPayments(detail);
@@ -343,6 +355,51 @@ public class ReportManagementService {
                 }
             }
         }
+    }
+
+    private void enrichPharmacistFlags(List<Map<String, Object>> reports) {
+        if (reports == null || reports.isEmpty()) {
+            return;
+        }
+        Set<String> pharmacistIds = new LinkedHashSet<>();
+        for (Map<String, Object> r : reports) {
+            String pid = extractPharmacistId(r);
+            if (pid != null && UUID_PATTERN.matcher(pid).matches()) {
+                pharmacistIds.add(pid);
+            }
+        }
+        Set<String> flaggedIds = (flagService != null && !pharmacistIds.isEmpty())
+                ? flagService.getFlaggedPharmacistIds(pharmacistIds)
+                : Collections.emptySet();
+
+        for (Map<String, Object> r : reports) {
+            String pid = extractPharmacistId(r);
+            boolean isFlagged = pid != null && flaggedIds.contains(pid);
+            r.put("pharmacist_flagged", isFlagged);
+            Map<String, Object> session = asMap(r.get("session"));
+            if (session != null) {
+                Map<String, Object> ph = asMap(session.get("pharmacist"));
+                if (ph != null) {
+                    ph.put("flagged", isFlagged);
+                    session.put("pharmacist", ph);
+                    r.put("session", session);
+                }
+            }
+        }
+    }
+
+    private static String extractPharmacistId(Map<String, Object> report) {
+        Map<String, Object> session = asMap(report.get("session"));
+        if (session != null) {
+            Map<String, Object> ph = asMap(session.get("pharmacist"));
+            if (ph != null && ph.get("id") != null) {
+                return ph.get("id").toString();
+            }
+            if (session.get("pharmacist_id") != null) {
+                return session.get("pharmacist_id").toString();
+            }
+        }
+        return null;
     }
 
     private static Map<String, Object> formatReportItem(Map<String, Object> raw) {

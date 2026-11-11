@@ -63,9 +63,18 @@ public class PharmacistService {
     };
 
     private final SupabaseClients supabase;
+    private final PharmacistFlagService flagService;
 
     public PharmacistService(SupabaseClients supabase) {
+        this(supabase, null);
+    }
+
+    @ org.springframework.beans.factory.annotation.Autowired
+    public PharmacistService(
+            SupabaseClients supabase,
+            @org.springframework.beans.factory.annotation.Autowired(required = false) PharmacistFlagService flagService) {
         this.supabase = supabase;
+        this.flagService = flagService;
     }
 
     // -------------------------------------------------------------------------
@@ -497,6 +506,11 @@ public class PharmacistService {
     }
 
     public Map<String, Object> getPharmacistProfiles() {
+        return getPharmacistProfiles(null);
+    }
+
+    public Map<String, Object> getPharmacistProfiles(String flagStatusFilter) {
+        String normalizedFilter = PharmacistFlagService.normalizeFlagStatusFilter(flagStatusFilter);
         try {
             List<Map<String, Object>> list = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
@@ -510,9 +524,27 @@ public class PharmacistService {
 
             if (list == null) list = java.util.Collections.emptyList();
 
+            Set<String> pharmacistIds = new LinkedHashSet<>();
+            for (Map<String, Object> raw : list) {
+                String uid = text(raw.get("user_id"));
+                if (uid != null && !uid.isBlank()) {
+                    pharmacistIds.add(uid);
+                }
+            }
+
+            PharmacistFlagService effectiveFlagService = flagService != null
+                    ? flagService
+                    : (normalizedFilter != null ? new PharmacistFlagService(supabase, null) : null);
+
+            Map<String, PharmacistFlagService.PharmacistFlagSummary> flagSummaries =
+                    effectiveFlagService != null && !pharmacistIds.isEmpty()
+                            ? effectiveFlagService.getSummariesForPharmacists(pharmacistIds)
+                            : Collections.emptyMap();
+
             int total = list.size();
             int online = 0;
             int suspended = 0;
+            int totalFlagged = 0;
             double totalExp = 0;
             List<Map<String, Object>> outList = new ArrayList<>(total);
 
@@ -529,7 +561,22 @@ public class PharmacistService {
                 }
 
                 row.put("is_clinical_reviewer", Boolean.TRUE.equals(row.get("is_clinical_reviewer")));
-                outList.add(row);
+
+                String uid = text(row.get("user_id"));
+                PharmacistFlagService.PharmacistFlagSummary summary = uid != null ? flagSummaries.get(uid) : null;
+                int upheldCount30d = summary != null ? summary.upheldCount30d() : 0;
+                String rowFlagStatus = summary != null ? summary.flagStatus() : PharmacistFlagService.STATUS_NONE;
+
+                row.put("upheldCount30d", upheldCount30d);
+                row.put("flagStatus", rowFlagStatus);
+
+                if (PharmacistFlagService.STATUS_FLAGGED.equals(rowFlagStatus)) {
+                    totalFlagged++;
+                }
+
+                if (normalizedFilter == null || normalizedFilter.equals(rowFlagStatus)) {
+                    outList.add(row);
+                }
             }
 
             Map<String, Object> stats = new HashMap<>();
@@ -540,9 +587,11 @@ public class PharmacistService {
             // Kinh nghiệm trung bình, làm tròn 1 chữ số thập phân
             stats.put("average_experience", total > 0 ? Math.round((totalExp / total) * 10.0) / 10.0 : 0.0);
             stats.put("total_suspended", suspended);
+            stats.put("total_flagged", totalFlagged);
 
             Map<String, Object> response = new HashMap<>();
             response.put("stats", stats);
+            response.put("flaggedCount", totalFlagged);
             response.put("data", outList);
 
             return response;
@@ -551,6 +600,16 @@ public class PharmacistService {
             log.error("[pharmacist/getProfiles] Lỗi gọi DB: {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể lấy danh sách dược sĩ");
         }
+    }
+
+    public Map<String, Object> getPharmacistFlagDetail(String pharmacistId) {
+        PharmacistFlagService svc = flagService != null ? flagService : new PharmacistFlagService(supabase, null);
+        return svc.getFlagDetail(pharmacistId);
+    }
+
+    public Map<String, Object> dismissPharmacistFlag(String adminId, String pharmacistId, String reason) {
+        PharmacistFlagService svc = flagService != null ? flagService : new PharmacistFlagService(supabase, null);
+        return svc.dismissFlag(adminId, pharmacistId, reason);
     }
 
     /**
