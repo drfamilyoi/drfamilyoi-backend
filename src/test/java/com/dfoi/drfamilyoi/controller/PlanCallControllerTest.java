@@ -78,17 +78,16 @@ class PlanCallControllerTest {
     }
 
     @Test
-    void aSecondNewRequestWithin15sIs429BeforeTheDatabaseAndPushesNobody() throws Exception {
-        db.expect(once(), requestTo(RPC + "plan_call_create"))
-                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"existing\":false,"
-                        + "\"pharmacistTokens\":[\"tok-1\"]}", MediaType.APPLICATION_JSON));
+    void aNewRequestWithin15sOfCancellingIs429BeforeTheDatabaseAndPushesNobody() throws Exception {
+        db.expect(once(), requestTo(RPC + "plan_call_cancel"))
+                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"CANCELLED\"}", MediaType.APPLICATION_JSON));
         String auth = as(PAT);
-        mvc.perform(post(BASE).header("Authorization", auth)).andExpect(status().isOk());
+        mvc.perform(post(BASE + "/" + REQ + "/cancel").header("Authorization", auth)).andExpect(status().isOk());
         mvc.perform(post(BASE).header("Authorization", auth))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.error").value("too many requests"));
-        db.verify(); // the database was asked exactly once
-        verify(fcm, times(1)).send(any());
+        db.verify(); // plan_call_create was never called
+        verify(fcm, never()).send(any());
     }
 
     private String as(String uid) {
