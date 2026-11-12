@@ -59,14 +59,35 @@ public class PlanCallService {
     /** 200 with the open request (an already open one comes back with {@code existing: true}); 409 with no calls left
      *  or (106) when the chosen pharmacist is not on duty. */
     public JsonNode create(String actor, String pharmacist) {
+        return create(actor, pharmacist, null, null, null);
+    }
+
+    /**
+     * (110) With the request sheet's topic (1–200), note (≤ 2000) and up to 5 already-uploaded attachment ids. They are
+     * sent to the database only when present, so requests without a topic still work before migration 110 is run.
+     */
+    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds) {
         String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
+        String subject = topic == null || topic.isBlank() ? null : topic.strip();
+        String n = note == null || note.isBlank() ? null : note.strip();
+        if (subject != null && subject.codePointCount(0, subject.length()) > 200)
+            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("topic must be 1 to 200 characters");
+        if (n != null && n.codePointCount(0, n.length()) > 2000)
+            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("note must be at most 2000 characters");
+        java.util.List<String> files = attachmentIds == null ? java.util.List.of() : attachmentIds;
+        if (files.size() > 5) throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("at most 5 attachments");
+        for (String f : files) uuid(f, "attachment id");
         Instant now = clock.instant(), last = lastCreated.get(actor);
         if (last != null && now.isBefore(last.plus(COOLDOWN))) {
             // 429 before the database: nothing is created and no pharmacist is pushed.
             throw new com.dfoi.drfamilyoi.exception.HttpError(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
                     "too many requests");
         }
-        JsonNode r = rpc.call("plan_call_create", args("p_actor", actor, "p_pharmacist", chosen));
+        Map<String, Object> call = args("p_actor", actor, "p_pharmacist", chosen);
+        if (subject != null) call.put("p_topic", subject);
+        if (n != null) call.put("p_note", n);
+        if (!files.isEmpty()) call.put("p_attachments", files);
+        JsonNode r = rpc.call("plan_call_create", call);
         // An already open request coming back is not a new one: it does not restart the clock.
         if (!r.path("existing").asBoolean(false)) lastCreated.put(actor, now);
         String id = r.path("id").asString("");

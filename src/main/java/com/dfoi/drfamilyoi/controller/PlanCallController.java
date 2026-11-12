@@ -28,14 +28,28 @@ public class PlanCallController {
         this.plan = plan;
     }
 
-    /** Patient: ask for a pharmacist — any on-duty one, or (106) only {@code pharmacistId}. */
+    /** Patient: ask for a pharmacist — any on-duty one, or (106) only {@code pharmacistId}; (110) with topic, note, files. */
     @PostMapping
     public JsonNode create(@AuthenticationPrincipal Jwt jwt,
                            @RequestBody(required = false) Map<String, Object> body) {
-        Object pharmacist = body == null ? null : body.get("pharmacistId");
-        if (pharmacist != null && !(pharmacist instanceof String))
-            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("invalid pharmacist id");
-        return plan.create(jwt.getSubject(), (String) pharmacist);
+        Map<String, Object> b = body == null ? Map.of() : body;
+        return plan.create(jwt.getSubject(), text(b, "pharmacistId"), text(b, "topic"), text(b, "note"), ids(b));
+    }
+
+    /** (110) The request sheet: {@code {pharmacistId?, topic?, note?, attachmentIds?: [uuid]}}. */
+    private static String text(Map<String, Object> body, String key) {
+        Object v = body.get(key);
+        if (v != null && !(v instanceof String))
+            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("invalid " + key);
+        return (String) v;
+    }
+
+    private static java.util.List<String> ids(Map<String, Object> body) {
+        Object v = body.get("attachmentIds");
+        if (v == null) return java.util.List.of();
+        if (!(v instanceof java.util.List<?> list) || !list.stream().allMatch(String.class::isInstance))
+            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("invalid attachmentIds");
+        return list.stream().map(String.class::cast).toList();
     }
 
     /** Pharmacist: open requests, oldest first, without the ones they rejected. */
