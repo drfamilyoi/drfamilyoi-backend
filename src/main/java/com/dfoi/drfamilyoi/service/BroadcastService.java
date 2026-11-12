@@ -46,6 +46,13 @@ public class BroadcastService {
 
     private static final Logger log = LoggerFactory.getLogger(BroadcastService.class);
 
+    /**
+     * Android channel of an admin broadcast (the app creates it at startup, push_notification_service.dart). Without
+     * one the push used {@link Notification#REMINDERS}: it rang like a medication alarm, also on pharmacist phones.
+     * App builds that do not have the channel yet fall back to the manifest default, as before.
+     */
+    public static final String CHANNEL = "general";
+
     public static final int MAX_TITLE_LENGTH = 100;
     public static final int MAX_BODY_LENGTH = 500;
     public static final int MULTICAST_BATCH_SIZE = 500;
@@ -308,7 +315,8 @@ public class BroadcastService {
 
         try {
             boolean ok = fcm.send(new Notification(token, title, body,
-                    Map.of("type", "BROADCAST", "broadcast_id", broadcastId, "category", "SYSTEM_ANNOUNCEMENT")));
+                    Map.of("type", "BROADCAST", "broadcast_id", broadcastId, "category", "SYSTEM_ANNOUNCEMENT"),
+                    CHANNEL));
             // FcmClient.send trả false khi và chỉ khi mã lỗi Firebase là UNREGISTERED
             return ok
                     ? new SendResult(userId, token, "SUCCESS", null)
