@@ -9,7 +9,11 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.uuid;
@@ -32,19 +36,39 @@ public class PlanCallService {
     /** To the patient once a pharmacist has accepted; tapping it opens the consultation chat. */
     public static final String ACCEPTED = "PLAN_CALL_ACCEPTED";
 
+    /** Anti-spam: one new request per patient per 15 s (Huy, 12/11). The app shows the same countdown. */
+    public static final Duration COOLDOWN = Duration.ofSeconds(15);
+
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
+    private final Clock clock;
+    /** When each patient last created a NEW request. One Render instance, so memory is enough; a restart forgets. */
+    private final Map<String, Instant> lastCreated = new ConcurrentHashMap<>();
 
+    @org.springframework.beans.factory.annotation.Autowired
     public PlanCallService(ConsultationRpc rpc, FcmClient fcm) {
+        this(rpc, fcm, Clock.systemUTC());
+    }
+
+    public PlanCallService(ConsultationRpc rpc, FcmClient fcm, Clock clock) {
         this.rpc = rpc;
         this.fcm = fcm;
+        this.clock = clock;
     }
 
     /** 200 with the open request (an already open one comes back with {@code existing: true}); 409 with no calls left
      *  or (106) when the chosen pharmacist is not on duty. */
     public JsonNode create(String actor, String pharmacist) {
-        JsonNode r = rpc.call("plan_call_create", args("p_actor", actor,
-                "p_pharmacist", pharmacist == null ? null : uuid(pharmacist, "pharmacist id")));
+        String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
+        Instant now = clock.instant(), last = lastCreated.get(actor);
+        if (last != null && now.isBefore(last.plus(COOLDOWN))) {
+            // 429 before the database: nothing is created and no pharmacist is pushed.
+            throw new com.dfoi.drfamilyoi.exception.HttpError(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
+                    "too many requests");
+        }
+        JsonNode r = rpc.call("plan_call_create", args("p_actor", actor, "p_pharmacist", chosen));
+        // An already open request coming back is not a new one: it does not restart the clock.
+        if (!r.path("existing").asBoolean(false)) lastCreated.put(actor, now);
         String id = r.path("id").asString("");
         for (JsonNode t : r.path("pharmacistTokens")) {
             push(new Notification(t.asString(""), "Yêu cầu gọi theo gói",
@@ -53,6 +77,11 @@ public class PlanCallService {
                     Map.of("type", REQUEST, "requestId", id), ConsultationNotificationService.CHANNEL), REQUEST);
         }
         return strip(r, "pharmacistTokens");
+    }
+
+    /** Tests share one Spring context; forget every patient's clock between them. */
+    public void resetCooldowns() {
+        lastCreated.clear();
     }
 
     public JsonNode detail(String actor, String request) {

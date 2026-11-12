@@ -63,6 +63,7 @@ class PlanCallControllerTest {
     @MockitoBean FcmClient fcm;
 
     MockRestServiceServer db;
+    @Autowired PlanCallService planCalls;
 
     @BeforeEach
     void setUp() {
@@ -73,6 +74,21 @@ class PlanCallControllerTest {
                 builder, JsonMapper.builder().build());
         when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
         when(fcm.send(any())).thenReturn(true);
+        planCalls.resetCooldowns();
+    }
+
+    @Test
+    void aSecondNewRequestWithin15sIs429BeforeTheDatabaseAndPushesNobody() throws Exception {
+        db.expect(once(), requestTo(RPC + "plan_call_create"))
+                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"existing\":false,"
+                        + "\"pharmacistTokens\":[\"tok-1\"]}", MediaType.APPLICATION_JSON));
+        String auth = as(PAT);
+        mvc.perform(post(BASE).header("Authorization", auth)).andExpect(status().isOk());
+        mvc.perform(post(BASE).header("Authorization", auth))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.error").value("too many requests"));
+        db.verify(); // the database was asked exactly once
+        verify(fcm, times(1)).send(any());
     }
 
     private String as(String uid) {
