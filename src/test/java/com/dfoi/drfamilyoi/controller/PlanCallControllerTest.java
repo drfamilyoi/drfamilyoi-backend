@@ -78,7 +78,7 @@ class PlanCallControllerTest {
     }
 
     @Test
-    void aNewRequestWithin15sOfCancellingIs429BeforeTheDatabaseAndPushesNobody() throws Exception {
+    void aNewRequestWithin1MinuteOfCancellingIs429BeforeTheDatabaseAndPushesNobody() throws Exception {
         db.expect(once(), requestTo(RPC + "plan_call_cancel"))
                 .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"CANCELLED\"}", MediaType.APPLICATION_JSON));
         String auth = as(PAT);
