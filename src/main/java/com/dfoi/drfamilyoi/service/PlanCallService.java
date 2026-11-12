@@ -36,14 +36,14 @@ public class PlanCallService {
     /** To the patient once a pharmacist has accepted; tapping it opens the consultation chat. */
     public static final String ACCEPTED = "PLAN_CALL_ACCEPTED";
 
-    /** Anti-spam: one new request per patient per 15 s (Huy, 12/11). The app shows the same countdown. */
-    public static final Duration COOLDOWN = Duration.ofSeconds(15);
+    /** Anti-spam: after a patient cancels a request, no new one for 1 minute (Huy, 12/11). The app shows the same countdown. */
+    public static final Duration COOLDOWN = Duration.ofMinutes(1);
 
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
     private final Clock clock;
-    /** When each patient last created a NEW request. One Render instance, so memory is enough; a restart forgets. */
-    private final Map<String, Instant> lastCreated = new ConcurrentHashMap<>();
+    /** When each patient last cancelled a request. One Render instance, so memory is enough; a restart forgets. */
+    private final Map<String, Instant> lastCancelled = new ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired
     public PlanCallService(ConsultationRpc rpc, FcmClient fcm) {
@@ -59,16 +59,35 @@ public class PlanCallService {
     /** 200 with the open request (an already open one comes back with {@code existing: true}); 409 with no calls left
      *  or (106) when the chosen pharmacist is not on duty. */
     public JsonNode create(String actor, String pharmacist) {
+        return create(actor, pharmacist, null, null, null);
+    }
+
+    /**
+     * (110) With the request sheet's topic (1–200), note (≤ 2000) and up to 5 already-uploaded attachment ids. They are
+     * sent to the database only when present, so requests without a topic still work before migration 110 is run.
+     */
+    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds) {
         String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
-        Instant now = clock.instant(), last = lastCreated.get(actor);
+        String subject = topic == null || topic.isBlank() ? null : topic.strip();
+        String n = note == null || note.isBlank() ? null : note.strip();
+        if (subject != null && subject.codePointCount(0, subject.length()) > 200)
+            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("topic must be 1 to 200 characters");
+        if (n != null && n.codePointCount(0, n.length()) > 2000)
+            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("note must be at most 2000 characters");
+        java.util.List<String> files = attachmentIds == null ? java.util.List.of() : attachmentIds;
+        if (files.size() > 5) throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("at most 5 attachments");
+        for (String f : files) uuid(f, "attachment id");
+        Instant now = clock.instant(), last = lastCancelled.get(actor);
         if (last != null && now.isBefore(last.plus(COOLDOWN))) {
             // 429 before the database: nothing is created and no pharmacist is pushed.
             throw new com.dfoi.drfamilyoi.exception.HttpError(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
                     "too many requests");
         }
-        JsonNode r = rpc.call("plan_call_create", args("p_actor", actor, "p_pharmacist", chosen));
-        // An already open request coming back is not a new one: it does not restart the clock.
-        if (!r.path("existing").asBoolean(false)) lastCreated.put(actor, now);
+        Map<String, Object> call = args("p_actor", actor, "p_pharmacist", chosen);
+        if (subject != null) call.put("p_topic", subject);
+        if (n != null) call.put("p_note", n);
+        if (!files.isEmpty()) call.put("p_attachments", files);
+        JsonNode r = rpc.call("plan_call_create", call);
         String id = r.path("id").asString("");
         for (JsonNode t : r.path("pharmacistTokens")) {
             push(new Notification(t.asString(""), "Yêu cầu gọi theo gói",
@@ -81,15 +100,18 @@ public class PlanCallService {
 
     /** Tests share one Spring context; forget every patient's clock between them. */
     public void resetCooldowns() {
-        lastCreated.clear();
+        lastCancelled.clear();
     }
 
     public JsonNode detail(String actor, String request) {
         return rpc.call("plan_call_detail", args("p_actor", actor, "p_request", uuid(request, "request id")));
     }
 
+    /** Cancelling starts the 1-minute cooldown — only when it really cancelled (accepted / expired meanwhile: no clock). */
     public JsonNode cancel(String actor, String request) {
-        return rpc.call("plan_call_cancel", args("p_actor", actor, "p_request", uuid(request, "request id")));
+        JsonNode r = rpc.call("plan_call_cancel", args("p_actor", actor, "p_request", uuid(request, "request id")));
+        if ("CANCELLED".equals(r.path("status").asString(""))) lastCancelled.put(actor, clock.instant());
+        return r;
     }
 
     public JsonNode pending(String actor, int limit) {

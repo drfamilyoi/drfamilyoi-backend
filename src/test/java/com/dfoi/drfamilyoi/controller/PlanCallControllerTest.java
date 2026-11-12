@@ -78,17 +78,16 @@ class PlanCallControllerTest {
     }
 
     @Test
-    void aSecondNewRequestWithin15sIs429BeforeTheDatabaseAndPushesNobody() throws Exception {
-        db.expect(once(), requestTo(RPC + "plan_call_create"))
-                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"existing\":false,"
-                        + "\"pharmacistTokens\":[\"tok-1\"]}", MediaType.APPLICATION_JSON));
+    void aNewRequestWithin1MinuteOfCancellingIs429BeforeTheDatabaseAndPushesNobody() throws Exception {
+        db.expect(once(), requestTo(RPC + "plan_call_cancel"))
+                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"CANCELLED\"}", MediaType.APPLICATION_JSON));
         String auth = as(PAT);
-        mvc.perform(post(BASE).header("Authorization", auth)).andExpect(status().isOk());
+        mvc.perform(post(BASE + "/" + REQ + "/cancel").header("Authorization", auth)).andExpect(status().isOk());
         mvc.perform(post(BASE).header("Authorization", auth))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.error").value("too many requests"));
-        db.verify(); // the database was asked exactly once
-        verify(fcm, times(1)).send(any());
+        db.verify(); // plan_call_create was never called
+        verify(fcm, never()).send(any());
     }
 
     private String as(String uid) {
@@ -121,6 +120,51 @@ class PlanCallControllerTest {
             assertEquals(REQ, n.data().get("requestId"));
             assertEquals("consultation_requests", n.channel());
         }
+    }
+
+    @Test
+    void createSendsTheSheetsTopicNoteAndFilesTrimmed() throws Exception {
+        String f1 = "60000000-0000-0000-0000-000000000001", f2 = "60000000-0000-0000-0000-000000000002";
+        db.expect(once(), requestTo(RPC + "plan_call_create"))
+                .andExpect(jsonPath("$.p_topic").value("Tương tác thuốc"))
+                .andExpect(jsonPath("$.p_note").value("Đang uống Warfarin"))
+                .andExpect(jsonPath("$.p_attachments[0]").value(f1))
+                .andExpect(jsonPath("$.p_attachments[1]").value(f2))
+                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"topic\":\"Tương tác thuốc\"}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE).header("Authorization", as(PAT)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"topic\":\"  Tương tác thuốc \",\"note\":\"Đang uống Warfarin\",\"attachmentIds\":[\""
+                                + f1 + "\",\"" + f2 + "\"]}"))
+                .andExpect(status().isOk());
+        db.verify();
+    }
+
+    @Test
+    void createWithoutATopicSendsNoNewArgumentsSoItWorksBefore110() throws Exception {
+        db.expect(once(), requestTo(RPC + "plan_call_create"))
+                .andExpect(jsonPath("$.p_topic").doesNotExist())
+                .andExpect(jsonPath("$.p_note").doesNotExist())
+                .andExpect(jsonPath("$.p_attachments").doesNotExist())
+                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\"}", MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE).header("Authorization", as(PAT))).andExpect(status().isOk());
+        db.verify();
+    }
+
+    @Test
+    void aBadSheetIs400BeforeTheDatabase() throws Exception {
+        String auth = as(PAT);
+        String six = "[" + String.join(",", java.util.Collections.nCopies(6, "\"60000000-0000-0000-0000-000000000001\"")) + "]";
+        for (String body : new String[] {
+                "{\"topic\":\"" + "x".repeat(201) + "\"}",
+                "{\"topic\":\"x\",\"note\":\"" + "y".repeat(2001) + "\"}",
+                "{\"topic\":\"x\",\"attachmentIds\":" + six + "}",
+                "{\"topic\":\"x\",\"attachmentIds\":[\"not-a-uuid\"]}",
+                "{\"topic\":5}",
+                "{\"attachmentIds\":\"oops\"}"}) {
+            mvc.perform(post(BASE).header("Authorization", auth).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        verify(fcm, never()).send(any());
     }
 
     @Test
