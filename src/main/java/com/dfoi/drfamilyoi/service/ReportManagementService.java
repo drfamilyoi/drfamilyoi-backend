@@ -26,48 +26,43 @@ public class ReportManagementService {
 
     private static final ParameterizedTypeReference<List<Map<String, Object>>> ROWS = new ParameterizedTypeReference<>() {};
     private static final Pattern UUID_PATTERN = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
-    private static final Set<String> SORTABLE = Set.of("created_at", "updated_at", "status", "topic", "priority", "reference", "id");
+    private static final Set<String> SORTABLE = Set.of("created_at", "updated_at", "status", "topic", "category", "queue", "priority", "reference", "id");
 
     private final SupabaseClients supabase;
     private final PharmacistFlagService flagService;
+    private final ReportRoutingService routingService;
 
-    public ReportManagementService(SupabaseClients supabase) {
-        this(supabase, null);
-    }
-
+    /** flagService / routingService là tùy chọn để các slice test cũ không phải nạp thêm bean. */
     @org.springframework.beans.factory.annotation.Autowired
     public ReportManagementService(
             SupabaseClients supabase,
-            @org.springframework.beans.factory.annotation.Autowired(required = false) PharmacistFlagService flagService) {
+            @org.springframework.beans.factory.annotation.Autowired(required = false) PharmacistFlagService flagService,
+            @org.springframework.beans.factory.annotation.Autowired(required = false) ReportRoutingService routingService) {
         this.supabase = supabase;
         this.flagService = flagService;
+        this.routingService = routingService;
     }
 
     /**
-     * Lấy danh sách khiếu nại kèm thống kê, tìm kiếm, lọc theo trạng thái/chủ đề và phân trang (mặc định LILO: created_at.asc,id.asc).
-     *
-     * @param search Từ khóa tìm kiếm (mã tham chiếu KN..., lý do, tên/email/sđt người gửi)
-     * @param status Trạng thái lọc (ALL, OPEN, IN_PROGRESS, RESOLVED)
-     * @param topic  Chủ đề lọc (ALL, CONSULTATION, PAYMENT, TECHNICAL, OTHER)
-     * @param page   Trang hiện tại (bắt đầu từ 1, mặc định 1)
-     * @param size   Số lượng mỗi trang (mặc định 10)
+     * Lấy danh sách khiếu nại mở rộng cho Admin:
+     * - Lọc theo queue (CLINICAL, FINANCE, SAFETY, SUPPORT), priority (HIGH, NORMAL, LOW),
+     *   assignee ("me", "unassigned" hoặc UUID Admin cụ thể), category, status, topic, search.
+     * - Sắp xếp mặc định: SAFETY được ghim lên đầu -> priority (HIGH -> NORMAL -> LOW)
+     *   -> created_at ASC (LILO) -> id ASC (ổn định khi phân trang).
      */
-    public Map<String, Object> getReports(String search, String status, String topic, Integer page, Integer size) {
-        return getReports(search, status, topic, page, size, null, null);
-    }
-
-    /**
-     * Lấy danh sách khiếu nại kèm thống kê, tìm kiếm, lọc, sắp xếp (mặc định LILO: created_at.asc,id.asc) và phân trang.
-     *
-     * @param search Từ khóa tìm kiếm
-     * @param status Trạng thái lọc
-     * @param topic  Chủ đề lọc
-     * @param page   Trang hiện tại
-     * @param size   Số lượng mỗi trang
-     * @param sortBy Cột sắp xếp (mặc định created_at)
-     * @param sortDir Chiều sắp xếp (mặc định asc: LILO - khiếu nại mới nằm ở cuối)
-     */
-    public Map<String, Object> getReports(String search, String status, String topic, Integer page, Integer size, String sortBy, String sortDir) {
+    public Map<String, Object> getReports(
+            String currentAdminId,
+            String search,
+            String status,
+            String topic,
+            String category,
+            String queue,
+            String priority,
+            String assignee,
+            Integer page,
+            Integer size,
+            String sortBy,
+            String sortDir) {
         String column = (sortBy == null || sortBy.isBlank()) ? "created_at" : sortBy.trim();
         if (!SORTABLE.contains(column)) {
             throw HttpError.badRequest("sortBy phải là một trong: " + String.join(", ", new java.util.TreeSet<>(SORTABLE)));
@@ -76,6 +71,11 @@ public class ReportManagementService {
         if (!dir.equals("asc") && !dir.equals("desc")) {
             throw HttpError.badRequest("sortDir phải là asc hoặc desc");
         }
+
+        String normalizedQueue = normalizeFilter(queue, ReportRoutingService.VALID_QUEUES, "queue");
+        String normalizedPriority = normalizeFilter(priority, ReportRoutingService.VALID_PRIORITIES, "priority");
+        String normalizedCategory = normalizeFilter(category, ReportRoutingService.ALL_CATEGORIES, "category");
+        String normalizedAssignee = validateAssigneeFilter(assignee);
 
         String orderParam = "id".equals(column) ? "id." + dir : column + "." + dir + ",id.asc";
 
@@ -86,7 +86,7 @@ public class ReportManagementService {
             // 1. Lấy toàn bộ danh sách khiếu nại từ bảng reports kèm thông tin người gửi & phiên tư vấn
             List<Map<String, Object>> rawReports = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/reports")
-                            .queryParam("select", "id,reporter_id,session_id,topic,reason,status,priority,admin_notes,attachments,reference,created_at,updated_at,"
+                            .queryParam("select", "id,reporter_id,session_id,topic,category,queue,priority,assigned_to,target_pharmacist_id,reason,status,admin_notes,attachments,reference,created_at,updated_at,"
                                     + "reporter:users!reports_reporter_id_fkey(id,full_name,email,phone,avatar_url,role),"
                                     + "session:consultation_sessions!reports_session_id_fkey(id,topic,status,rating,feedback,created_at,ended_at,"
                                     + "pharmacist:users!consultation_sessions_pharmacist_id_fkey(id,full_name,email,phone,avatar_url))")
@@ -124,38 +124,36 @@ public class ReportManagementService {
             stats.put("in_progress", inProgressCount);
             stats.put("resolved", resolvedCount);
 
-            // 3. Lọc danh sách theo status, topic và search
+            // 3. Lọc danh sách theo status, topic, category, queue, priority, assignee và search
             String normalizedSearch = (search != null && !search.isBlank())
                     ? removeAccent(search.trim().toLowerCase())
                     : null;
 
             List<Map<String, Object>> filtered = new ArrayList<>();
             for (Map<String, Object> r : rawReports) {
-                String rStatus = (String) r.get("status");
-                String rTopic = (String) r.get("topic");
-
-                // Lọc theo trạng thái
-                if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
-                    if (rStatus == null || !rStatus.equalsIgnoreCase(status)) {
-                        continue;
-                    }
+                Map<String, Object> formatted = formatReportItem(r);
+                if (!matchesFilter(status, formatted.get("status"))
+                        || !matchesFilter(topic, formatted.get("topic"))
+                        || !matchesFilter(normalizedCategory, formatted.get("category"))
+                        || !matchesFilter(normalizedQueue, formatted.get("queue"))
+                        || !matchesFilter(normalizedPriority, formatted.get("priority"))
+                        || !matchesAssignee(normalizedAssignee, currentAdminId, formatted.get("assigned_to"))
+                        || (normalizedSearch != null && !matchSearch(formatted, normalizedSearch))) {
+                    continue;
                 }
+                filtered.add(formatted);
+            }
 
-                // Lọc theo chủ đề
-                if (topic != null && !topic.isBlank() && !"ALL".equalsIgnoreCase(topic)) {
-                    if (rTopic == null || !rTopic.equalsIgnoreCase(topic)) {
-                        continue;
-                    }
-                }
-
-                // Tìm kiếm theo từ khóa
-                if (normalizedSearch != null) {
-                    if (!matchSearch(r, normalizedSearch)) {
-                        continue;
-                    }
-                }
-
-                filtered.add(formatReportItem(r));
+            // 3b. Sắp xếp ổn định:
+            // Mặc định (khi không truyền sortBy hoặc sortBy=priority):
+            //   1) SAFETY được ghim lên đầu (queue=SAFETY hoặc category=SAFETY)
+            //   2) priority: HIGH -> NORMAL -> LOW
+            //   3) created_at ASC (giữ quy tắc LILO của trang)
+            //   4) id ASC (tie-breaker ổn định, không trùng/thiếu khi phân trang)
+            boolean usePriorityQueueOrder = (sortBy == null || sortBy.isBlank() || "priority".equalsIgnoreCase(column));
+            if (usePriorityQueueOrder) {
+                boolean createdDesc = "created_at".equalsIgnoreCase(column) && "desc".equalsIgnoreCase(dir);
+                filtered.sort((a, b) -> compareQueueOrder(a, b, createdDesc));
             }
 
             // 4. Phân trang
@@ -201,7 +199,7 @@ public class ReportManagementService {
             List<Map<String, Object>> reports = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/reports")
                             .queryParam("id", "eq." + id)
-                            .queryParam("select", "id,reporter_id,session_id,topic,reason,status,priority,admin_notes,attachments,reference,created_at,updated_at,"
+                            .queryParam("select", "id,reporter_id,session_id,topic,category,queue,priority,assigned_to,target_pharmacist_id,reason,status,admin_notes,attachments,reference,created_at,updated_at,"
                                     + "reporter:users!reports_reporter_id_fkey(id,full_name,email,phone,avatar_url,role),"
                                     + "session:consultation_sessions!reports_session_id_fkey(id,topic,status,rating,feedback,created_at,ended_at,"
                                     + "pharmacist:users!consultation_sessions_pharmacist_id_fkey(id,full_name,email,phone,avatar_url))")
@@ -228,6 +226,12 @@ public class ReportManagementService {
             // 3. Tìm kiếm Đánh giá chuyên môn (Clinical Assessment) nếu có (AC7)
             Map<String, Object> assessment = findClinicalAssessment(id);
             detail.put("clinical_assessment", assessment);
+
+            // 4. Lịch sử sự kiện định tuyến & phân công (report_events)
+            List<Map<String, Object>> events = routingService != null
+                    ? routingService.getReportEvents(id)
+                    : Collections.emptyList();
+            detail.put("events", events);
 
             return detail;
 
@@ -389,6 +393,13 @@ public class ReportManagementService {
     }
 
     private static String extractPharmacistId(Map<String, Object> report) {
+        if (report.get("target_pharmacist_id") != null && !report.get("target_pharmacist_id").toString().isBlank()) {
+            return report.get("target_pharmacist_id").toString();
+        }
+        Map<String, Object> reporter = asMap(report.get("reporter"));
+        if (reporter != null && "PHARMACIST".equalsIgnoreCase(String.valueOf(reporter.get("role")))) {
+            return null;
+        }
         Map<String, Object> session = asMap(report.get("session"));
         if (session != null) {
             Map<String, Object> ph = asMap(session.get("pharmacist"));
@@ -404,10 +415,21 @@ public class ReportManagementService {
 
     private static Map<String, Object> formatReportItem(Map<String, Object> raw) {
         Map<String, Object> item = new LinkedHashMap<>(raw);
+        // Không trả bất kỳ trường SLA nào (không có SLA / không hứa thời gian)
+        item.remove("sla");
+        item.remove("sla_deadline");
+        item.remove("sla_remaining");
+
         item.put("priority", raw.get("priority") != null ? raw.get("priority") : "NORMAL");
+        String category = raw.get("category") != null ? raw.get("category").toString() : null;
+        item.put("category", category);
+        item.put("category_label", ReportRoutingService.categoryLabel(category));
+        item.put("queue", raw.get("queue"));
+        item.put("assigned_to", raw.get("assigned_to"));
 
         // Chuẩn hóa reporter nếu PostgREST trả về dạng List 1 phần tử
-        item.put("reporter", asMap(raw.get("reporter")));
+        Map<String, Object> reporter = asMap(raw.get("reporter"));
+        item.put("reporter", reporter);
 
         // Chuẩn hóa session nếu PostgREST trả về dạng List 1 phần tử
         Map<String, Object> session = asMap(raw.get("session"));
@@ -415,6 +437,13 @@ public class ReportManagementService {
             session.put("pharmacist", asMap(session.get("pharmacist")));
             item.put("session", session);
         }
+
+        // target_pharmacist_id: giữ giá trị trong DB hoặc suy ra khi người gửi không phải là PHARMACIST
+        Object targetPhObj = raw.get("target_pharmacist_id");
+        if (targetPhObj == null && (reporter == null || !"PHARMACIST".equalsIgnoreCase(String.valueOf(reporter.get("role"))))) {
+            targetPhObj = extractPharmacistId(item);
+        }
+        item.put("target_pharmacist_id", targetPhObj);
 
         // Đếm số lượng đính kèm nếu attachments là List
         Object attachments = raw.get("attachments");
@@ -425,6 +454,92 @@ public class ReportManagementService {
         }
 
         return item;
+    }
+
+    /** filter null/blank/ALL = không lọc; còn lại so khớp không phân biệt hoa thường. */
+    private static boolean matchesFilter(String filter, Object value) {
+        if (filter == null || filter.isBlank() || "ALL".equalsIgnoreCase(filter)) {
+            return true;
+        }
+        return value != null && filter.equalsIgnoreCase(value.toString());
+    }
+
+    /** assignee: "unassigned", "me" (Admin đang gọi) hoặc UUID Admin cụ thể. */
+    private static boolean matchesAssignee(String assignee, String currentAdminId, Object assignedTo) {
+        if (assignee == null) {
+            return true;
+        }
+        String current = assignedTo == null ? null : assignedTo.toString();
+        if ("unassigned".equals(assignee)) {
+            return current == null || current.isBlank();
+        }
+        String expected = "me".equals(assignee) ? currentAdminId : assignee;
+        return expected != null && expected.equalsIgnoreCase(current);
+    }
+
+    private static String normalizeFilter(String raw, Set<String> allowed, String paramName) {
+        if (raw == null || raw.isBlank() || "ALL".equalsIgnoreCase(raw.trim())) {
+            return null;
+        }
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if (!allowed.contains(upper)) {
+            throw HttpError.badRequest(paramName + " không hợp lệ (cho phép: " + String.join(", ", allowed) + ")");
+        }
+        return upper;
+    }
+
+    private static String validateAssigneeFilter(String raw) {
+        if (raw == null || raw.isBlank() || "ALL".equalsIgnoreCase(raw.trim())) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if ("me".equalsIgnoreCase(trimmed) || "unassigned".equalsIgnoreCase(trimmed)) {
+            return trimmed.toLowerCase(Locale.ROOT);
+        }
+        if (!UUID_PATTERN.matcher(trimmed).matches()) {
+            throw HttpError.badRequest("assignee phải là 'me', 'unassigned' hoặc UUID hợp lệ");
+        }
+        return trimmed;
+    }
+
+    private static int compareQueueOrder(Map<String, Object> a, Map<String, Object> b, boolean createdDesc) {
+        // 1. SAFETY luôn được ghim lên đầu
+        int safetyCmp = Integer.compare(isSafetyReport(a) ? 0 : 1, isSafetyReport(b) ? 0 : 1);
+        if (safetyCmp != 0) {
+            return safetyCmp;
+        }
+        // 2. Priority: HIGH (0) -> NORMAL (1) -> LOW (2)
+        int prioCmp = Integer.compare(priorityRank(a.get("priority")), priorityRank(b.get("priority")));
+        if (prioCmp != 0) {
+            return prioCmp;
+        }
+        // 3. created_at (LILO: asc mặc định)
+        String ca = a.get("created_at") != null ? a.get("created_at").toString() : "";
+        String cb = b.get("created_at") != null ? b.get("created_at").toString() : "";
+        int createdCmp = createdDesc ? cb.compareTo(ca) : ca.compareTo(cb);
+        if (createdCmp != 0) {
+            return createdCmp;
+        }
+        // 4. id ASC (tie-breaker ổn định khi created_at bằng nhau)
+        String ida = a.get("id") != null ? a.get("id").toString() : "";
+        String idb = b.get("id") != null ? b.get("id").toString() : "";
+        return ida.compareTo(idb);
+    }
+
+    private static boolean isSafetyReport(Map<String, Object> r) {
+        return "SAFETY".equalsIgnoreCase(String.valueOf(r.get("queue")))
+                || "SAFETY".equalsIgnoreCase(String.valueOf(r.get("category")));
+    }
+
+    private static int priorityRank(Object priorityObj) {
+        if (priorityObj == null) {
+            return 1;
+        }
+        return switch (priorityObj.toString().toUpperCase(Locale.ROOT)) {
+            case "HIGH" -> 0;
+            case "LOW" -> 2;
+            default -> 1;
+        };
     }
 
     private static boolean matchSearch(Map<String, Object> report, String query) {
