@@ -29,7 +29,8 @@ public class ConsultationWorkspaceController {
 
     public record RatingBody(Integer rating, String feedback) { }
     public record NoteBody(String content) { }
-    public record ReportBody(String topic, String reason, String sessionId, List<String> messageIds) { }
+    /** category (mới) do client chọn; queue / priority / target_pharmacist_id luôn do server quyết định. */
+    public record ReportBody(String topic, String category, String reason, String sessionId, List<String> messageIds) { }
     public record ReportUpdateBody(String status, String adminNotes, Boolean refund) { }
 
     private final ConsultationWorkspaceService consultations;
@@ -94,7 +95,7 @@ public class ConsultationWorkspaceController {
     @PostMapping("/api/v1/reports")
     @ResponseStatus(HttpStatus.CREATED)
     public JsonNode submit(@AuthenticationPrincipal Jwt jwt, @RequestBody ReportBody body) {
-        return complaints.submit(jwt.getSubject(), body.topic(), body.reason(), body.sessionId(), body.messageIds());
+        return complaints.submit(jwt, jwt.getSubject(), body.topic(), body.category(), body.reason(), body.sessionId(), body.messageIds());
     }
 
     @GetMapping("/api/v1/reports")

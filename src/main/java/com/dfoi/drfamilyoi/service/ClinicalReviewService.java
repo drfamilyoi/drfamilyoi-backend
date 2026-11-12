@@ -73,7 +73,7 @@ public class ClinicalReviewService {
             List<Map<String, Object>> reports = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/reports")
                             .queryParam("topic", "eq.CONSULTATION")
-                            .queryParam("select", "id,reference,topic,reason,status,priority,created_at,"
+                            .queryParam("select", "id,reference,topic,category,queue,reason,status,priority,created_at,"
                                     + "session:consultation_sessions!reports_session_id_fkey(id,pharmacist_id)")
                             .queryParam("order", "created_at.desc")
                             .build())
@@ -99,9 +99,12 @@ public class ClinicalReviewService {
                 }
             }
 
-            // 3. Lọc theo tab và loại trừ conflict of interest (target_pharmacist_id == reviewerId)
+            // 3. Lọc theo tab và loại trừ conflict of interest (target_pharmacist_id == reviewerId) và ca SAFETY
             List<Map<String, Object>> filtered = new ArrayList<>();
             for (Map<String, Object> r : reports) {
+                if (isExcludedFromClinicalReview(r)) {
+                    continue;
+                }
                 String reportId = (String) r.get("id");
                 String reportStatus = (String) r.get("status");
                 String targetPharmacistId = extractPharmacistId(r);
@@ -172,7 +175,7 @@ public class ClinicalReviewService {
             List<Map<String, Object>> reports = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/reports")
                             .queryParam("id", "eq." + reportId)
-                            .queryParam("select", "id,reference,topic,reason,status,priority,attachments,created_at,"
+                            .queryParam("select", "id,reference,topic,category,queue,reason,status,priority,attachments,created_at,"
                                     + "session:consultation_sessions!reports_session_id_fkey(id,topic,rating,feedback,created_at,ended_at,pharmacist_id)")
                             .queryParam("limit", "1")
                             .build())
@@ -275,7 +278,7 @@ public class ClinicalReviewService {
             List<Map<String, Object>> reports = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/reports")
                             .queryParam("id", "eq." + reportId)
-                            .queryParam("select", "id,topic,status,session:consultation_sessions!reports_session_id_fkey(pharmacist_id)")
+                            .queryParam("select", "id,topic,category,queue,status,session:consultation_sessions!reports_session_id_fkey(pharmacist_id)")
                             .queryParam("limit", "1")
                             .build())
                     .accept(MediaType.APPLICATION_JSON)
@@ -377,7 +380,7 @@ public class ClinicalReviewService {
                     .uri(u -> u.path("/rest/v1/report_assessments")
                             .queryParam("report_id", "eq." + reportId)
                             .queryParam("select", "id,report_id,reviewer_id,finding,status,locked_at,"
-                                    + "report:reports!report_assessments_report_id_fkey(id,status,topic,session:consultation_sessions!reports_session_id_fkey(pharmacist_id))")
+                                    + "report:reports!report_assessments_report_id_fkey(id,status,topic,category,queue,session:consultation_sessions!reports_session_id_fkey(pharmacist_id))")
                             .queryParam("limit", "1")
                             .build())
                     .accept(MediaType.APPLICATION_JSON)
@@ -462,7 +465,7 @@ public class ClinicalReviewService {
                     .uri(u -> u.path("/rest/v1/report_assessments")
                             .queryParam("report_id", "eq." + reportId)
                             .queryParam("select", "id,report_id,reviewer_id,status,locked_at,"
-                                    + "report:reports!report_assessments_report_id_fkey(id,status,topic,session:consultation_sessions!reports_session_id_fkey(pharmacist_id))")
+                                    + "report:reports!report_assessments_report_id_fkey(id,status,topic,category,queue,session:consultation_sessions!reports_session_id_fkey(pharmacist_id))")
                             .queryParam("limit", "1")
                             .build())
                     .accept(MediaType.APPLICATION_JSON)
@@ -514,7 +517,25 @@ public class ClinicalReviewService {
         }
     }
 
+    private static boolean isExcludedFromClinicalReview(Map<String, Object> report) {
+        Object categoryObj = report.get("category");
+        if (categoryObj != null && "SAFETY".equalsIgnoreCase(categoryObj.toString())) {
+            return true;
+        }
+        Object queueObj = report.get("queue");
+        if (queueObj != null && "SAFETY".equalsIgnoreCase(queueObj.toString())) {
+            return true;
+        }
+        if (queueObj != null && !queueObj.toString().isBlank() && !"CLINICAL".equalsIgnoreCase(queueObj.toString())) {
+            return true;
+        }
+        return false;
+    }
+
     private static void ensureClinicalTopic(Map<String, Object> report) {
+        if (isExcludedFromClinicalReview(report)) {
+            throw new HttpError(HttpStatus.FORBIDDEN, "Khiếu nại này không thuộc hàng chờ thẩm định chuyên môn");
+        }
         Object topicObj = report.get("topic");
         if (topicObj != null && !"CONSULTATION".equalsIgnoreCase(topicObj.toString())) {
             throw new HttpError(HttpStatus.FORBIDDEN, "Khiếu nại này không thuộc hàng chờ thẩm định chuyên môn");

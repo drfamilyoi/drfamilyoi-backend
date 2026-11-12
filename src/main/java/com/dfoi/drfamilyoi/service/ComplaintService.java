@@ -7,6 +7,7 @@ import com.dfoi.drfamilyoi.jobs.Notification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -31,28 +32,40 @@ public class ComplaintService {
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
     private final PharmacistFlagService flagService;
+    private final ReportRoutingService routingService;
 
-    public ComplaintService(ConsultationRpc rpc, FcmClient fcm) {
-        this(rpc, fcm, null);
-    }
-
+    /** flagService / routingService là tùy chọn để các slice test cũ không phải nạp thêm bean. */
     @Autowired
-    public ComplaintService(ConsultationRpc rpc, FcmClient fcm, @Autowired(required = false) PharmacistFlagService flagService) {
+    public ComplaintService(
+            ConsultationRpc rpc,
+            FcmClient fcm,
+            @Autowired(required = false) PharmacistFlagService flagService,
+            @Autowired(required = false) ReportRoutingService routingService) {
         this.rpc = rpc;
         this.fcm = fcm;
         this.flagService = flagService;
+        this.routingService = routingService;
     }
 
-    public JsonNode submit(String actor, String topic, String reason, String session, List<String> messageIds) {
+    public JsonNode submit(Jwt jwt, String actor, String topic, String category, String reason, String session, List<String> messageIds) {
         List<String> ids = messageIds == null ? List.of() : messageIds;
         ids.forEach(id -> uuid(id, "message id"));
-        return rpc.call("submit_report", args("p_actor", actor, "p_topic", topic, "p_reason", reason,
-                "p_session", session == null || session.isBlank() ? null : uuid(session, "consultation id"),
+        String cleanSession = session == null || session.isBlank() ? null : uuid(session, "consultation id");
+
+        ReportRoutingService.RoutingDecision decision = routingService == null ? null
+                : routingService.prepareRouting(jwt, actor, topic, category, cleanSession);
+
+        JsonNode created = rpc.call("submit_report", args("p_actor", actor,
+                "p_topic", decision != null ? decision.legacyTopic() : topic, "p_reason", reason,
+                "p_session", cleanSession,
                 "p_message_ids", ids.isEmpty() ? null : ids));
+
+        return decision != null ? routingService.finalizeSubmittedReport(decision, created) : created;
     }
 
     public JsonNode mine(String actor) {
-        return rpc.call("my_reports", args("p_actor", actor));
+        JsonNode raw = rpc.call("my_reports", args("p_actor", actor));
+        return routingService != null ? routingService.sanitizeMyReports(actor, raw) : raw;
     }
 
     /**
