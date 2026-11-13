@@ -327,7 +327,7 @@ public class PharmacistService {
     /**
      * Một số CCHN chỉ thuộc một người: hồ sơ chưa bị từ chối hoặc hồ sơ hành nghề của người khác đã có số này.
      * Số TEST… luôn được nhận. Đọc bằng service_role — RLS chỉ cho người gọi thấy hồ sơ của chính mình. Cùng luật với
-     * {@code licence_number_available} (migration 118 của mobile).
+     * {@code licence_number_available} (migration 124 của mobile, chạy trên live dưới tên 118).
      */
     private boolean licenceTakenByOther(String uid, String rawNumber) {
         String number = LicenceRules.normalizeLicenceNumber(rawNumber);
