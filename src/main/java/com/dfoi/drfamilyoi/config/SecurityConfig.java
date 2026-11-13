@@ -64,8 +64,6 @@ public class SecurityConfig {
                         .requestMatchers("/payments/webhook/**", "/jobs/**").permitAll()
                         // ZegoCloud's room callbacks (DFOI-255): signed with ZEGO_CALLBACK_SECRET.
                         .requestMatchers(HttpMethod.POST, "/zego/callback").permitAll()
-                        // fix #3: callback của Cloud Recording, cùng chữ ký ZEGO_CALLBACK_SECRET.
-                        .requestMatchers(HttpMethod.POST, "/zego/recording-callback").permitAll()
                         // Where gateways send the user back: a static "go back to the app" page.
                         .requestMatchers(HttpMethod.GET, "/payments/return").permitAll()
                         .anyRequest().authenticated()

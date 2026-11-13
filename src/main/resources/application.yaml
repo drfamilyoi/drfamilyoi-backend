@@ -73,13 +73,3 @@ zego:
   app-id: ${ZEGO_APP_ID:}
   server-secret: ${ZEGO_SERVER_SECRET:}
   callback-secret: ${ZEGO_CALLBACK_SECRET:}
-  # fix #3: ghi âm cuộc gọi (Cloud Recording → Supabase Storage qua S3, bucket call-recordings của migration 119).
-  # Thiếu endpoint hoặc khoá thì không ghi âm; cuộc gọi vẫn chạy.
-  recording:
-    s3-endpoint: ${ZEGO_RECORDING_S3_ENDPOINT:}
-    s3-region: ${ZEGO_RECORDING_S3_REGION:}
-    s3-access-key-id: ${ZEGO_RECORDING_S3_ACCESS_KEY_ID:}
-    s3-secret-access-key: ${ZEGO_RECORDING_S3_SECRET_ACCESS_KEY:}
-    bucket: ${ZEGO_RECORDING_BUCKET:call-recordings}
-    callback-url: ${ZEGO_RECORDING_CALLBACK_URL:https://drfamilyoi-backend.onrender.com/zego/recording-callback}
-    audio-bitrate: ${ZEGO_RECORDING_AUDIO_BITRATE:32000}

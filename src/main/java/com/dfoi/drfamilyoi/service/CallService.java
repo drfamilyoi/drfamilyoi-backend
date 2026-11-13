@@ -48,25 +48,11 @@ public class CallService {
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
     private final ZegoProperties zego;
-    /** fix #3: ghi âm (null trong test cũ / khi không có bean). */
-    private final CallRecordingService recordings;
 
     public CallService(ConsultationRpc rpc, FcmClient fcm, ZegoProperties zego) {
-        this(rpc, fcm, zego, (CallRecordingService) null);
-    }
-
-    /** Spring: ghi âm là tuỳ chọn (slice test không có bean này). */
-    @org.springframework.beans.factory.annotation.Autowired
-    public CallService(ConsultationRpc rpc, FcmClient fcm, ZegoProperties zego,
-                       org.springframework.beans.factory.ObjectProvider<CallRecordingService> recordings) {
-        this(rpc, fcm, zego, recordings.getIfAvailable());
-    }
-
-    public CallService(ConsultationRpc rpc, FcmClient fcm, ZegoProperties zego, CallRecordingService recordings) {
         this.rpc = rpc;
         this.fcm = fcm;
         this.zego = zego;
-        this.recordings = recordings;
     }
 
     /** Caller starts a call: a token for them, a push for the other side. */
@@ -131,8 +117,6 @@ public class CallService {
         for (String token : tokens(r, "answered_tokens", null)) {
             push(Notification.dataOnly(token, Map.of("type", ANSWERED, "callId", callId, "deviceId", answeredOn)), ANSWERED);
         }
-        // fix #3: bên được gọi đã nghe máy → bắt đầu ghi âm (một lần mỗi cuộc gọi, ở nền, không bao giờ chặn cuộc gọi).
-        if (recordings != null) recordings.startQuietly(callId, actor);
         return joinInfo(r.path("call_id").asString(), r.path("session_id").asString(), r.path("type").asString(), actor);
     }
 

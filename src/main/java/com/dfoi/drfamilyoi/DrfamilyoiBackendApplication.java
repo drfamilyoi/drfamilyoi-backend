@@ -2,7 +2,6 @@ package com.dfoi.drfamilyoi;
 
 import com.dfoi.drfamilyoi.ai.AiProperties;
 import com.dfoi.drfamilyoi.call.ZegoProperties;
-import com.dfoi.drfamilyoi.call.ZegoRecordingProperties;
 import com.dfoi.drfamilyoi.jobs.JobsProperties;
 import com.dfoi.drfamilyoi.payment.PaymentProperties;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
@@ -16,8 +15,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
         PaymentProperties.class,
         AiProperties.class,
         JobsProperties.class,
-        ZegoProperties.class,
-        ZegoRecordingProperties.class})
+        ZegoProperties.class})
 public class DrfamilyoiBackendApplication {
 
     public static void main(String[] args) {
