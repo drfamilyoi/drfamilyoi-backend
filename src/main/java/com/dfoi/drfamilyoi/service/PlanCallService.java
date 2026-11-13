@@ -36,8 +36,8 @@ public class PlanCallService {
     /** To the patient once a pharmacist has accepted; tapping it opens the consultation chat. */
     public static final String ACCEPTED = "PLAN_CALL_ACCEPTED";
 
-    /** Anti-spam: after a patient cancels a request, no new one for 1 minute (Huy, 12/11). The app shows the same countdown. */
-    public static final Duration COOLDOWN = Duration.ofMinutes(1);
+    /** Anti-spam: after a patient cancels a request, no new one for 30 seconds (Huy, 12/11). The app shows the same countdown. */
+    public static final Duration COOLDOWN = Duration.ofSeconds(30);
 
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
@@ -107,7 +107,7 @@ public class PlanCallService {
         return rpc.call("plan_call_detail", args("p_actor", actor, "p_request", uuid(request, "request id")));
     }
 
-    /** Cancelling starts the 1-minute cooldown — only when it really cancelled (accepted / expired meanwhile: no clock). */
+    /** Cancelling starts the 30-second cooldown — only when it really cancelled (accepted / expired meanwhile: no clock). */
     public JsonNode cancel(String actor, String request) {
         JsonNode r = rpc.call("plan_call_cancel", args("p_actor", actor, "p_request", uuid(request, "request id")));
         if ("CANCELLED".equals(r.path("status").asString(""))) lastCancelled.put(actor, clock.instant());
