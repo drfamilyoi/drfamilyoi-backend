@@ -182,7 +182,7 @@ class DashboardControllerTest {
                         ]
                         """, MediaType.APPLICATION_JSON));
 
-        // 5. needsAttention (5 bảng, tối đa 5 dòng mỗi mục)
+        // 5. needsAttention (4 bảng, tối đa 5 dòng mỗi mục)
         expectEmptyNeedsAttention("2026-10-05");
 
         MvcResult res = mvc.perform(get("/admin/dashboard").header("Authorization", as(ADMIN)))
@@ -204,7 +204,7 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.paymentMethods[1].method", is("MOMO")))
                 .andExpect(jsonPath("$.paymentMethods[1].count", is(1)))
                 .andExpect(jsonPath("$.sessionsByWeekday", hasSize(7)))
-                .andExpect(jsonPath("$.needsAttention", hasSize(5)))
+                .andExpect(jsonPath("$.needsAttention", hasSize(4)))
                 .andReturn();
 
         // Kiểm tra bất biến: Tổng doanh thu trên thẻ == Tổng doanh thu trong dailySeries
@@ -297,7 +297,7 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.cards.patients").value(nullValue()))
                 .andExpect(jsonPath("$.cards.pharmacists.total", is(5)))
                 .andExpect(jsonPath("$.cards.pharmacists.onDuty", is(2)))
-                .andExpect(jsonPath("$.needsAttention", hasSize(5)));
+                .andExpect(jsonPath("$.needsAttention", hasSize(4)));
     }
 
     @Test
@@ -356,9 +356,6 @@ class DashboardControllerTest {
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_fee_change_requests?")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
-        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/withdraw_requests?")))
-                .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/reports?")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
@@ -383,10 +380,10 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.needsAttention[0].items[0].id", is("a1")))
                 .andExpect(jsonPath("$.needsAttention[0].items[0].label", is("Hồ sơ CCHN: 01/HCM-CCHN")))
                 .andExpect(jsonPath("$.needsAttention[1].type", is("FEE_CHANGE_REQUESTS")))
-                .andExpect(jsonPath("$.needsAttention[4].type", is("EXPIRED_LICENCES")))
-                .andExpect(jsonPath("$.needsAttention[4].count", is(1)))
-                .andExpect(jsonPath("$.needsAttention[4].items[0].id", is("p1")))
-                .andExpect(jsonPath("$.needsAttention[4].items[0].label", is("CME 2025 (hết hạn 2026-10-01)")));
+                .andExpect(jsonPath("$.needsAttention[3].type", is("EXPIRED_LICENCES")))
+                .andExpect(jsonPath("$.needsAttention[3].count", is(1)))
+                .andExpect(jsonPath("$.needsAttention[3].items[0].id", is("p1")))
+                .andExpect(jsonPath("$.needsAttention[3].items[0].label", is("CME 2025 (hết hạn 2026-10-01)")));
         db.verify();
     }
 
@@ -716,9 +713,6 @@ class DashboardControllerTest {
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_fee_change_requests?")))
-                .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
-        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/withdraw_requests?")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/reports?")))
