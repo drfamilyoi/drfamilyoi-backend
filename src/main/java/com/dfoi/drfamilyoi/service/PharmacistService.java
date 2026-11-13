@@ -415,6 +415,8 @@ public class PharmacistService {
             throw HttpError.badRequest("approve must be true or false");
         }
 
+        if (approve && Boolean.TRUE.equals(body.acknowledged())) acknowledgePrecheck(applicationId, adminId);
+
         // Map.of() refuses null values, and p_notes is nullable.
         Map<String, Object> args = new HashMap<>();
         args.put("p_application", applicationId);
@@ -441,12 +443,27 @@ public class PharmacistService {
         }
     }
 
+    /**
+     * DFOI-336: the approval gate (118) accepts NEEDS_REVIEW once an Admin is on record as having looked. A new
+     * pre-check result clears it again (118's guard), so a stamp left by a review that then failed cannot leak.
+     */
+    private void acknowledgePrecheck(String applicationId, String adminId) {
+        supabase.asAdmin().patch()
+                .uri(u -> u.path("/rest/v1/pharmacist_applications")
+                        .queryParam("id", "eq." + applicationId)
+                        .queryParam("precheck_status", "eq.NEEDS_REVIEW")
+                        .build())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("precheck_acknowledged_by", adminId))
+                .retrieve().toBodilessEntity();
+    }
+
     public List<Map<String, Object>> getApplications(String status){
         try{
             List<Map<String, Object>> rows = supabase.asAdmin().get()
                     .uri(u -> {
                         u.path("rest/v1/pharmacist_applications");
-                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_issued_on,licence_year,certificate_path,id_document_paths,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
+                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_issued_on,licence_year,certificate_path,id_document_paths,extra_certificate_paths,portrait_path,precheck_status,precheck_detail,precheck_at,precheck_acknowledged_by,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
                         if(status != null && !status.isBlank()){
                             u.queryParam("status", "eq." + status.toUpperCase());
                         }
@@ -973,6 +990,7 @@ public class PharmacistService {
     public static HttpStatus classifyReviewError(String message) {
         if (message.contains("application not found")) return HttpStatus.NOT_FOUND;
         if (message.contains("already reviewed")) return HttpStatus.CONFLICT;
+        if (message.contains("precheck not passed")) return HttpStatus.CONFLICT;
         return HttpStatus.BAD_GATEWAY;
     }
 

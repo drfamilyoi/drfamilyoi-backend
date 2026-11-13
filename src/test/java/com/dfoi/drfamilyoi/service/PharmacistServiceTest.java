@@ -135,6 +135,7 @@ class PharmacistServiceTest {
         // ADMIN is checked in the controller now (app_metadata.role from the access token hook).
         assertEquals(HttpStatus.NOT_FOUND, PharmacistService.classifyReviewError("application not found"));
         assertEquals(HttpStatus.CONFLICT, PharmacistService.classifyReviewError("already reviewed"));
+        assertEquals(HttpStatus.CONFLICT, PharmacistService.classifyReviewError("conflict: precheck not passed (FAILED)"));
         // Anything the function did not raise on purpose is our problem, not theirs.
         assertEquals(HttpStatus.BAD_GATEWAY, PharmacistService.classifyReviewError("deadlock detected"));
     }

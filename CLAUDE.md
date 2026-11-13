@@ -98,6 +98,14 @@ What changed after this code was written (13/09), and what it means here:
   so the 013 policies still apply underneath. The app's wizard still inserts
   directly until DFOI-197 switches it over. Design:
   `docs/superpowers/specs/2026-10-01-pharmacist-session-application-design.md`.
+- **DFOI-336 pre-check (migration 118).** `ApplicationPrecheck` (pure rules) +
+  `ApplicationPrecheckService` (Storage, Gemini, save). `POST /jobs/application-prechecks`
+  (X-Cron-Secret, cron every minute from 118) and `POST /admin/pharmacist-applications/{id}/precheck`
+  (Admin re-run, PENDING and not already running, 409 otherwise; returns only a saved result).
+  `review` takes `acknowledged: true` for NEEDS_REVIEW; the DB gate answers
+  `conflict: precheck not passed` → 409. Ambiguity (Gemini down, empty reply, misread) is
+  NEEDS_REVIEW, never FAILED: FAILED cannot be approved. Needs 118 before deploy (the list
+  selects `precheck_*`).
 - **013 also auto-approves every application on insert** (a dev-only trigger
   that grants PHARMACIST to the applicant). 014 removes it; it stays until the
   team wants to test the real review flow. Never ship to production with it.

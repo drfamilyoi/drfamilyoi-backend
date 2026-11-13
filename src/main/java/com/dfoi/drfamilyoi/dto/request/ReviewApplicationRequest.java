@@ -4,6 +4,7 @@ package com.dfoi.drfamilyoi.dto.request;
  * {@code POST /pharmacist/applications/{id}/review}. The reviewer is the token
  * holder, never a field here. {@code approve} is an {@link Object} so that only
  * a JSON boolean is accepted — not {@code "true"}, not {@code 1}.
+ * {@code acknowledged}: DFOI-336, the Admin looked at the NEEDS_REVIEW items themselves.
  */
-public record ReviewApplicationRequest(Object approve, String notes) {
+public record ReviewApplicationRequest(Object approve, String notes, Boolean acknowledged) {
 }

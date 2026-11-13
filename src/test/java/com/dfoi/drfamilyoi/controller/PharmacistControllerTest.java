@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.service.ApplicationPrecheckService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
@@ -79,6 +80,8 @@ class PharmacistControllerTest {
     JwtDecoder jwtDecoder;
     @MockitoBean
     SupabaseClients supabase;
+    @MockitoBean
+    ApplicationPrecheckService prechecks;
 
     private String signedIn() {
         when(jwtDecoder.decode("good")).thenReturn(Jwt.withTokenValue("good").header("alg", "ES256")
@@ -112,6 +115,66 @@ class PharmacistControllerTest {
                 .andExpect(requestTo(containsString("select=role")))
                 .andRespond(withSuccess(isAdmin ? "[{\"role\":\"ADMIN\"}]" : "[{\"role\":\"PATIENT\"}]", MediaType.APPLICATION_JSON));
         return server;
+    }
+
+    // -------------------------------------------------------------------------
+    // DFOI-336 · pre-check
+
+    @Test
+    void approvingWithAcknowledgementStampsTheAdminThenReviews() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.PATCH))
+                .andExpect(requestTo(containsString("precheck_status=eq.NEEDS_REVIEW")))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                        .json("{\"precheck_acknowledged_by\":\"" + ME + "\"}"))
+                .andRespond(withSuccess());
+        server.expect(requestTo(DB + "/rest/v1/rpc/review_pharmacist_application"))
+                .andRespond(withSuccess("\"APPROVED\"", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedInAsAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true,\"acknowledged\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"status\":\"APPROVED\"}"));
+        server.verify();
+    }
+
+    @Test
+    void rejectingNeverStampsAnAcknowledgement() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(requestTo(DB + "/rest/v1/rpc/review_pharmacist_application"))
+                .andRespond(withSuccess("\"REJECTED\"", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedInAsAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":false,\"notes\":\"x\",\"acknowledged\":true}"))
+                .andExpect(status().isOk());
+        server.verify();
+    }
+
+    @Test
+    void theDatabaseGateRefusingApprovalIs409() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(requestTo(DB + "/rest/v1/rpc/review_pharmacist_application"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"conflict: precheck not passed (FAILED)\"}"));
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedInAsAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().json("{\"error\":\"conflict: precheck not passed (FAILED)\"}"));
+        server.verify();
+    }
+
+    @Test
+    void recheckIsAdminOnlyAndReturnsTheResult() throws Exception {
+        MockRestServiceServer server = adminServer(false);
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/precheck").header("Authorization", signedIn()))
+                .andExpect(status().isForbidden());
+        server.verify();
+        org.mockito.Mockito.verify(prechecks, org.mockito.Mockito.never()).recheck(any());
+
+        adminServer(true);
+        when(prechecks.recheck(ME)).thenReturn(Map.of("precheck_status", "PASSED"));
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/precheck").header("Authorization", signedInAsAdmin()))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"precheck_status\":\"PASSED\"}"));
     }
 
     // -------------------------------------------------------------------------
