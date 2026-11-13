@@ -156,6 +156,7 @@ class LicenceIssuedOnAndNoExpiryTest {
         List<MockMultipartFile> f = new ArrayList<>();
         f.add(new MockMultipartFile("certificateFile", "cchn.jpg", "image/jpeg", JPEG));
         f.add(new MockMultipartFile("idDocumentFiles", "cccd.png", "image/png", PNG));
+        f.add(new MockMultipartFile("idDocumentFiles", "cccd-sau.png", "image/png", PNG));
         f.add(new MockMultipartFile("portraitPhoto", "portrait.jpg", "image/jpeg", JPEG));
         return f;
     }
@@ -265,7 +266,7 @@ class LicenceIssuedOnAndNoExpiryTest {
             server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                     .andExpect(method(HttpMethod.GET))
                     .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-            server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+            server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                     .andExpect(method(HttpMethod.POST))
                     .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
             server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
@@ -502,7 +503,7 @@ class LicenceIssuedOnAndNoExpiryTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
