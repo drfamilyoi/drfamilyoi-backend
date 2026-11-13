@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.service.ApplicationPrecheckService;
 import com.dfoi.drfamilyoi.common.LicenceRules;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.service.DashboardService;
@@ -98,6 +99,8 @@ class LicenceIssuedOnAndNoExpiryTest {
 
     @MockitoBean
     SupabaseClients supabase;
+    @MockitoBean
+    ApplicationPrecheckService prechecks;
 
     private String signedInAsUser() {
         when(jwtDecoder.decode("user-token")).thenReturn(Jwt.withTokenValue("user-token").header("alg", "ES256")

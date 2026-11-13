@@ -4,6 +4,7 @@ import com.dfoi.drfamilyoi.jobs.DoseTakenJob;
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.MissedDoseJob;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
+import com.dfoi.drfamilyoi.service.ApplicationPrecheckService;
 import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,10 +33,14 @@ public class JobController {
 
     private final DoseTakenJob dosesTaken;
 
-    public JobController(ReminderJob reminders, MissedDoseJob missedDoses, DoseTakenJob dosesTaken) {
+    private final ApplicationPrecheckService prechecks;
+
+    public JobController(ReminderJob reminders, MissedDoseJob missedDoses, DoseTakenJob dosesTaken,
+                         ApplicationPrecheckService prechecks) {
         this.reminders = reminders;
         this.missedDoses = missedDoses;
         this.dosesTaken = dosesTaken;
+        this.prechecks = prechecks;
     }
 
     /** DFOI-361: "Đã uống ___" to the caregivers of a member who just took a dose. pg_cron every minute (117). */
@@ -50,6 +55,22 @@ public class JobController {
             log.error("[jobs/dose-taken] claim failed: {} {}", e.getCode(), e.getMessage());
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
                     "error", "could not claim doses taken",
+                    "db", Map.of("message", e.getMessage(), "code", e.getCode())));
+        }
+    }
+
+    /** DFOI-336: pre-check of PENDING pharmacist applications. pg_cron every minute (118). */
+    @PostMapping("/jobs/application-prechecks")
+    public ResponseEntity<?> applicationPrechecks(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
+        if (!reminders.cronAuthorised(secret)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        }
+        try {
+            return ResponseEntity.ok(JobRun.run("application-prechecks", prechecks::runDue));
+        } catch (PostgrestException e) {
+            log.error("[jobs/application-prechecks] claim failed: {} {}", e.getCode(), e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
+                    "error", "could not claim application prechecks",
                     "db", Map.of("message", e.getMessage(), "code", e.getCode())));
         }
     }

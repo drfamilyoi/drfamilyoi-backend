@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.service.ApplicationPrecheckService;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
@@ -102,6 +103,8 @@ class PharmacistFlagControllerTest {
     JwtDecoder jwtDecoder;
     @MockitoBean
     SupabaseClients supabase;
+    @MockitoBean
+    ApplicationPrecheckService prechecks;
     @MockitoBean
     FcmClient fcm;
     @MockitoBean
