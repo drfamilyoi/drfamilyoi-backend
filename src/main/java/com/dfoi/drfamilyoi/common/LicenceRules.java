@@ -43,6 +43,18 @@ public final class LicenceRules {
 
     public static boolean isValidLicenceNumber(String raw) {
         String s = normalizeLicenceNumber(raw);
-        return s != null && !s.isEmpty() && LICENCE_NUMBER.matcher(s).matches();
+        return s != null && !s.isEmpty() && (isTestLicenceNumber(s) || LICENCE_NUMBER.matcher(s).matches());
+    }
+
+    /** Số bắt đầu bằng {@code TEST} (vd. TEST-0001): luôn nhận, không kiểm trùng — để QA nộp hồ sơ thử. */
+    public static boolean isTestLicenceNumber(String raw) {
+        String s = normalizeLicenceNumber(raw);
+        return s != null && s.startsWith("TEST") && s.length() > 4;
+    }
+
+    /** Số năm tròn kể từ ngày cấp tới {@code today}: cấp 2020 thì năm 2026 khai tối đa 6 năm hành nghề. */
+    public static int maxYearsSinceIssued(LocalDate issuedOn, LocalDate today) {
+        int years = java.time.Period.between(issuedOn, today).getYears();
+        return Math.max(0, years);
     }
 }

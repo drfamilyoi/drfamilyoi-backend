@@ -52,6 +52,7 @@ public class PharmacistService {
     private static final String UNIQUE_VIOLATION = "23505";
     static final String DOCS_BUCKET = "pharmacist-docs";
     static final String ALREADY_APPLIED = "An application already exists for this account";
+    static final String LICENCE_TAKEN = "Số CCHN này đã được đăng ký bởi tài khoản khác.";
     static final String LICENCE_NUMBER_INVALID =
             "licenceNumber is not a valid licence number (e.g. 257/CCHN-D-SYT-TV or 16/HNA-CCHND)";
     private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
@@ -184,6 +185,11 @@ public class PharmacistService {
         // licence_year (deprecated) chỉ còn được suy ra từ ngày cấp, không nhận từ client.
         Integer licenceYear = licenceIssuedOn.getYear();
         Integer years = wholeNumber(f.yearsExperience(), 0, 80, "yearsExperience must be a whole number of years");
+        int maxYears = LicenceRules.maxYearsSinceIssued(licenceIssuedOn, LocalDate.now(VN_ZONE));
+        if (years != null && years > maxYears) {
+            throw HttpError.badRequest("Số năm hành nghề không thể vượt quá số năm kể từ ngày cấp CCHN (tối đa "
+                    + maxYears + " năm).");
+        }
         Integer fee = wholeNumber(f.proposedFeeVnd(), 50000, Integer.MAX_VALUE,
                 "proposedFeeVnd phải từ 50000 và chia hết cho 1000");
         if (fee == null || fee < 50000 || fee % 1000 != 0) {
@@ -231,6 +237,7 @@ public class PharmacistService {
                         .build())
                 .retrieve().body(ROWS);
         if (active != null && !active.isEmpty()) throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
+        if (licenceTakenByOther(uid, f.licenceNumber())) throw new HttpError(HttpStatus.CONFLICT, LICENCE_TAKEN);
 
         List<String> uploaded = new ArrayList<>();
         try {
@@ -283,6 +290,31 @@ public class PharmacistService {
             }
             throw e;
         }
+    }
+
+    /**
+     * Một số CCHN chỉ thuộc một người: hồ sơ chưa bị từ chối hoặc hồ sơ hành nghề của người khác đã có số này.
+     * Số TEST… luôn được nhận. Đọc bằng service_role — RLS chỉ cho người gọi thấy hồ sơ của chính mình. Cùng luật với
+     * {@code licence_number_available} (migration 118 của mobile).
+     */
+    private boolean licenceTakenByOther(String uid, String rawNumber) {
+        String number = LicenceRules.normalizeLicenceNumber(rawNumber);
+        if (LicenceRules.isTestLicenceNumber(number)) return false;
+        for (String table : List.of("pharmacist_applications", "pharmacist_profiles")) {
+            List<Map<String, Object>> rows = supabase.asAdmin().get()
+                    .uri(u -> {
+                        var b = u.path("/rest/v1/" + table)
+                                .queryParam("select", "user_id")
+                                .queryParam("licence_number", "eq." + number)
+                                .queryParam("user_id", "neq." + uid)
+                                .queryParam("limit", "1");
+                        if (table.equals("pharmacist_applications")) b = b.queryParam("status", "neq.REJECTED");
+                        return b.build();
+                    })
+                    .retrieve().body(ROWS);
+            if (rows != null && !rows.isEmpty()) return true;
+        }
+        return false;
     }
 
     /** Uploads under {@code <uid>/} — the first path segment is what docs_own_upload (013) checks. */

@@ -335,6 +335,13 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        // fix #3: số CCHN chưa thuộc người khác (hồ sơ + hồ sơ hành nghề), đọc bằng service_role.
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
@@ -352,6 +359,13 @@ class PharmacistControllerTest {
     private void submitsWithLicence(String input, String stored) throws Exception {
         MockRestServiceServer server = supabaseServer();
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        // fix #3: số CCHN chưa thuộc người khác (hồ sơ + hồ sơ hành nghề), đọc bằng service_role.
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         for (String slug : List.of("cchn-", "cccd-0-", "chan-dung-", "chung-chi-0-")) {
@@ -463,6 +477,13 @@ class PharmacistControllerTest {
     void aRaceLostToTheUniqueIndexRemovesTheUploadsAndAnswers409() throws Exception {
         MockRestServiceServer server = supabaseServer();
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        // fix #3: số CCHN chưa thuộc người khác (hồ sơ + hồ sơ hành nghề), đọc bằng service_role.
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         for (int i = 0; i < 3; i++) {
