@@ -5,9 +5,11 @@ import com.dfoi.drfamilyoi.common.LicenceRules;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -99,6 +101,7 @@ public final class ApplicationPrecheck {
     /** At most {@link #MAX_BYTES}; JPG/PNG photos at least {@link #MIN_SHORT_SIDE_PX} on the short side. */
     static Check size(List<StoredFile> files) {
         List<String> bad = new ArrayList<>();
+        List<String> review = new ArrayList<>();
         for (StoredFile f : files) {
             if (f.bytes() == null) continue; // reported by format
             if (f.bytes().length > MAX_BYTES) {
@@ -109,11 +112,18 @@ public final class ApplicationPrecheck {
             int[] wh = dimensions(f.bytes());
             if (wh != null && Math.min(wh[0], wh[1]) < MIN_SHORT_SIDE_PX) {
                 bad.add(f.label() + ": ảnh " + wh[0] + "×" + wh[1] + " px, quá nhỏ để đọc");
+            } else if (wh == null) {
+                String type = PharmacistService.sniff(f.bytes());
+                // ImageIO reads JPG/PNG only; failing on those can be a valid but unusual file, so a human looks.
+                if ("jpg".equals(type) || "png".equals(type)) {
+                    review.add(f.label() + ": Không đọc được kích thước ảnh — xem tay");
+                }
             }
         }
-        return bad.isEmpty()
-                ? new Check("size", "Dung lượng & độ phân giải", PASSED, null, null, null)
-                : new Check("size", "Dung lượng & độ phân giải", FAILED, String.join("; ", bad), null, null);
+        String label = "Dung lượng & độ phân giải";
+        if (!bad.isEmpty()) return new Check("size", label, FAILED, String.join("; ", bad), null, null);
+        if (!review.isEmpty()) return new Check("size", label, NEEDS_REVIEW, String.join("; ", review), null, null);
+        return new Check("size", label, PASSED, null, null, null);
     }
 
     /** The typed number must be in the CCHN format; a read number that is not is a misread, so a human looks. */
@@ -144,8 +154,7 @@ public final class ApplicationPrecheck {
                     "Tệp CCHN không giống chứng chỉ hành nghề dược", null, null));
             return out;
         }
-        out.add(same("licenceNumber", "Số CCHN",
-                LicenceRules.normalizeLicenceNumber(e.licenceNumber()), LicenceRules.normalizeLicenceNumber(cchn.licenceNumber())));
+        out.add(licenceNumber(e.licenceNumber(), cchn.licenceNumber()));
         out.add(issuer(e.issuer(), cchn.issuer()));
         out.add(issuedOn(e, cchn.issuedOn()));
         out.add(name("nameOnCchn", "Họ tên trên CCHN", e.certificateName(), cchn.fullName()));
@@ -155,9 +164,35 @@ public final class ApplicationPrecheck {
             return out;
         }
         out.add(name("nameOnId", "Họ tên trên CCCD", e.certificateName(), id.fullName()));
-        out.add(same("dateOfBirth", "Ngày sinh (CCHN ↔ CCCD)", cchn.dateOfBirth(), id.dateOfBirth()));
+        out.add(dateOfBirth(cchn.dateOfBirth(), id.dateOfBirth()));
         out.add(idNumber(cchn.idNumber(), id.idNumber()));
         return out;
+    }
+
+    /** A read number off the card that is not in the CCHN format is a misread: NEEDS_REVIEW, never a hard fail. */
+    private static Check licenceNumber(String entered, String read) {
+        String label = "Số CCHN";
+        if (!blank(read) && !LicenceRules.isValidLicenceNumber(read)) {
+            return new Check("licenceNumber", label, NEEDS_REVIEW,
+                    "Số đọc được trên CCHN không đúng mẫu — đối chiếu tay", entered, read);
+        }
+        String a = LicenceRules.normalizeLicenceNumber(entered);
+        String b = LicenceRules.normalizeLicenceNumber(read);
+        if (blank(a) || blank(b)) return new Check("licenceNumber", label, NEEDS_REVIEW, "Không đọc được — đối chiếu tay", entered, read);
+        // OCR often drops the bar of Đ: compare it as D.
+        return a.replace('Đ', 'D').equals(b.replace('Đ', 'D'))
+                ? new Check("licenceNumber", label, PASSED, null, entered, read)
+                : new Check("licenceNumber", label, FAILED, "Không khớp", entered, read);
+    }
+
+    private static Check dateOfBirth(String onCchn, String onCard) {
+        String label = "Ngày sinh (CCHN ↔ CCCD)";
+        LocalDate a = parseDate(onCchn);
+        LocalDate b = parseDate(onCard);
+        if (a == null || b == null) return new Check("dateOfBirth", label, NEEDS_REVIEW, "Không đọc được — đối chiếu tay", onCchn, onCard);
+        return a.equals(b)
+                ? new Check("dateOfBirth", label, PASSED, null, onCchn, onCard)
+                : new Check("dateOfBirth", label, FAILED, "Không khớp", onCchn, onCard);
     }
 
     private static Check same(String key, String label, String entered, String read) {
@@ -220,7 +255,7 @@ public final class ApplicationPrecheck {
 
     /** Width and height from the header only; null for formats ImageIO cannot read (WEBP, PDF). */
     static int[] dimensions(byte[] bytes) {
-        try (ImageInputStream in = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+        try (ImageInputStream in = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             Iterator<ImageReader> readers = ImageIO.getImageReaders(in);
             if (!readers.hasNext()) return null;
             ImageReader r = readers.next();
@@ -235,13 +270,19 @@ public final class ApplicationPrecheck {
         }
     }
 
+    private static final List<DateTimeFormatter> DATE_FORMATS = List.of(
+            DateTimeFormatter.ISO_LOCAL_DATE, DateTimeFormatter.ofPattern("d/M/uuuu"), DateTimeFormatter.ofPattern("uuuu-M-d"));
+
     private static LocalDate parseDate(String s) {
         if (blank(s)) return null;
-        try {
-            return LocalDate.parse(s.trim());
-        } catch (DateTimeParseException e) {
-            return null;
+        for (DateTimeFormatter f : DATE_FORMATS) {
+            try {
+                return LocalDate.parse(s.trim(), f);
+            } catch (DateTimeParseException e) {
+                // try the next layout
+            }
         }
+        return null;
     }
 
     private static String extension(String path) {

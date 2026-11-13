@@ -174,4 +174,23 @@ class ApplicationPrecheckTest {
         assertEquals(FAILED, ApplicationPrecheck.overall(List.of(r, f, p)));
         assertTrue(ApplicationPrecheck.issuerKey("SỞ Y TẾ THÀNH PHỐ ĐÀ NẴNG").equals(ApplicationPrecheck.issuerKey("Sở Y tế Đà Nẵng")));
     }
+
+    @Test
+    void ambiguousReadsNeedReviewNotFailure() throws IOException {
+        CchnText misread = new CchnText(true, CCHN.issuer(), "257/CCHN-D-SYT-T1", CCHN.fullName(), CCHN.dateOfBirth(),
+                CCHN.idNumber(), CCHN.issuedOn(), "", "");
+        List<Check> checks = ApplicationPrecheck.content(ENTERED, misread, ID);
+        assertEquals(NEEDS_REVIEW, find(checks, "licenceNumber").status());
+        assertEquals(NEEDS_REVIEW, ApplicationPrecheck.overall(checks));
+        Entered plainD = new Entered("Trần Minh Khoa", "257/CCHN-D-SYT-DNA", "Sở Y tế Đà Nẵng", LocalDate.of(2019, 5, 20), 2019);
+        assertEquals(PASSED, find(ApplicationPrecheck.content(plainD, CCHN, ID), "licenceNumber").status());
+        IdText dmy = new IdText(true, "048090000123", "TRẦN MINH KHOA", "02/01/1990");
+        assertEquals(PASSED, find(ApplicationPrecheck.content(ENTERED, CCHN, dmy), "dateOfBirth").status());
+        IdText junk = new IdText(true, "048090000123", "TRẦN MINH KHOA", "sinh nam 1990");
+        assertEquals(NEEDS_REVIEW, find(ApplicationPrecheck.content(ENTERED, CCHN, junk), "dateOfBirth").status());
+        byte[] corrupt = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
+        Check size = ApplicationPrecheck.size(List.of(new StoredFile("CCHN", "u/c.png", corrupt)));
+        assertEquals(NEEDS_REVIEW, size.status());
+        assertEquals("CCHN: Không đọc được kích thước ảnh — xem tay", size.reason());
+    }
 }
