@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.jobs.DoseTakenJob;
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.MissedDoseJob;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
@@ -29,9 +30,28 @@ public class JobController {
 
     private final MissedDoseJob missedDoses;
 
-    public JobController(ReminderJob reminders, MissedDoseJob missedDoses) {
+    private final DoseTakenJob dosesTaken;
+
+    public JobController(ReminderJob reminders, MissedDoseJob missedDoses, DoseTakenJob dosesTaken) {
         this.reminders = reminders;
         this.missedDoses = missedDoses;
+        this.dosesTaken = dosesTaken;
+    }
+
+    /** DFOI-361: "Đã uống ___" to the caregivers of a member who just took a dose. pg_cron every minute (117). */
+    @PostMapping("/jobs/dose-taken")
+    public ResponseEntity<?> dosesTaken(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
+        if (!reminders.cronAuthorised(secret)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "unauthorised"));
+        }
+        try {
+            return ResponseEntity.ok(JobRun.run("dose-taken", dosesTaken::run));
+        } catch (PostgrestException e) {
+            log.error("[jobs/dose-taken] claim failed: {} {}", e.getCode(), e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
+                    "error", "could not claim doses taken",
+                    "db", Map.of("message", e.getMessage(), "code", e.getCode())));
+        }
     }
 
     /** DFOI-44: pushes caregivers about doses 30 minutes overdue. pg_cron calls it every 5 minutes. */
