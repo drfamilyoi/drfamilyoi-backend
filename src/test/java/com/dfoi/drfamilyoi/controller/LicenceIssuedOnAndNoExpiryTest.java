@@ -428,8 +428,6 @@ class LicenceIssuedOnAndNoExpiryTest {
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_fee_change_requests?")))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
-        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/withdraw_requests?")))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/reports?")))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
 
@@ -446,11 +444,11 @@ class LicenceIssuedOnAndNoExpiryTest {
 
         mvc.perform(get("/admin/dashboard").header("Authorization", signedInAsAdmin()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.needsAttention", hasSize(5)))
-                .andExpect(jsonPath("$.needsAttention[4].type", is("EXPIRED_LICENCES")))
-                .andExpect(jsonPath("$.needsAttention[4].count", is(1)))
-                .andExpect(jsonPath("$.needsAttention[4].items[0].id", is(ME)))
-                .andExpect(jsonPath("$.needsAttention[4].items[0].label", is("Chứng chỉ CME 2024 (hết hạn 2026-11-01)")));
+                .andExpect(jsonPath("$.needsAttention", hasSize(4)))
+                .andExpect(jsonPath("$.needsAttention[3].type", is("EXPIRED_LICENCES")))
+                .andExpect(jsonPath("$.needsAttention[3].count", is(1)))
+                .andExpect(jsonPath("$.needsAttention[3].items[0].id", is(ME)))
+                .andExpect(jsonPath("$.needsAttention[3].items[0].label", is("Chứng chỉ CME 2024 (hết hạn 2026-11-01)")));
 
         server.verify();
     }
