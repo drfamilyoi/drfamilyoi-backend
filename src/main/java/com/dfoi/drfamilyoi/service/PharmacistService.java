@@ -231,12 +231,20 @@ public class PharmacistService {
         // The unique index would catch this too, but only after the uploads.
         List<Map<String, Object>> active = db.get()
                 .uri(u -> u.path("/rest/v1/pharmacist_applications")
-                        .queryParam("select", "id")
+                        .queryParam("select", "id,status,certificate_path,id_document_paths,portrait_path,extra_certificate_paths")
                         .queryParam("user_id", "eq." + uid)
                         .queryParam("status", "neq.REJECTED")
                         .build())
                 .retrieve().body(ROWS);
-        if (active != null && !active.isEmpty()) throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
+        // fix #4: Admin yêu cầu bổ sung (CHANGES_REQUESTED) → nộp lại cả form, tệp mới, cập nhật đúng hồ sơ đó về PENDING.
+        Map<String, Object> resubmitting = null;
+        if (active != null && !active.isEmpty()) {
+            if (active.size() == 1 && "CHANGES_REQUESTED".equals(text(active.get(0).get("status")))) {
+                resubmitting = active.get(0);
+            } else {
+                throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
+            }
+        }
         if (licenceTakenByOther(uid, f.licenceNumber())) throw new HttpError(HttpStatus.CONFLICT, LICENCE_TAKEN);
 
         List<String> uploaded = new ArrayList<>();
@@ -272,13 +280,36 @@ public class PharmacistService {
             row.put("account_number", account);
             row.put("account_holder_name", f.accountHolderName().trim());
 
-            Map<String, Object> created = db.post()
-                    .uri(u -> u.path("/rest/v1/pharmacist_applications").queryParam("select", "id,status").build())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .accept(SupabaseClients.SINGLE_OBJECT)
-                    .header("Prefer", "return=representation")
-                    .body(row)
-                    .retrieve().body(ROW);
+            Map<String, Object> created;
+            if (resubmitting == null) {
+                created = db.post()
+                        .uri(u -> u.path("/rest/v1/pharmacist_applications").queryParam("select", "id,status").build())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(SupabaseClients.SINGLE_OBJECT)
+                        .header("Prefer", "return=representation")
+                        .body(row)
+                        .retrieve().body(ROW);
+            } else {
+                // Service role: client không có quyền UPDATE hồ sơ của mình. Chỉ khi vẫn còn CHANGES_REQUESTED.
+                String id = text(resubmitting.get("id"));
+                row.remove("user_id");
+                row.put("rejection_reason", null);
+                List<Map<String, Object>> updated = supabase.asAdmin().patch()
+                        .uri(u -> u.path("/rest/v1/pharmacist_applications")
+                                .queryParam("id", "eq." + id)
+                                .queryParam("user_id", "eq." + uid)
+                                .queryParam("status", "eq.CHANGES_REQUESTED")
+                                .queryParam("select", "id,status")
+                                .build())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Prefer", "return=representation")
+                        .body(row)
+                        .retrieve().body(ROWS);
+                if (updated == null || updated.isEmpty()) throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
+                created = updated.get(0);
+                // Tệp cũ không còn được hồ sơ nào trỏ tới.
+                removeQuietly(oldPaths(resubmitting));
+            }
             Map<String, String> out = new LinkedHashMap<>();
             out.put("applicationId", created == null ? null : text(created.get("id")));
             out.put("status", created == null ? null : text(created.get("status")));
@@ -315,6 +346,18 @@ public class PharmacistService {
             if (rows != null && !rows.isEmpty()) return true;
         }
         return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> oldPaths(Map<String, Object> row) {
+        List<String> out = new ArrayList<>();
+        for (String k : List.of("certificate_path", "portrait_path")) {
+            if (row.get(k) instanceof String p && !p.isBlank()) out.add(p);
+        }
+        for (String k : List.of("id_document_paths", "extra_certificate_paths")) {
+            if (row.get(k) instanceof List<?> l) l.forEach(p -> { if (p instanceof String s && !s.isBlank()) out.add(s); });
+        }
+        return out;
     }
 
     /** Uploads under {@code <uid>/} — the first path segment is what docs_own_upload (013) checks. */
