@@ -188,6 +188,10 @@ class ApplicationPrecheckTest {
         assertEquals(PASSED, find(ApplicationPrecheck.content(ENTERED, CCHN, dmy), "dateOfBirth").status());
         IdText junk = new IdText(true, "048090000123", "TRẦN MINH KHOA", "sinh nam 1990");
         assertEquals(NEEDS_REVIEW, find(ApplicationPrecheck.content(ENTERED, CCHN, junk), "dateOfBirth").status());
+        for (String impossible : List.of("1990-02-31", "31/02/1990")) {
+            IdText bad = new IdText(true, "048090000123", "TRẦN MINH KHOA", impossible);
+            assertEquals(NEEDS_REVIEW, find(ApplicationPrecheck.content(ENTERED, CCHN, bad), "dateOfBirth").status(), impossible);
+        }
         byte[] corrupt = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
         Check size = ApplicationPrecheck.size(List.of(new StoredFile("CCHN", "u/c.png", corrupt)));
         assertEquals(NEEDS_REVIEW, size.status());
