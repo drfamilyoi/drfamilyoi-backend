@@ -51,6 +51,8 @@ public class SubscriptionService {
     // DFOI-373: GOLD is sold again; prices and periods are migration 096's.
     private static final Set<String> PACKAGES = Set.of("FAMILY", "GOLD");
     private static final Set<String> PERIODS = Set.of("MONTHLY", "YEARLY");
+    /** DFOI-385: plan rank, same order as subscription_packages.sort (FREE < FAMILY < GOLD). */
+    private static final Map<String, Integer> RANK = Map.of("FREE", 1, "FAMILY", 2, "GOLD", 3);
     private static final Map<String, String> NAMES = Map.of("FAMILY", "Gia đình là số 1", "GOLD", "Sức khỏe là Vàng");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/yyyy").withZone(VnpayGateway.VN);
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(VnpayGateway.VN);
@@ -100,6 +102,11 @@ public class SubscriptionService {
         PaymentGateway gateway = gateways.get(gatewayCode)
                 .orElseThrow(() -> HttpError.badRequest("gateway must be VNPAY, MOMO or PAYOS"));
         if (!gateway.configured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "gateway not available");
+        // DFOI-385: only renew the same plan or upgrade; a lower plan waits until the current one ends.
+        // Migration 116 refuses the same thing inside create_subscription_payment.
+        if (RANK.get(pkg) < RANK.getOrDefault(activePackage(userId), 1)) {
+            throw new HttpError(HttpStatus.CONFLICT, LOWER_PLAN);
+        }
 
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("p_user", userId);
@@ -108,7 +115,14 @@ public class SubscriptionService {
         args.put("p_charge_vnd", gateway.code().equals("PAYOS") && props.payosTestDivisor() != null
                 ? price(pkg, term) / props.payosTestDivisor() : null);
         args.put("p_period", term);
-        JsonNode row = rpc("create_subscription_payment", args).get(0);
+        JsonNode row;
+        try {
+            row = rpc("create_subscription_payment", args).get(0);
+        } catch (PostgrestException e) {
+            // Race with a payment that just activated a higher plan: migration 116's own check.
+            if (String.valueOf(e.getMessage()).contains(LOWER_PLAN)) throw new HttpError(HttpStatus.CONFLICT, LOWER_PLAN);
+            throw e;
+        }
         PaymentGateway.Order order = order(row, clientIp);
 
         PaymentGateway.Checkout checkout;
@@ -526,6 +540,14 @@ public class SubscriptionService {
         JsonNode price = rows.get(0).path("YEARLY".equals(period) ? "yearly_price_vnd" : "price_vnd");
         if (!price.isNumber()) throw HttpError.badRequest("package not sold yearly");
         return price.asLong();
+    }
+
+    static final String LOWER_PLAN = "lower plan than active";
+
+    /** The user's own active plan ({@code active_package}, 060/073): FREE when none. */
+    private String activePackage(String userId) {
+        JsonNode r = rpc("active_package", Map.of("p_user", userId));
+        return r == null || r.isNull() ? "FREE" : r.asString("FREE");
     }
 
     private JsonNode rpc(String function, Map<String, Object> args) {

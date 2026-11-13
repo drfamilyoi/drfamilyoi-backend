@@ -5,12 +5,14 @@ import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.service.BookingService;
 import com.dfoi.drfamilyoi.service.ConsultationNotificationService;
+import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -33,6 +35,7 @@ import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /** DFOI-331: the patient's pushes for a prepaid consultation, and leaving its payment screen unpaid. */
@@ -207,6 +210,55 @@ class SubscriptionServiceTest {
         service.reconcile();
 
         verify(fcm, never()).send(any());
+        db.verify();
+    }
+
+    // ---- DFOI-385: no downgrade while a higher plan is active ----
+
+    private void activePlan(String code) {
+        db.expect(once(), requestTo(REST + "rpc/active_package"))
+                .andExpect(jsonPath("$.p_user").value("pt"))
+                .andRespond(withSuccess("\"" + code + "\"", MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void aGoldUserCannotCheckOutTheLowerFamilyPlan() {
+        activePlan("GOLD");
+
+        HttpError e = assertThrows(HttpError.class, () -> service.checkout("pt", "FAMILY", "VNPAY", "YEARLY", "1.2.3.4"));
+
+        assertEquals(HttpStatus.CONFLICT, e.getStatus());
+        assertEquals("lower plan than active", e.getMessage());
+        db.verify(); // no payment was created
+    }
+
+    @Test
+    void anUpgradeOrRenewalStillReachesThePaymentStep() {
+        for (String[] c : new String[][]{{"FAMILY", "GOLD"}, {"GOLD", "GOLD"}, {"FREE", "FAMILY"}}) {
+            db.reset();
+            activePlan(c[0]);
+            db.expect(once(), requestTo(REST + "rpc/create_subscription_payment"))
+                    .andExpect(jsonPath("$.p_package").value(c[1]))
+                    .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR)
+                            .body("{\"code\":\"XX000\",\"message\":\"stop here\"}").contentType(MediaType.APPLICATION_JSON));
+
+            assertThrows(PostgrestException.class, () -> service.checkout("pt", c[1], "VNPAY", null, "1.2.3.4"),
+                    c[0] + " -> " + c[1]);
+            db.verify();
+        }
+    }
+
+    @Test
+    void theDatabaseRefusalAfterARaceIsAlsoA409() {
+        activePlan("FAMILY");
+        db.expect(once(), requestTo(REST + "rpc/create_subscription_payment"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                        .body("{\"code\":\"P0001\",\"message\":\"conflict: lower plan than active\"}")
+                        .contentType(MediaType.APPLICATION_JSON));
+
+        HttpError e = assertThrows(HttpError.class, () -> service.checkout("pt", "FAMILY", "VNPAY", null, "1.2.3.4"));
+
+        assertEquals(HttpStatus.CONFLICT, e.getStatus());
         db.verify();
     }
 }
