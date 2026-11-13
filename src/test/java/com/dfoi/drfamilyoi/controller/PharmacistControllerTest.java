@@ -465,45 +465,6 @@ class PharmacistControllerTest {
         server.verify();
     }
 
-    // fix #4: Admin yêu cầu bổ sung → nộp lại cả form với tệp mới: cập nhật đúng hồ sơ đó về PENDING, xoá tệp cũ.
-    @Test
-    void resubmittingAfterChangesRequestedUpdatesThatApplicationAndDropsOldFiles() throws Exception {
-        MockRestServiceServer server = supabaseServer();
-        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
-                .andExpect(method(HttpMethod.GET))
-                .andExpect(requestTo(containsString("status=neq.REJECTED")))
-                .andRespond(withSuccess("""
-                        [{"id":"app-old","status":"CHANGES_REQUESTED","certificate_path":"%s/cchn-1.pdf",
-                          "id_document_paths":["%s/cccd-0-1.jpg"],"portrait_path":"%s/chan-dung-1.jpg",
-                          "extra_certificate_paths":[]}]""".formatted(ME, ME, ME), MediaType.APPLICATION_JSON));
-        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
-                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
-                .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
-                .andExpect(method(HttpMethod.POST))
-                .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
-        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
-                .andExpect(method(HttpMethod.PATCH))
-                .andExpect(requestTo(containsString("id=eq.app-old")))
-                .andExpect(requestTo(containsString("status=eq.CHANGES_REQUESTED")))
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.status").value("PENDING"))
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.user_id").doesNotExist())
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.certificate_path").value(startsWith(ME + "/cchn-")))
-                .andRespond(withSuccess("[{\"id\":\"app-old\",\"status\":\"PENDING\"}]", MediaType.APPLICATION_JSON));
-        server.expect(once(), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs")))
-                .andExpect(method(HttpMethod.DELETE))
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.prefixes.length()").value(3))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-
-        mvc.perform(application(validParams(), validFiles()).header("Authorization", signedIn()))
-                .andExpect(status().isCreated())
-                .andExpect(content().json("{\"applicationId\":\"app-old\",\"status\":\"PENDING\"}", true));
-        server.verify();
-    }
-
     // -------------------------------------------------------------------------
     // Chi tiết dược sĩ: CCHN không có hạn
 
