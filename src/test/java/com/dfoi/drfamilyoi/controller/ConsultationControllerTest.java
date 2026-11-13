@@ -40,11 +40,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ConsultationControllerTest {
     @Test void rankedDirectoryUsesOpaqueCursorWithoutChangingLegacyUuidPaging() throws Exception {
         String cursor = "opaque-server-token";
-        success("ranked_directory", Map.of("items", List.of(), "nextCursor", cursor,
+        String photo = "https://example.invalid/pharmacist.png";
+        success("ranked_directory", Map.of("items", List.of(Map.of(
+                "id", PHARMACIST, "name", "Test pharmacist", "specialties", List.of(),
+                "rating", 0, "ratingCount", 0, "onDuty", true, "avatarUrl", photo)), "nextCursor", cursor,
                 "snapshotCursor", "browse", "expiresAt", CREATED.plusSeconds(900), "serverNow", CREATED));
+        db.expect(once(), requestTo(FEES)).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         mvc.perform(get("/api/v1/consultations/pharmacists").param("ranking", "ranked-v1")
                 .param("cursor", cursor).header("Authorization", "Bearer patient"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.nextCursor").value(cursor))
+                .andExpect(jsonPath("$.data.items[0].avatarUrl").value(photo))
                 .andExpect(jsonPath("$.data.nextAfterId").doesNotExist());
         verify(repository).call("ranked_directory",PATIENT,Map.of("limit",20,"cursor",cursor));
         mvc.perform(get("/api/v1/consultations/pharmacists").param("ranking", "ranked-v1")

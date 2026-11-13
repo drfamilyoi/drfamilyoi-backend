@@ -13,7 +13,7 @@ public final class ConsultationDtos {
     /** DFOI-339: the price of one consultation with a pharmacist (086 {@code consultation_fees}); null = no price. */
     public record Fee(long feeVnd) { }
     public record Pharmacist(UUID id, String name, List<String> specialties, BigDecimal rating,
-                             int ratingCount, boolean onDuty, Integer yearsExperience, Fee fee) { }
+                             int ratingCount, boolean onDuty, Integer yearsExperience, Fee fee, String avatarUrl) { }
     public record PublicReview(int rating, String feedback, Instant ratedAt) { }
     public record PublicPharmacistProfile(UUID id, String name, String avatarUrl, String bio,
             String workplace, List<String> specialties, List<String> languages, Integer yearsExperience,
@@ -21,14 +21,15 @@ public final class ConsultationDtos {
             List<PublicReview> reviews, Integer nextOffset, Fee fee) { }
     public record Session(UUID id, UUID patientId, UUID pharmacistId, String patientName, String pharmacistName,
                           String topic, String requestNote, Status status, Instant createdAt, Instant acceptedAt,
-                          Instant endedAt, UUID endedBy, UUID cancelledBy, Instant expiresAt) { }
+                          Instant endedAt, UUID endedBy, UUID cancelledBy, Instant expiresAt,
+                          String pharmacistAvatarUrl, String patientAvatarUrl) { }
     public record Directory(List<Pharmacist> items, UUID nextAfterId, Instant serverNow) { }
     public record RankedDirectory(List<Pharmacist> items, String nextCursor, String snapshotCursor,
                                   Instant expiresAt, Instant serverNow) { }
     public record Sessions(List<Session> items, UUID nextAfterId, Instant serverNow) { }
     public record Detail(Session session, Instant serverNow) { }
     public record PendingRequest(UUID id, UUID patientId, String patientName, String topic, String requestNote,
-                                 Instant createdAt, Instant expiresAt, long waitingSeconds) { }
+                                 Instant createdAt, Instant expiresAt, long waitingSeconds, String patientAvatarUrl) { }
     public record PendingCursor(Instant createdAt, UUID id) { }
     public record PendingInbox(List<PendingRequest> items, PendingCursor nextCursor, Instant serverNow) { }
 }
