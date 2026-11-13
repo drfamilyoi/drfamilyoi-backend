@@ -38,7 +38,7 @@ public class JobController {
         this.dosesTaken = dosesTaken;
     }
 
-    /** DFOI-361: "Đã uống ___" to the caregivers of a member who just took a dose. pg_cron every minute (115). */
+    /** DFOI-361: "Đã uống ___" to the caregivers of a member who just took a dose. pg_cron every minute (117). */
     @PostMapping("/jobs/dose-taken")
     public ResponseEntity<?> dosesTaken(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
         if (!reminders.cronAuthorised(secret)) {

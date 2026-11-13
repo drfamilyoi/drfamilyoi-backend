@@ -15,7 +15,7 @@ import java.util.Map;
 /**
  * DFOI-361 "Đã uống ___": tells a member's caregivers the member just took a dose — the positive side of
  * {@link MissedDoseJob}. The app writes medication_logs itself from several screens, so the database notices:
- * {@code claim_dose_taken_alerts()} (migration 115) stamps each new TAKEN dose once and returns one row per
+ * {@code claim_dose_taken_alerts()} (migration 117) stamps each new TAKEN dose once and returns one row per
  * caregiver still in the group, never the person who tapped "Đã uống". pg_cron calls this every minute.
  *
  * Every row goes into the inbox; the push only when the caregiver has a token and has not turned off
