@@ -215,7 +215,8 @@ public class PharmacistService {
         // Step 2 · documents. Size is Spring's (5 MB a file, 413); type is ours.
         if (isEmpty(f.certificateFile())) throw HttpError.badRequest("certificateFile is required");
         List<MultipartFile> ids = present(f.idDocumentFiles());
-        if (ids.isEmpty()) throw HttpError.badRequest("at least one idDocumentFiles is required");
+        // fix #6: CCCD đủ hai mặt, theo thứ tự [mặt trước, mặt sau] — Admin và kiểm trước (DFOI-336) đọc theo thứ tự này.
+        if (ids.size() < 2) throw HttpError.badRequest("Cần ảnh CCCD cả mặt trước và mặt sau.");
         if (isEmpty(f.portraitPhoto())) throw HttpError.badRequest("portraitPhoto is required");
         Doc certificate = doc("certificateFile", "cchn", f.certificateFile());
         List<Doc> idDocs = new ArrayList<>();
@@ -326,7 +327,7 @@ public class PharmacistService {
     /**
      * Một số CCHN chỉ thuộc một người: hồ sơ chưa bị từ chối hoặc hồ sơ hành nghề của người khác đã có số này.
      * Số TEST… luôn được nhận. Đọc bằng service_role — RLS chỉ cho người gọi thấy hồ sơ của chính mình. Cùng luật với
-     * {@code licence_number_available} (migration 118 của mobile).
+     * {@code licence_number_available} (migration 124 của mobile, chạy trên live dưới tên 118).
      */
     private boolean licenceTakenByOther(String uid, String rawNumber) {
         String number = LicenceRules.normalizeLicenceNumber(rawNumber);

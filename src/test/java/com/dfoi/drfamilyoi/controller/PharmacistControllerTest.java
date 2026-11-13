@@ -289,6 +289,7 @@ class PharmacistControllerTest {
         List<MockMultipartFile> f = new ArrayList<>();
         f.add(new MockMultipartFile("certificateFile", "cchn.jpg", "image/jpeg", JPEG));
         f.add(new MockMultipartFile("idDocumentFiles", "cccd-truoc.png", "image/png", PNG));
+        f.add(new MockMultipartFile("idDocumentFiles", "cccd-sau.png", "image/png", PNG));
         f.add(new MockMultipartFile("portraitPhoto", "IMG_1234.heic", "image/heic", JPEG));
         return f;
     }
@@ -337,7 +338,7 @@ class PharmacistControllerTest {
 
         Map<String, Consumer<List<MockMultipartFile>>> fileCases = new LinkedHashMap<>();
         fileCases.put("certificateFile is required", f -> f.removeIf(x -> x.getName().equals("certificateFile")));
-        fileCases.put("at least one idDocumentFiles is required", f -> f.removeIf(x -> x.getName().equals("idDocumentFiles")));
+        fileCases.put("Cần ảnh CCCD cả mặt trước và mặt sau.", f -> f.removeIf(x -> x.getName().equals("idDocumentFiles")));
         fileCases.put("portraitPhoto is required", f -> f.removeIf(x -> x.getName().equals("portraitPhoto")));
         fileCases.put("portraitPhoto must be a JPG, PNG, WEBP or PDF", f -> {
             f.removeIf(x -> x.getName().equals("portraitPhoto"));
@@ -405,7 +406,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.POST))
@@ -431,7 +432,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        for (String slug : List.of("cchn-", "cccd-0-", "chan-dung-", "chung-chi-0-")) {
+        for (String slug : List.of("cchn-", "cccd-0-", "cccd-1-", "chan-dung-", "chung-chi-0-")) {
             server.expect(once(), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/" + slug)))
                     .andExpect(method(HttpMethod.POST))
                     .andExpect(header("Authorization", "Bearer good"))
@@ -450,7 +451,7 @@ class PharmacistControllerTest {
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.licence_year").value(2019))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.specialties.length()").value(2))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.certificate_path").value(startsWith(ME + "/cchn-")))
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.id_document_paths.length()").value(1))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.id_document_paths.length()").value(2))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.portrait_path").value(startsWith(ME + "/chan-dung-")))
                 .andRespond(withSuccess("{\"id\":\"app-1\",\"status\":\"PENDING\"}", MediaType.APPLICATION_JSON));
 
@@ -482,7 +483,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
@@ -588,7 +589,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             server.expect(once(), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                     .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         }
@@ -600,7 +601,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(DB + "/storage/v1/object/pharmacist-docs"))
                 .andExpect(method(HttpMethod.DELETE))
                 .andExpect(header("apikey", "sb_secret_test"))
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.prefixes.length()").value(3))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.prefixes.length()").value(4))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
 
         mvc.perform(application(validParams(), validFiles()).header("Authorization", signedIn()))
