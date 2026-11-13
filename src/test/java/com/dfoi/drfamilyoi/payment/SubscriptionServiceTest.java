@@ -167,9 +167,8 @@ class SubscriptionServiceTest {
     }
 
     @Test
-    void onlyAConsultationCheckoutCanBeCancelled() {
-        get("payments", row("PENDING", Instant.now()).replace("CONSULTATION", "SUBSCRIPTION"));
-        assertThrows(HttpError.class, () -> service.cancel("pt", PAY));
+    void cancelRefusesAMalformedId() {
+        // DFOI-398: a subscription checkout can be cancelled too (PaymentControllerTest covers it).
         assertThrows(HttpError.class, () -> service.cancel("pt", "not-a-uuid"));
     }
 
