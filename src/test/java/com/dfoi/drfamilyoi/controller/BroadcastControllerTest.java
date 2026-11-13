@@ -252,6 +252,8 @@ class BroadcastControllerTest {
         for (Notification n : notifCaptor.getAllValues()) {
             assertEquals("BROADCAST", n.data().get("type"));
             assertEquals(BROADCAST_ID, n.data().get("broadcast_id"));
+            // Never the medication alarm channel.
+            assertEquals("general", n.channel());
         }
         db.verify();
     }
