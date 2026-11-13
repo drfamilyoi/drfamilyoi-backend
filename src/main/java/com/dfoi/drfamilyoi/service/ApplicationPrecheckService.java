@@ -23,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,7 +47,8 @@ public class ApplicationPrecheckService {
             + "licence_year,certificate_path,id_document_paths,portrait_path,extra_certificate_paths";
     private static final int MAX_TEXT = 200;
 
-    public record Outcome(int claimed, int passed, int needsReview, int failed, int lost) {
+    /** lost = result dropped because the row was resubmitted meanwhile; errors = left RUNNING after an outage. */
+    public record Outcome(int claimed, int passed, int needsReview, int failed, int lost, int errors) {
     }
 
     record Result(String status, Map<String, Object> detail) {
@@ -72,7 +74,7 @@ public class ApplicationPrecheckService {
                 .body(Map.of())
                 .retrieve().body(ROWS);
         if (apps == null) apps = List.of();
-        int passed = 0, review = 0, failed = 0, lost = 0;
+        int passed = 0, review = 0, failed = 0, lost = 0, errors = 0;
         for (Map<String, Object> app : apps) {
             try {
                 Result r = check(app);
@@ -88,22 +90,28 @@ public class ApplicationPrecheckService {
             } catch (RuntimeException e) {
                 // Left RUNNING: the claim takes it again after 10 minutes.
                 log.error("[jobs/application-prechecks] {} failed: {}", app.get("id"), e.toString());
-                lost++;
+                errors++;
             }
         }
-        return new Outcome(apps.size(), passed, review, failed, lost);
+        return new Outcome(apps.size(), passed, review, failed, lost, errors);
     }
 
-    /** {@code POST /admin/pharmacist-applications/{id}/precheck}: run now, PENDING applications only. */
+    /**
+     * {@code POST /admin/pharmacist-applications/{id}/precheck}: run now, PENDING applications only, and not while
+     * another run (the job, or a double click) holds it. Returns only a result that was actually saved.
+     */
     public Map<String, Object> recheck(String id) {
         if (id == null || !UUID.matcher(id).matches()) throw HttpError.badRequest("application id must be a uuid");
         Map<String, Object> claim = new LinkedHashMap<>();
         claim.put("precheck_status", "RUNNING");
-        claim.put("precheck_claimed_at", Instant.now().toString());
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        claim.put("precheck_claimed_at", now.toString());
+        String stale = now.minus(10, ChronoUnit.MINUTES).toString();
         List<Map<String, Object>> rows = supabase.asAdmin().patch()
                 .uri(u -> u.path("/rest/v1/pharmacist_applications")
                         .queryParam("id", "eq." + id)
                         .queryParam("status", "eq.PENDING")
+                        .queryParam("or", "(precheck_status.is.null,precheck_status.neq.RUNNING,precheck_claimed_at.lt." + stale + ")")
                         .queryParam("select", SELECT)
                         .build())
                 .contentType(MediaType.APPLICATION_JSON)
@@ -111,10 +119,12 @@ public class ApplicationPrecheckService {
                 .body(claim)
                 .retrieve().body(ROWS);
         if (rows == null || rows.isEmpty()) {
-            throw new HttpError(HttpStatus.CONFLICT, "Chỉ chạy lại được hồ sơ đang chờ duyệt");
+            throw new HttpError(HttpStatus.CONFLICT, "Chỉ chạy lại được hồ sơ đang chờ duyệt và không đang được kiểm");
         }
         Result r = check(rows.get(0));
-        save(id, r);
+        if (!save(id, r)) {
+            throw new HttpError(HttpStatus.CONFLICT, "Hồ sơ vừa được kiểm hoặc nộp lại ở nơi khác — tải lại để xem kết quả");
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("precheck_status", r.status());
         out.put("precheck_detail", r.detail());
@@ -147,7 +157,7 @@ public class ApplicationPrecheckService {
         if (ai.configured() && certificate != null && certificate.bytes() != null) {
             try {
                 cchn = readCchn(certificate);
-                id = cchn == null ? null : readId(ids);
+                id = cchn == null || !cchn.isLicence() ? null : readId(ids);
             } catch (RuntimeException e) {
                 log.warn("[precheck] OCR failed for {}: {}", app.get("id"), e.getMessage());
                 cchn = null;
@@ -229,12 +239,15 @@ public class ApplicationPrecheckService {
         return first;
     }
 
+    /** An empty or malformed Gemini reply is an outage (NEEDS_REVIEW upstream), never "not a licence" (FAILED). */
     static CchnText cchn(JsonNode n) {
+        if (!n.isObject() || !n.path("isLicence").isBoolean()) throw new IllegalStateException("unreadable OCR reply");
         return new CchnText(n.path("isLicence").asBoolean(false), s(n, "issuer"), s(n, "licenceNumber"),
                 s(n, "fullName"), s(n, "dateOfBirth"), s(n, "idNumber"), s(n, "issuedOn"), s(n, "degree"), s(n, "scope"));
     }
 
     static IdText idCard(JsonNode n) {
+        if (!n.isObject() || !n.path("isIdCard").isBoolean()) throw new IllegalStateException("unreadable OCR reply");
         return new IdText(n.path("isIdCard").asBoolean(false), s(n, "idNumber"), s(n, "fullName"), s(n, "dateOfBirth"));
     }
 

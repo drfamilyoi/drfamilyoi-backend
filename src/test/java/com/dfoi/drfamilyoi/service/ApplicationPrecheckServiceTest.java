@@ -42,6 +42,7 @@ class ApplicationPrecheckServiceTest {
     static final String UID = "22222222-2222-4222-8222-222222222222";
     static final ObjectMapper JSON = JsonMapper.builder().build();
 
+    static final String APP2 = "33333333-3333-4333-8333-333333333333";
     static final String ROW = """
             [{"id":"%s","status":"PENDING","certificate_name":"Trần Minh Khoa","licence_number":"257/CCHN-D-SYT-ĐNA",
               "licence_issuer":"Sở Y tế Đà Nẵng","licence_issued_on":"2019-05-20","licence_year":2019,
@@ -83,7 +84,11 @@ class ApplicationPrecheckServiceTest {
     }
 
     private void saves(String status, String answer) {
-        server.expect(requestTo(containsString(DB + "/rest/v1/pharmacist_applications?id=eq." + APP)))
+        saves(APP, status, answer);
+    }
+
+    private void saves(String app, String status, String answer) {
+        server.expect(requestTo(containsString(DB + "/rest/v1/pharmacist_applications?id=eq." + app)))
                 .andExpect(requestTo(containsString("precheck_status=eq.RUNNING")))
                 .andExpect(method(HttpMethod.PATCH))
                 .andExpect(jsonPath("$.precheck_status").value(status))
@@ -101,7 +106,7 @@ class ApplicationPrecheckServiceTest {
         when(gemini.readImage(eq(ApplicationOcrPrompt.ID_SYSTEM), anyString(), eq("image/png"), any(), any())).thenReturn(CCCD);
         saves("PASSED", "[{\"id\":\"" + APP + "\"}]");
 
-        assertEquals(new ApplicationPrecheckService.Outcome(1, 1, 0, 0, 0), service.runDue());
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 1, 0, 0, 0, 0), service.runDue());
         server.verify();
     }
 
@@ -118,7 +123,7 @@ class ApplicationPrecheckServiceTest {
         when(gemini.readImage(eq(ApplicationOcrPrompt.ID_SYSTEM), anyString(), anyString(), any(), any())).thenReturn(CCCD);
         saves("FAILED", "[{\"id\":\"" + APP + "\"}]");
 
-        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 0, 1, 0), service.runDue());
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 0, 1, 0, 0), service.runDue());
         server.verify();
     }
 
@@ -132,7 +137,7 @@ class ApplicationPrecheckServiceTest {
         when(gemini.readImage(anyString(), anyString(), anyString(), any(), any())).thenThrow(new IllegalStateException("gemini 503"));
         saves("NEEDS_REVIEW", "[{\"id\":\"" + APP + "\"}]");
 
-        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 1, 0, 0), service.runDue());
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 1, 0, 0, 0), service.runDue());
         server.verify();
     }
 
@@ -147,7 +152,90 @@ class ApplicationPrecheckServiceTest {
         when(gemini.readImage(eq(ApplicationOcrPrompt.ID_SYSTEM), anyString(), anyString(), any(), any())).thenReturn(CCCD);
         saves("PASSED", "[]");
 
-        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 0, 0, 1), service.runDue());
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 0, 0, 1, 0), service.runDue());
+        server.verify();
+    }
+
+    private void allFiles() {
+        file("cchn-1.png");
+        file("cccd-0-1.png");
+        file("cccd-1-1.png");
+        file("chan-dung-1.png");
+    }
+
+    @Test
+    void noGeminiKeyIsNeedsReview() {
+        RestClient.Builder builder = RestClient.builder();
+        server = MockRestServiceServer.bindTo(builder).build();
+        service = new ApplicationPrecheckService(new SupabaseClients(
+                new SupabaseProperties(DB, "sb_publishable_test", "sb_secret_test"), builder, JSON),
+                gemini, new AiProperties("", "m"), JSON);
+        claims(ROW);
+        allFiles();
+        saves("NEEDS_REVIEW", "[{\"id\":\"" + APP + "\"}]");
+
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 1, 0, 0, 0), service.runDue());
+        server.verify();
+        verify(gemini, never()).readImage(anyString(), anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void anEmptyGeminiReplyIsNeedsReviewNotFailure() {
+        claims(ROW);
+        allFiles();
+        when(gemini.readImage(anyString(), anyString(), anyString(), any(), any())).thenReturn("");
+        saves("NEEDS_REVIEW", "[{\"id\":\"" + APP + "\"}]");
+
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 1, 0, 0, 0), service.runDue());
+        server.verify();
+    }
+
+    @Test
+    void oneBrokenApplicationDoesNotStopTheOthers() {
+        String one = ROW.strip().substring(1, ROW.strip().length() - 1);
+        String two = "[" + one + "," + one.replace(APP, APP2) + "]";
+        claims(two);
+        server.expect(requestTo(DB + "/storage/v1/object/pharmacist-docs/" + UID + "/cchn-1.png"))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+        allFiles();
+        when(gemini.readImage(eq(ApplicationOcrPrompt.CCHN_SYSTEM), anyString(), anyString(), any(), any())).thenReturn(CCHN);
+        when(gemini.readImage(eq(ApplicationOcrPrompt.ID_SYSTEM), anyString(), anyString(), any(), any())).thenReturn(CCCD);
+        saves(APP2, "PASSED", "[{\"id\":\"" + APP2 + "\"}]");
+
+        assertEquals(new ApplicationPrecheckService.Outcome(2, 1, 0, 0, 0, 1), service.runDue());
+        server.verify();
+    }
+
+    private void recheckClaims() {
+        server.expect(requestTo(containsString(DB + "/rest/v1/pharmacist_applications?id=eq." + APP)))
+                .andExpect(requestTo(containsString("status=eq.PENDING")))
+                .andExpect(requestTo(containsString("precheck_status.neq.RUNNING")))
+                .andExpect(method(HttpMethod.PATCH))
+                .andRespond(withSuccess(ROW, MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void recheckReturnsTheSavedResult() {
+        recheckClaims();
+        allFiles();
+        when(gemini.readImage(eq(ApplicationOcrPrompt.CCHN_SYSTEM), anyString(), anyString(), any(), any())).thenReturn(CCHN);
+        when(gemini.readImage(eq(ApplicationOcrPrompt.ID_SYSTEM), anyString(), anyString(), any(), any())).thenReturn(CCCD);
+        saves("PASSED", "[{\"id\":\"" + APP + "\"}]");
+
+        assertEquals("PASSED", service.recheck(APP).get("precheck_status"));
+        server.verify();
+    }
+
+    @Test
+    void recheckNeverShowsAResultThatWasNotSaved() {
+        recheckClaims();
+        allFiles();
+        when(gemini.readImage(eq(ApplicationOcrPrompt.CCHN_SYSTEM), anyString(), anyString(), any(), any())).thenReturn(CCHN);
+        when(gemini.readImage(eq(ApplicationOcrPrompt.ID_SYSTEM), anyString(), anyString(), any(), any())).thenReturn(CCCD);
+        saves("PASSED", "[]");
+
+        HttpError e = assertThrows(HttpError.class, () -> service.recheck(APP));
+        assertEquals(HttpStatus.CONFLICT, e.getStatus());
         server.verify();
     }
 
