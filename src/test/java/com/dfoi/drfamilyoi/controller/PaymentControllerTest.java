@@ -172,6 +172,7 @@ class PaymentControllerTest {
 
     @Test
     void checkoutPricesInTheDatabaseAndReturnsTheGatewayUrl() throws Exception {
+        freePlan(); // DFOI-385: checkout first reads the user's own active plan
         db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_user").value(USER))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_package").value("FAMILY"))
@@ -199,6 +200,7 @@ class PaymentControllerTest {
     @Test
     void payosChargesThePriceOverTheTestDivisor() throws Exception {
         when(gateway.code()).thenReturn("PAYOS");
+        freePlan(); // DFOI-385: checkout first reads the user's own active plan
         db.expect(once(), requestTo(DB + "/subscription_packages?select=price_vnd,yearly_price_vnd&code=eq.FAMILY"))
                 .andRespond(withSuccess("[{\"price_vnd\":399999,\"yearly_price_vnd\":null}]", MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
@@ -216,6 +218,7 @@ class PaymentControllerTest {
     @Test
     void yearlyGoldCheckoutPassesThePeriodAndPayosDividesTheYearlyPrice() throws Exception {
         when(gateway.code()).thenReturn("PAYOS");
+        freePlan(); // DFOI-385: checkout first reads the user's own active plan
         db.expect(once(), requestTo(DB + "/subscription_packages?select=price_vnd,yearly_price_vnd&code=eq.GOLD"))
                 .andRespond(withSuccess("[{\"price_vnd\":399000,\"yearly_price_vnd\":3990000}]", MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
@@ -266,6 +269,7 @@ class PaymentControllerTest {
 
     @Test
     void aGatewayThatFailsAtCheckoutLeavesTheRowFailedNotPending() throws Exception {
+        freePlan(); // DFOI-385: checkout first reads the user's own active plan
         db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
                 .andRespond(withSuccess("[{\"id\":\"" + PAYMENT + "\",\"reference\":\"DFOI42\",\"order_code\":42,"
                         + "\"amount\":399999,\"created_at\":\"" + CREATED + "\"}]", MediaType.APPLICATION_JSON));
@@ -282,6 +286,7 @@ class PaymentControllerTest {
 
     @Test
     void aSecondOpenCheckoutIs409AndReachesNoGateway() throws Exception {
+        freePlan(); // DFOI-385: checkout first reads the user's own active plan
         db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
                 .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
                         .body("{\"code\":\"P0001\",\"message\":\"conflict: checkout in progress " + PAYMENT + "\"}"));
@@ -811,5 +816,10 @@ class PaymentControllerTest {
         mvc.perform(get("/payments/webhook/vnpay")).andExpect(content().json("{\"ack\":\"OK\"}"));
         db.verify();
         verify(notices).drainQuietly();
+    }
+
+    private void freePlan() {
+        db.expect(once(), requestTo(DB + "/rpc/active_package"))
+                .andRespond(withSuccess("\"FREE\"", MediaType.APPLICATION_JSON));
     }
 }
