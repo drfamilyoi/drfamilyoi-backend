@@ -284,6 +284,20 @@ class PaymentControllerTest {
         db.verify();
     }
 
+    @Test
+    void aSecondOpenCheckoutIs409AndReachesNoGateway() throws Exception {
+        freePlan(); // DFOI-385: checkout first reads the user's own active plan
+        db.expect(once(), requestTo(DB + "/rpc/create_subscription_payment"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"conflict: checkout in progress " + PAYMENT + "\"}"));
+        mvc.perform(post("/subscriptions/checkout").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"package\":\"FAMILY\",\"gateway\":\"VNPAY\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().json("{\"error\":\"checkout in progress\"}", true));
+        db.verify();
+        verify(gateway, never()).checkout(any());
+    }
+
     // ---- webhook ---------------------------------------------------------------------------------
 
     @Test
@@ -617,6 +631,24 @@ class PaymentControllerTest {
         db.verify();
     }
 
+    @Test
+    void cancelClosesTheCallersOpenSubscriptionCheckoutUnlessTheGatewaySaysItWasPaid() throws Exception {
+        String pending = paymentRow("PENDING", 60000);
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andRespond(withSuccess(pending, MediaType.APPLICATION_JSON));
+        when(gateway.query(any())).thenReturn(new Callback("DFOI42", 60000, "", Callback.Outcome.PENDING));
+        db.expect(once(), requestTo(DB + "/rpc/fail_payment"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("CANCELLED"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reason").value("cancelled: patient left the payment screen"))
+                .andRespond(withSuccess("\"CANCELLED\"", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
+                .andRespond(withSuccess(pending.replace("PENDING", "CANCELLED"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/payments/" + PAYMENT + "/cancel").header("Authorization", signedIn()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
+        db.verify();
+    }
+
     private void expectNoClosedConsultations() {
         db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
                 .andExpect(queryParam("status", "eq.CANCELLED"))
@@ -629,15 +661,16 @@ class PaymentControllerTest {
         db.expect(once(), requestTo(startsWith(DB + "/payments?select")))
                 .andExpect(queryParam("status", "eq.PENDING"))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        // Only consultations this job closed itself, or the patient left unpaid (DFOI-331). A CANCELLED
-        // subscription, or a payment the gateway cancelled, is never asked about again.
+        // Only payments this job closed itself, or the user left unpaid (DFOI-331/398), of either purpose.
+        // A payment the gateway itself cancelled is never asked about again.
         db.expect(once(), request -> {
                     String url = java.net.URLDecoder.decode(request.getURI().toString(), java.nio.charset.StandardCharsets.UTF_8);
                     assertEquals(true, url.contains("failure_reason=in.(\"expired: never paid at the gateway\","
                             + "\"cancelled: patient left the payment screen\")"), url);
                 })
                 .andExpect(queryParam("status", "eq.CANCELLED"))
-                .andExpect(queryParam("purpose", "eq.CONSULTATION"))
+                .andExpect(request -> assertEquals(false, request.getURI().toString().contains("purpose="),
+                        request.getURI().toString()))
                 .andExpect(queryParam("created_at", startsWith("gte.")))
                 .andRespond(withSuccess("[" + row("DFOI60", hourAgo, "CONSULTATION") + ","
                         + row("DFOI61", hourAgo, "CONSULTATION") + "]", MediaType.APPLICATION_JSON));

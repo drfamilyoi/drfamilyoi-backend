@@ -67,6 +67,7 @@ public class SubscriptionService {
     static final String NEVER_PAID = "expired: never paid at the gateway";
     // DFOI-331: written when the patient leaves a consultation's payment screen; reconcile asks again about these too.
     static final String LEFT_UNPAID = "cancelled: patient left the payment screen";
+    public static final String CHECKOUT_IN_PROGRESS = "checkout in progress";
     public static final String CHANNEL = "payments";
     public static final String TYPE = "SUBSCRIPTION_ACTIVATED";
     public static final String CONSULTATION_PAID = "CONSULTATION_PAID";
@@ -119,8 +120,14 @@ public class SubscriptionService {
         try {
             row = rpc("create_subscription_payment", args).get(0);
         } catch (PostgrestException e) {
-            // Race with a payment that just activated a higher plan: migration 116's own check.
-            if (String.valueOf(e.getMessage()).contains(LOWER_PLAN)) throw new HttpError(HttpStatus.CONFLICT, LOWER_PLAN);
+            String reason = String.valueOf(e.getMessage());
+            // DFOI-385 (migration 116, kept by 114): race with a payment that just activated a higher plan.
+            // Checked first: it is also a "conflict:" and must not be reported as a checkout in progress.
+            if (reason.contains(LOWER_PLAN)) throw new HttpError(HttpStatus.CONFLICT, LOWER_PLAN);
+            // DFOI-398 (migration 114): one open subscription checkout per account. The app reads its own PENDING row
+            // and offers to wait or to cancel it through POST /payments/{id}/cancel.
+            if (reason.startsWith("conflict:"))
+                throw new HttpError(HttpStatus.CONFLICT, CHECKOUT_IN_PROGRESS);
             throw e;
         }
         PaymentGateway.Order order = order(row, clientIp);
@@ -202,7 +209,8 @@ public class SubscriptionService {
 
     /**
      * {@code POST /payments/{id}/cancel} (DFOI-331): the patient left a consultation's payment screen before it
-     * was paid. Closing it now releases a booking's slot hold instead of waiting for reconcile's 15 minutes. The
+     * was paid. Closing it now releases a booking's slot hold instead of waiting for reconcile's 15 minutes.
+     * DFOI-398: also a subscription checkout left open on another device, so a new one can start (114). The
      * gateway is asked first, so a payment made a moment ago is confirmed rather than cancelled; one that still
      * succeeds later is refunded as LATE_PAYMENT, and reconcile asks again about it like a {@link #NEVER_PAID}.
      * Answers like {@link #status}; a payment no longer PENDING is left as it is.
@@ -211,7 +219,6 @@ public class SubscriptionService {
         if (!UUID_TEXT.matcher(paymentId).matches()) throw HttpError.badRequest("invalid payment id");
         JsonNode pay = payment("id", paymentId, userId);
         if (pay == null) throw new HttpError(HttpStatus.NOT_FOUND, "payment not found");
-        if (!"CONSULTATION".equals(str(pay, "purpose"))) throw HttpError.badRequest("not a consultation payment");
         if ("PENDING".equals(pay.path("status").asString(""))) {
             PaymentGateway gateway = gateways.get(str(pay, "gateway")).orElse(null);
             Callback reported = null;
@@ -239,10 +246,10 @@ public class SubscriptionService {
      * success for it (a consultation is then refunded as LATE_PAYMENT). The patient of a consultation closed
      * that way is told the request was never sent (DFOI-331): they left the app without paying.
      *
-     * A consultation closed that way after only 15 minutes, or by the patient leaving the payment screen
-     * ({@link #cancel}), can still be paid on the gateway's page, and without the IPN nothing would notice: so
-     * each run also asks again about those of the last day ({@code latePaid}). A subscription is closed after
-     * 2 hours and is not asked about again.
+     * A payment closed that way, or by the user leaving it unpaid ({@link #cancel}), can still be paid on the
+     * gateway's page, and without the IPN nothing would notice: so each run also asks again about those of the
+     * last day ({@code latePaid}). A late consultation is refunded; a late subscription still activates its
+     * period (DFOI-398: cancelling a checkout on one device never loses a payment made on the other).
      */
     public Map<String, Object> reconcile() {
         Instant now = Instant.now();
@@ -292,7 +299,6 @@ public class SubscriptionService {
                 .uri(u -> u.path("/rest/v1/payments")
                         .queryParam("select", "id,patient_id,reference,order_code,amount,status,purpose,package,gateway,created_at")
                         .queryParam("status", "eq.CANCELLED")
-                        .queryParam("purpose", "eq.CONSULTATION")
                         .queryParam("failure_reason", "in.(\"" + NEVER_PAID + "\",\"" + LEFT_UNPAID + "\")")
                         .queryParam("created_at", "gte." + now.minus(RECONCILE_WINDOW))
                         .queryParam("order", "created_at")

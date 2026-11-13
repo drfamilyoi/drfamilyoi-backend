@@ -170,9 +170,8 @@ class SubscriptionServiceTest {
     }
 
     @Test
-    void onlyAConsultationCheckoutCanBeCancelled() {
-        get("payments", row("PENDING", Instant.now()).replace("CONSULTATION", "SUBSCRIPTION"));
-        assertThrows(HttpError.class, () -> service.cancel("pt", PAY));
+    void cancelRefusesAMalformedId() {
+        // DFOI-398: a subscription checkout can be cancelled too (PaymentControllerTest covers it).
         assertThrows(HttpError.class, () -> service.cancel("pt", "not-a-uuid"));
     }
 
@@ -259,6 +258,8 @@ class SubscriptionServiceTest {
         HttpError e = assertThrows(HttpError.class, () -> service.checkout("pt", "FAMILY", "VNPAY", null, "1.2.3.4"));
 
         assertEquals(HttpStatus.CONFLICT, e.getStatus());
+        // Also a "conflict:" — must not be reported as DFOI-398's "checkout in progress".
+        assertEquals("lower plan than active", e.getMessage());
         db.verify();
     }
 }
