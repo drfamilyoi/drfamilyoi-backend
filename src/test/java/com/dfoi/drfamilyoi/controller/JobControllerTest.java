@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.jobs.DoseTakenJob;
 import com.dfoi.drfamilyoi.jobs.MissedDoseJob;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.supabase.PostgrestException;
@@ -40,6 +41,21 @@ class JobControllerTest {
     ReminderJob job;
     @MockitoBean
     MissedDoseJob missed;
+    @MockitoBean
+    DoseTakenJob taken;
+
+    @Test
+    void doseTakenNeedsTheSecretAndReportsTheOutcome() throws Exception {
+        when(job.cronAuthorised(null)).thenReturn(false);
+        mvc.perform(post("/jobs/dose-taken")).andExpect(status().isUnauthorized());
+        verify(taken, never()).run();
+
+        when(job.cronAuthorised("s3cret")).thenReturn(true);
+        when(taken.run()).thenReturn(new DoseTakenJob.Outcome(3, 1, 2, 0, 0));
+        mvc.perform(post("/jobs/dose-taken").header("X-Cron-Secret", "s3cret"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"claimed\":3,\"pushed\":1,\"inboxOnly\":2,\"dead\":0,\"failed\":0}"));
+    }
 
     @Test
     void refusesWithoutTheSecretAndNeverRuns() throws Exception {
