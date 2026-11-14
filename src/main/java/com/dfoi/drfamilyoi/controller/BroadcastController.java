@@ -13,6 +13,8 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -44,8 +46,8 @@ public class BroadcastController {
     }
 
     @Operation(
-            summary = "Tạo và gửi thông báo đẩy hàng loạt (AC2)",
-            description = "Tạo bản ghi SENDING, gửi theo lô tối đa 500 token qua FCM, cập nhật kết quả và trả về tóm tắt.",
+            summary = "Tạo và gửi thông báo đẩy hàng loạt hoặc hẹn giờ (AC2)",
+            description = "Nếu không có scheduled_at: gửi ngay (inbox + FCM). Nếu có scheduled_at (5 phút - 30 ngày giờ VN): lưu SCHEDULED.",
             security = @SecurityRequirement(name = "bearerAuth")
     )
     @PostMapping("/admin/broadcasts")
@@ -54,6 +56,33 @@ public class BroadcastController {
             @RequestBody(required = false) Map<String, Object> body) {
         checkAdminRole(jwt);
         return broadcasts.sendBroadcast(jwt.getSubject(), body);
+    }
+
+    @Operation(
+            summary = "Chỉnh sửa chiến dịch thông báo đang hẹn giờ (SCHEDULED)",
+            description = "Chỉ cho phép sửa khi status = SCHEDULED.",
+            security = @SecurityRequirement(name = "bearerAuth")
+    )
+    @RequestMapping(value = "/admin/broadcasts/{id}", method = {RequestMethod.PUT, RequestMethod.PATCH})
+    public Map<String, Object> updateScheduledBroadcast(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id,
+            @RequestBody(required = false) Map<String, Object> body) {
+        checkAdminRole(jwt);
+        return broadcasts.updateScheduledBroadcast(jwt.getSubject(), id, body);
+    }
+
+    @Operation(
+            summary = "Huỷ chiến dịch thông báo đang hẹn giờ (SCHEDULED -> CANCELLED)",
+            description = "Chuyển status sang CANCELLED, ghi nhận cancelled_at và cancelled_by, vẫn giữ trong lịch sử.",
+            security = @SecurityRequirement(name = "bearerAuth")
+    )
+    @PostMapping("/admin/broadcasts/{id}/cancel")
+    public Map<String, Object> cancelScheduledBroadcast(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id) {
+        checkAdminRole(jwt);
+        return broadcasts.cancelScheduledBroadcast(jwt.getSubject(), id);
     }
 
     @Operation(

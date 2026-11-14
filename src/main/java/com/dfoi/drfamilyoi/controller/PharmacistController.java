@@ -93,9 +93,11 @@ public class PharmacistController {
     @GetMapping("/admin/pharmacists")
     public Map<String, Object> getPharmacists(
             @AuthenticationPrincipal Jwt jwt,
-            @RequestParam(required = false) String flagStatus) {
+            @RequestParam(required = false) String flagStatus,
+            @RequestParam(name = "is_clinical_reviewer", required = false) Boolean isClinicalReviewer,
+            @RequestParam(required = false) Boolean suspended) {
         checkAdminRole(jwt);
-        return pharmacists.getPharmacistProfiles(flagStatus);
+        return pharmacists.getPharmacistProfiles(flagStatus, isClinicalReviewer, suspended);
     }
 
     // xem chi tiet co canh bao khieu nai lap lai cua duoc si

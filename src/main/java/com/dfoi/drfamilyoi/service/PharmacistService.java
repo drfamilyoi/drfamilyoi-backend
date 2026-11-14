@@ -506,10 +506,17 @@ public class PharmacistService {
     }
 
     public Map<String, Object> getPharmacistProfiles() {
-        return getPharmacistProfiles(null);
+        return getPharmacistProfiles(null, null, null);
     }
 
     public Map<String, Object> getPharmacistProfiles(String flagStatusFilter) {
+        return getPharmacistProfiles(flagStatusFilter, null, null);
+    }
+
+    public Map<String, Object> getPharmacistProfiles(
+            String flagStatusFilter,
+            Boolean isClinicalReviewerFilter,
+            Boolean suspendedFilter) {
         String normalizedFilter = PharmacistFlagService.normalizeFlagStatusFilter(flagStatusFilter);
         try {
             List<Map<String, Object>> list = supabase.asAdmin().get()
@@ -550,9 +557,11 @@ public class PharmacistService {
 
             for (Map<String, Object> raw : list) {
                 Map<String, Object> row = new HashMap<>(raw);
+                boolean isSuspended = Boolean.TRUE.equals(row.get("suspended"));
+                boolean isClinicalReviewer = Boolean.TRUE.equals(row.get("is_clinical_reviewer"));
                 if (Boolean.TRUE.equals(row.get("on_duty"))) online++;
-                if (Boolean.TRUE.equals(row.get("suspended"))) suspended++;
-                
+                if (isSuspended) suspended++;
+
                 Object expObj = row.get("years_experience");
                 if (expObj instanceof Number n) {
                     totalExp += n.doubleValue();
@@ -560,9 +569,20 @@ public class PharmacistService {
                     try { totalExp += Double.parseDouble(s); } catch (NumberFormatException ignored) {}
                 }
 
-                row.put("is_clinical_reviewer", Boolean.TRUE.equals(row.get("is_clinical_reviewer")));
+                row.put("suspended", isSuspended);
+                row.put("is_clinical_reviewer", isClinicalReviewer);
 
                 String uid = text(row.get("user_id"));
+                if (uid != null && !uid.isBlank()) {
+                    row.putIfAbsent("id", uid);
+                }
+                if (raw.get("users") instanceof Map<?, ?> u) {
+                    row.putIfAbsent("full_name", u.get("full_name"));
+                    row.putIfAbsent("email", u.get("email"));
+                    row.putIfAbsent("phone", u.get("phone"));
+                    row.putIfAbsent("avatar_url", u.get("avatar_url"));
+                }
+
                 PharmacistFlagService.PharmacistFlagSummary summary = uid != null ? flagSummaries.get(uid) : null;
                 int upheldCount30d = summary != null ? summary.upheldCount30d() : 0;
                 String rowFlagStatus = summary != null ? summary.flagStatus() : PharmacistFlagService.STATUS_NONE;
@@ -574,7 +594,10 @@ public class PharmacistService {
                     totalFlagged++;
                 }
 
-                if (normalizedFilter == null || normalizedFilter.equals(rowFlagStatus)) {
+                boolean matchesFlag = normalizedFilter == null || normalizedFilter.equals(rowFlagStatus);
+                boolean matchesReviewer = isClinicalReviewerFilter == null || isClinicalReviewerFilter.equals(isClinicalReviewer);
+                boolean matchesSuspended = suspendedFilter == null || suspendedFilter.equals(isSuspended);
+                if (matchesFlag && matchesReviewer && matchesSuspended) {
                     outList.add(row);
                 }
             }

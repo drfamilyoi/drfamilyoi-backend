@@ -27,6 +27,11 @@ public class ReportManagementController {
 
     public record ReassignBody(String assigneeId) {}
     public record ReclassifyBody(String category, String reason) {}
+    public record AssignReviewerBody(String reviewerId, String reviewer_id) {
+        String effectiveReviewerId() {
+            return reviewerId != null && !reviewerId.isBlank() ? reviewerId : reviewer_id;
+        }
+    }
 
     private final ReportManagementService reportManagement;
     private final PharmacistService pharmacists;
@@ -115,6 +120,29 @@ public class ReportManagementController {
         return routingService.reclassifyReport(jwt.getSubject(), id, category, reason);
     }
 
+    @Operation(summary = "Admin chỉ định / đổi Dược sĩ kiểm duyệt viên (Clinical Reviewer) cho khiếu nại tuyến chuyên môn")
+    @PostMapping("/admin/reports/{id}/assign-reviewer")
+    public Map<String, Object> assignReviewer(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id,
+            @RequestBody(required = false) AssignReviewerBody body) {
+        checkAdminRole(jwt);
+        requireRoutingService();
+        routingService.assignReviewer(jwt.getSubject(), id, body != null ? body.effectiveReviewerId() : null);
+        return reportManagement.getReportDetail(id);
+    }
+
+    @Operation(summary = "Admin gỡ phân công Dược sĩ kiểm duyệt viên khi thẩm định chưa hoàn tất")
+    @PostMapping("/admin/reports/{id}/unassign-reviewer")
+    public Map<String, Object> unassignReviewer(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable String id) {
+        checkAdminRole(jwt);
+        requireRoutingService();
+        routingService.unassignReviewer(jwt.getSubject(), id);
+        return reportManagement.getReportDetail(id);
+    }
+
     @Operation(summary = "Xem danh sách quy tắc định tuyến khiếu nại")
     @GetMapping("/admin/report-routing-rules")
     public Map<String, Object> getRoutingRules(@AuthenticationPrincipal Jwt jwt) {
@@ -123,24 +151,28 @@ public class ReportManagementController {
         return routingService.getRoutingRules();
     }
 
-    @Operation(summary = "Cập nhật quy tắc định tuyến khiếu nại (chỉ áp dụng cho khiếu nại mới)")
+    @Operation(summary = "Cập nhật quy tắc định tuyến khiếu nại (quét và tính lại hàng chờ/ưu tiên cho các ca chưa kết thúc)")
     @PutMapping("/admin/report-routing-rules")
     public Map<String, Object> putRoutingRules(
             @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(name = "apply_to_existing", required = false) Boolean applyToExisting,
+            @RequestParam(name = "recalculate_open_reports", required = false) Boolean recalculateOpenReports,
             @RequestBody(required = false) Map<String, Object> body) {
         checkAdminRole(jwt);
         requireRoutingService();
-        return routingService.updateRoutingRules(jwt.getSubject(), body);
+        return routingService.updateRoutingRules(jwt.getSubject(), body, applyToExisting, recalculateOpenReports);
     }
 
-    @Operation(summary = "Cập nhật một phần quy tắc định tuyến khiếu nại (chỉ áp dụng cho khiếu nại mới)")
+    @Operation(summary = "Cập nhật một phần quy tắc định tuyến khiếu nại (quét và tính lại hàng chờ/ưu tiên cho các ca chưa kết thúc)")
     @PatchMapping("/admin/report-routing-rules")
     public Map<String, Object> patchRoutingRules(
             @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(name = "apply_to_existing", required = false) Boolean applyToExisting,
+            @RequestParam(name = "recalculate_open_reports", required = false) Boolean recalculateOpenReports,
             @RequestBody(required = false) Map<String, Object> body) {
         checkAdminRole(jwt);
         requireRoutingService();
-        return routingService.updateRoutingRules(jwt.getSubject(), body);
+        return routingService.updateRoutingRules(jwt.getSubject(), body, applyToExisting, recalculateOpenReports);
     }
 
     private void checkAdminRole(Jwt jwt) {

@@ -455,4 +455,70 @@ class ClinicalReviewControllerTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error", containsString("đã được nhận bởi dược sĩ khác")));
     }
+
+    @Test
+    void assignedSafetyReportAppearsInMineTabAndDetailIsAccessibleToAssignedReviewer() throws Exception {
+        String myAssessmentsJson = """
+                [
+                  {
+                    "id": "ass-safety-1",
+                    "report_id": "%s",
+                    "reviewer_id": "%s",
+                    "status": "CLAIMED",
+                    "locked_at": null
+                  }
+                ]
+                """.formatted(REPORT_ID, REVIEWER);
+        String safetyReportJson = """
+                [
+                  {
+                    "id": "%s",
+                    "reference": "KN000099",
+                    "topic": "CONSULTATION",
+                    "category": "SAFETY",
+                    "queue": "SAFETY",
+                    "reason": "Phản ứng phụ nghiêm trọng",
+                    "status": "OPEN",
+                    "priority": "HIGH",
+                    "created_at": "2026-11-13T10:00:00Z",
+                    "target_pharmacist_id": "%s",
+                    "reporter_id": "%s",
+                    "session": {
+                      "id": "s-99",
+                      "pharmacist_id": "%s"
+                    },
+                    "report_assessments": [
+                      {
+                        "reviewer_id": "%s"
+                      }
+                    ]
+                  }
+                ]
+                """.formatted(REPORT_ID, TARGET_PHARMACIST, NORMAL_USER, TARGET_PHARMACIST, REVIEWER);
+
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?reviewer_id=eq." + REVIEWER)))
+                .andRespond(withSuccess(myAssessmentsJson, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/reports?id=in.(" + REPORT_ID + ")")))
+                .andRespond(withSuccess(safetyReportJson, MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/api/v1/clinical-reviews?tab=mine").header("Authorization", as(REVIEWER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total_items", is(1)))
+                .andExpect(jsonPath("$.data[0].id", is(REPORT_ID)))
+                .andExpect(jsonPath("$.data[0].category", is("SAFETY")))
+                .andExpect(jsonPath("$.data[0].assessment_status", is("CLAIMED")));
+
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_ID)))
+                .andRespond(withSuccess(safetyReportJson, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_ID)))
+                .andRespond(withSuccess(myAssessmentsJson, MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/api/v1/clinical-reviews/" + REPORT_ID).header("Authorization", as(REVIEWER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id", is(REPORT_ID)))
+                .andExpect(jsonPath("$.is_claimed_by_me", is(true)))
+                .andExpect(jsonPath("$.can_assess", is(true)))
+                .andExpect(jsonPath("$.reporter").doesNotExist());
+    }
 }

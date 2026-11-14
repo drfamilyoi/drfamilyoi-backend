@@ -38,8 +38,10 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -50,6 +52,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -166,6 +169,12 @@ class BroadcastControllerTest {
                 .andExpect(status().isForbidden());
         mvc.perform(get("/admin/broadcasts/" + BROADCAST_ID).header("Authorization", auth))
                 .andExpect(status().isForbidden());
+        mvc.perform(put("/admin/broadcasts/" + BROADCAST_ID).header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T\",\"body\":\"B\",\"audience\":\"ALL\",\"scheduled_at\":\"2030-01-01T10:00:00+07:00\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/admin/broadcasts/" + BROADCAST_ID + "/cancel").header("Authorization", auth))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -185,11 +194,11 @@ class BroadcastControllerTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(post("/admin/broadcasts").header("Authorization", auth)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json.writeValueAsString(Map.of("title", "A".repeat(101), "body", "Nội dung", "audience", "ALL"))))
+                        .content(json.writeValueAsString(Map.of("title", "A".repeat(66), "body", "Nội dung", "audience", "ALL"))))
                 .andExpect(status().isBadRequest());
         mvc.perform(post("/admin/broadcasts").header("Authorization", auth)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json.writeValueAsString(Map.of("title", "Tiêu đề", "body", "B".repeat(501), "audience", "ALL"))))
+                        .content(json.writeValueAsString(Map.of("title", "Tiêu đề", "body", "B".repeat(241), "audience", "ALL"))))
                 .andExpect(status().isBadRequest());
     }
 
@@ -205,6 +214,7 @@ class BroadcastControllerTest {
         expectUsersPage(3, "[" + user(USER_UNREGISTERED, "PHARMACIST", "tok-unreg") + ","
                 + user(USER_TEMP_ERROR, "PHARMACIST", "tok-503") + "]");
         expectUsersPage(5, "[]");
+        expectInboxInsert();
 
         when(fcm.send(argThat(n -> n != null && "tok-ok".equals(n.token())))).thenReturn(true);
         when(fcm.send(argThat(n -> n != null && "tok-unreg".equals(n.token())))).thenReturn(false);
@@ -251,6 +261,7 @@ class BroadcastControllerTest {
         verify(fcm, times(3)).send(notifCaptor.capture());
         for (Notification n : notifCaptor.getAllValues()) {
             assertEquals("BROADCAST", n.data().get("type"));
+            assertEquals("SYSTEM_ANNOUNCEMENT", n.data().get("category"));
             assertEquals(BROADCAST_ID, n.data().get("broadcast_id"));
         }
         db.verify();
@@ -261,6 +272,7 @@ class BroadcastControllerTest {
         expectSendPreamble();
         expectUsersPage(0, "[" + user(USER_OK, "PATIENT", "tok-1") + "," + user(USER_TEMP_ERROR, "PATIENT", "tok-2") + "]");
         expectUsersPage(2, "[]");
+        expectInboxInsert();
 
         // Lỗi hệ thống (thiếu FCM_SERVICE_ACCOUNT_JSON): không phải lỗi của người nhận -> không xóa token nào
         when(fcm.send(argThat(n -> n != null))).thenThrow(new IllegalStateException("FCM_SERVICE_ACCOUNT_JSON is not set"));
@@ -411,5 +423,175 @@ class BroadcastControllerTest {
                 .andExpect(jsonPath("$.deliveries.items[0].error_code", is("UNREGISTERED")))
                 .andExpect(jsonPath("$.deliveries.total_items", is(1)));
         db.verify();
+    }
+
+    @Test
+    void scheduleBroadcastValidatesTimeWindowAndSavesScheduledStatus() throws Exception {
+        String auth = as(ADMIN);
+        String tooSoon = java.time.OffsetDateTime.now(com.dfoi.drfamilyoi.common.LicenceRules.VN_ZONE).plusMinutes(2).toString();
+        String tooFar = java.time.OffsetDateTime.now(com.dfoi.drfamilyoi.common.LicenceRules.VN_ZONE).plusDays(31).toString();
+        String validTime = java.time.OffsetDateTime.now(com.dfoi.drfamilyoi.common.LicenceRules.VN_ZONE).plusMinutes(15).toString();
+
+        mvc.perform(post("/admin/broadcasts").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "title", "Bảo trì", "body", "Hệ thống bảo trì", "audience", "ALL", "scheduled_at", tooSoon))))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/admin/broadcasts").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "title", "Bảo trì", "body", "Hệ thống bảo trì", "audience", "ALL", "scheduled_at", tooFar))))
+                .andExpect(status().isBadRequest());
+
+        db.expect(requestTo("https://example.supabase.co/rest/v1/broadcasts?select=*"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(allOf(
+                        containsString("\"status\":\"SCHEDULED\""),
+                        containsString("\"scheduled_at\""))))
+                .andRespond(withSuccess("""
+                        {
+                          "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                          "title": "Bảo trì",
+                          "body": "Hệ thống bảo trì",
+                          "target_audience": "ALL",
+                          "status": "SCHEDULED",
+                          "scheduled_at": "%s"
+                        }
+                        """.formatted(validTime), MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/broadcasts").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "title", "Bảo trì", "body", "Hệ thống bảo trì", "audience", "ALL", "scheduled_at", validTime))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id", is(BROADCAST_ID)))
+                .andExpect(jsonPath("$.status", is("SCHEDULED")));
+
+        verify(fcm, never()).send(any());
+        db.verify();
+    }
+
+    @Test
+    void updateAndCancelScheduledBroadcastAndRejectWhenNotScheduled() throws Exception {
+        String auth = as(ADMIN);
+        String validTime = java.time.OffsetDateTime.now(com.dfoi.drfamilyoi.common.LicenceRules.VN_ZONE).plusHours(2).toString();
+
+        // PUT /admin/broadcasts/{id} -> 200
+        db.expect(requestTo(allOf(
+                        containsString("/rest/v1/broadcasts?"),
+                        containsString("id=eq." + BROADCAST_ID),
+                        containsString("status=eq.SCHEDULED"))))
+                .andExpect(method(HttpMethod.PATCH))
+                .andRespond(withSuccess("""
+                        [
+                          {
+                            "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                            "title": "Đã sửa",
+                            "body": "Nội dung mới",
+                            "target_audience": "PATIENT",
+                            "status": "SCHEDULED",
+                            "scheduled_at": "%s"
+                          }
+                        ]
+                        """.formatted(validTime), MediaType.APPLICATION_JSON));
+
+        mvc.perform(put("/admin/broadcasts/" + BROADCAST_ID).header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "title", "Đã sửa", "body", "Nội dung mới", "audience", "PATIENT", "scheduled_at", validTime))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title", is("Đã sửa")))
+                .andExpect(jsonPath("$.status", is("SCHEDULED")));
+        db.verify();
+        db.reset();
+
+        // POST /admin/broadcasts/{id}/cancel -> 200
+        db.expect(requestTo(allOf(
+                        containsString("/rest/v1/broadcasts?"),
+                        containsString("id=eq." + BROADCAST_ID),
+                        containsString("status=eq.SCHEDULED"))))
+                .andExpect(method(HttpMethod.PATCH))
+                .andExpect(content().string(allOf(
+                        containsString("\"status\":\"CANCELLED\""),
+                        containsString("\"cancelled_by\":\"" + ADMIN + "\""))))
+                .andRespond(withSuccess("""
+                        [
+                          {
+                            "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                            "status": "CANCELLED",
+                            "cancelled_by": "%s"
+                          }
+                        ]
+                        """.formatted(ADMIN), MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/broadcasts/" + BROADCAST_ID + "/cancel").header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status", is("CANCELLED")));
+        db.verify();
+        db.reset();
+
+        // Cancel when already COMPLETED/CANCELLED -> 409 Conflict
+        db.expect(requestTo(allOf(
+                        containsString("/rest/v1/broadcasts?"),
+                        containsString("status=eq.SCHEDULED"))))
+                .andExpect(method(HttpMethod.PATCH))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(allOf(
+                        containsString("/rest/v1/broadcasts?"),
+                        containsString("id=eq." + BROADCAST_ID))))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"id\":\"" + BROADCAST_ID + "\",\"status\":\"CANCELLED\"}]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/broadcasts/" + BROADCAST_ID + "/cancel").header("Authorization", auth))
+                .andExpect(status().isConflict());
+        db.verify();
+    }
+
+    @Test
+    void scheduledJobClaimsDueBroadcastFetchesRecipientsAtSendTimeAndInsertsInbox() throws Exception {
+        db.expect(requestTo(containsString("/rest/v1/broadcasts?status=eq.SENDING&created_at=lt.")))
+                .andExpect(method(HttpMethod.PATCH))
+                .andRespond(withSuccess());
+        db.expect(requestTo("https://example.supabase.co/rest/v1/rpc/claim_due_scheduled_broadcast"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("""
+                        [
+                          {
+                            "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                            "title": "Lịch hẹn",
+                            "body": "Nội dung hẹn",
+                            "target_audience": "PATIENT",
+                            "created_by": "11111111-1111-4111-8111-111111111111",
+                            "status": "SENDING",
+                            "scheduled_at": "2026-11-13T02:00:00Z",
+                            "created_at": "2026-11-13T01:00:00Z"
+                          }
+                        ]
+                        """, MediaType.APPLICATION_JSON));
+
+        expectUsersPage(0, "[" + user(USER_OK, "PATIENT", "tok-ok") + ","
+                + user(USER_NO_TOKEN, "PATIENT", null) + "]");
+        expectUsersPage(2, "[]");
+        expectInboxInsert();
+
+        when(fcm.send(argThat(n -> n != null && "tok-ok".equals(n.token())))).thenReturn(true);
+
+        db.expect(requestTo("https://example.supabase.co/rest/v1/broadcast_deliveries"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess());
+        expectFinalUpdate();
+
+        broadcastService.processDueScheduledBroadcasts();
+
+        verify(fcm, times(1)).send(any());
+        db.verify();
+    }
+
+    private void expectInboxInsert() {
+        db.expect(requestTo("https://example.supabase.co/rest/v1/rpc/insert_broadcast_notifications"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(containsString("\"p_broadcast_id\":\"" + BROADCAST_ID + "\"")))
+                .andRespond(withSuccess("2", MediaType.APPLICATION_JSON));
     }
 }

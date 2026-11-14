@@ -615,11 +615,11 @@ class ReportRoutingControllerTest {
     }
 
     // =========================================================================
-    // 5. QUY TẮC ĐỊNH TUYẾN: SỬA QUY TẮC KHÔNG ĐỔI CA ĐANG MỞ, CA MỚI DÙNG QUY TẮC MỚI
+    // 5. QUY TẮC ĐỊNH TUYẾN: SỬA QUY TẮC VÀ TỰ ĐỘNG TÍNH LẠI CÁC CA ĐANG MỞ
     // =========================================================================
 
     @Test
-    void updatingRoutingRulesValidatesWhitelistAndAppliesOnlyToNewReports() throws Exception {
+    void updatingRoutingRulesValidatesWhitelistAndCanSkipWhenApplyToExistingFalse() throws Exception {
         // 1) Queue sai whitelist -> 400
         mvc.perform(put("/admin/report-routing-rules")
                         .header("Authorization", asWithRole(ADMIN_1, "ADMIN"))
@@ -634,8 +634,8 @@ class ReportRoutingControllerTest {
                                 """))
                 .andExpect(status().isBadRequest());
 
-        // 2) Cập nhật quy tắc (PATIENT, TECHNICAL) từ SUPPORT/NORMAL sang SUPPORT/HIGH:
-        //    CHỈ gọi PATCH /rest/v1/report_routing_rules, KHÔNG gọi PATCH /rest/v1/reports (không đụng ca đang mở)
+        // 2) Cập nhật quy tắc (PATIENT, TECHNICAL) với apply_to_existing=false:
+        //    CHỈ gọi PATCH /rest/v1/report_routing_rules, KHÔNG gọi PATCH /rest/v1/reports
         db.reset();
         db.expect(requestTo(org.hamcrest.Matchers.allOf(
                 containsString("/rest/v1/report_routing_rules"),
@@ -654,6 +654,7 @@ class ReportRoutingControllerTest {
                         """, MediaType.APPLICATION_JSON));
 
         mvc.perform(patch("/admin/report-routing-rules")
+                        .param("apply_to_existing", "false")
                         .header("Authorization", asWithRole(ADMIN_1, "ADMIN"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -666,9 +667,141 @@ class ReportRoutingControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.updated", is(1)))
-                .andExpect(jsonPath("$.rules[0].default_priority", is("HIGH")));
+                .andExpect(jsonPath("$.rules[0].default_priority", is("HIGH")))
+                .andExpect(jsonPath("$.rerouted_count", is(0)));
 
         db.verify();
+    }
+
+    @Test
+    void updatingRoutingRulesRecalculatesOpenReportsAndLogsEventsAndAffectsClinicalScope() throws Exception {
+        // Cập nhật quy tắc (PATIENT, CONSULTATION_QUALITY) từ CLINICAL/NORMAL sang SUPPORT/LOW
+        db.reset();
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                containsString("/rest/v1/report_routing_rules"),
+                containsString("sender_role=eq.PATIENT"),
+                containsString("category=eq.CONSULTATION_QUALITY")
+        )))
+                .andExpect(method(HttpMethod.PATCH))
+                .andRespond(withSuccess("""
+                        [{
+                          "id": "rule-cq",
+                          "sender_role": "PATIENT",
+                          "category": "CONSULTATION_QUALITY",
+                          "queue": "SUPPORT",
+                          "default_priority": "LOW"
+                        }]
+                        """, MediaType.APPLICATION_JSON));
+
+        // Quét các ca đang mở (status IN ('OPEN', 'IN_PROGRESS'))
+        db.expect(requestTo(containsString("/rest/v1/report_routing_rules?select=sender_role,category,queue,default_priority")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        String openReportsJson = """
+                [
+                  {
+                    "id": "%s",
+                    "reference": "KN-OPEN-1",
+                    "status": "OPEN",
+                    "queue": "CLINICAL",
+                    "priority": "NORMAL",
+                    "category": "CONSULTATION_QUALITY",
+                    "topic": "CONSULTATION",
+                    "reporter_id": "%s",
+                    "reporter": {"id": "%s", "role": "PATIENT"}
+                  },
+                  {
+                    "id": "%s",
+                    "reference": "KN-OPEN-2",
+                    "status": "IN_PROGRESS",
+                    "queue": "SUPPORT",
+                    "priority": "NORMAL",
+                    "category": "OTHER",
+                    "topic": "OTHER",
+                    "reporter_id": "%s",
+                    "reporter": {"id": "%s", "role": "PATIENT"}
+                  },
+                  {
+                    "id": "%s",
+                    "reference": "KN-RESOLVED-3",
+                    "status": "RESOLVED",
+                    "queue": "CLINICAL",
+                    "priority": "NORMAL",
+                    "category": "CONSULTATION_QUALITY",
+                    "topic": "CONSULTATION",
+                    "reporter_id": "%s",
+                    "reporter": {"id": "%s", "role": "PATIENT"}
+                  }
+                ]
+                """.formatted(REPORT_1, PATIENT, PATIENT, REPORT_2, PATIENT, PATIENT, REPORT_3, PATIENT, PATIENT);
+
+        db.expect(requestTo(containsString("/rest/v1/reports?status=in.(OPEN,IN_PROGRESS)")))
+                .andRespond(withSuccess(openReportsJson, MediaType.APPLICATION_JSON));
+
+        // Ca 1 (REPORT_1) có queue thay đổi (CLINICAL -> SUPPORT) và priority thay đổi (NORMAL -> LOW) -> PATCH report
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andExpect(method(HttpMethod.PATCH))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                        .string(org.hamcrest.Matchers.allOf(
+                                containsString("\"queue\":\"SUPPORT\""),
+                                containsString("\"priority\":\"LOW\""))))
+                .andRespond(withSuccess());
+
+        // Ca 1 ghi event ROUTED vào report_events
+        db.expect(requestTo(DB + "/report_events"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                        .string(org.hamcrest.Matchers.allOf(
+                                containsString("\"type\":\"ROUTED\""),
+                                containsString("\"actor_id\":\"" + ADMIN_1 + "\""),
+                                containsString("\"from_value\":\"CLINICAL:NORMAL\""),
+                                containsString("\"to_value\":\"SUPPORT:LOW\""),
+                                containsString("Tự động định tuyến lại theo quy tắc mới"))))
+                .andRespond(withSuccess());
+
+        // Ca 2 (REPORT_2) queue SUPPORT/NORMAL giữ nguyên -> không PATCH
+        // Ca 3 (REPORT_3) status RESOLVED -> bỏ qua
+
+        mvc.perform(put("/admin/report-routing-rules")
+                        .header("Authorization", asWithRole(ADMIN_1, "ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sender_role": "PATIENT",
+                                  "category": "CONSULTATION_QUALITY",
+                                  "queue": "SUPPORT",
+                                  "default_priority": "LOW"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updated", is(1)))
+                .andExpect(jsonPath("$.rules[0].queue", is("SUPPORT")))
+                .andExpect(jsonPath("$.rules[0].default_priority", is("LOW")))
+                .andExpect(jsonPath("$.rerouted_count", is(1)));
+
+        db.verify();
+
+        // Kiểm tra phạm vi chuyên môn sau khi reroute: REPORT_1 giờ có queue = SUPPORT nên assignReviewer sẽ bị chặn 400!
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{
+                          "id": "%s",
+                          "topic": "CONSULTATION",
+                          "category": "CONSULTATION_QUALITY",
+                          "queue": "SUPPORT",
+                          "priority": "LOW",
+                          "status": "OPEN",
+                          "reporter_id": "%s"
+                        }]
+                        """.formatted(REPORT_1, PATIENT), MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer")
+                        .header("Authorization", asWithRole(ADMIN_1, "ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewerId\":\"" + REVIEWER + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", containsString("tuyến chuyên môn")));
     }
 
     // =========================================================================
@@ -996,5 +1129,325 @@ class ReportRoutingControllerTest {
                 // Không có trường SLA
                 .andExpect(jsonPath("$.sla").doesNotExist())
                 .andExpect(jsonPath("$.sla_deadline").doesNotExist());
+    }
+
+    // =========================================================================
+    // 8. ADMIN PHÂN CÔNG / GỠ DƯỢC SĨ KIỂM DUYỆT VIÊN (CLINICAL REVIEWER)
+    // =========================================================================
+
+    @Test
+    void assignReviewerCreatesAssessmentKeepsReportAssignedToRecordsEventAndNotifiesReviewer() throws Exception {
+        String reviewer2 = "77777777-7777-4777-8777-777777777777";
+        String reportRow = """
+                [{
+                  "id": "%s",
+                  "reference": "KN000101",
+                  "reporter_id": "%s",
+                  "session_id": "%s",
+                  "topic": "CONSULTATION",
+                  "category": "SAFETY",
+                  "queue": "SAFETY",
+                  "priority": "HIGH",
+                  "assigned_to": "%s",
+                  "target_pharmacist_id": "%s",
+                  "status": "OPEN",
+                  "created_at": "2026-11-13T10:00:00Z"
+                }]
+                """.formatted(REPORT_1, PATIENT, SESSION, ADMIN_1, PHARMACIST);
+        String reviewerProfile = """
+                [{
+                  "user_id": "%s",
+                  "suspended": false,
+                  "is_clinical_reviewer": true,
+                  "users": {
+                    "id": "%s",
+                    "full_name": "DS. Thẩm Định",
+                    "email": "reviewer@drfamilyoi.test",
+                    "fcm_token": null,
+                    "banned_at": null,
+                    "deleted_at": null
+                  }
+                }]
+                """.formatted(reviewer2, reviewer2);
+
+        // assignReviewer flow
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(reportRow, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/pharmacist_profiles?user_id=eq." + reviewer2)))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(reviewerProfile, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(DB + "/report_assessments"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                        .string(org.hamcrest.Matchers.allOf(
+                                containsString("\"reviewer_id\":\"" + reviewer2 + "\""),
+                                containsString("\"status\":\"CLAIMED\""))))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(DB + "/report_events"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                        .string(org.hamcrest.Matchers.allOf(
+                                containsString("\"type\":\"REVIEWER_ASSIGNED\""),
+                                containsString("\"to_value\":\"" + reviewer2 + "\""))))
+                .andRespond(withSuccess());
+
+        // getReportDetail flow returned as 200 OK
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(reportRow, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/payments?session_id=eq." + SESSION)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/payments?patient_id=eq." + PATIENT)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        [{
+                          "id": "ass-101",
+                          "status": "CLAIMED",
+                          "created_at": "2026-11-13T12:00:00Z",
+                          "reviewer": {"id": "%s", "full_name": "DS. Thẩm Định", "email": "reviewer@drfamilyoi.test"}
+                        }]
+                        """.formatted(reviewer2), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_events?report_id=eq." + REPORT_1)))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        [{
+                          "id": "ev-99",
+                          "report_id": "%s",
+                          "type": "REVIEWER_ASSIGNED",
+                          "actor_id": "%s",
+                          "from_value": null,
+                          "to_value": "%s",
+                          "created_at": "2026-11-13T12:00:00Z",
+                          "actor": {"id": "%s", "full_name": "Admin Một", "email": "admin@test", "role": "ADMIN"}
+                        }]
+                        """.formatted(REPORT_1, ADMIN_1, reviewer2, ADMIN_1), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/users?id=in.(" + reviewer2 + ")")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        [{"id": "%s", "full_name": "DS. Thẩm Định", "email": "reviewer@drfamilyoi.test"}]
+                        """.formatted(reviewer2), MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer")
+                        .header("Authorization", asWithRole(ADMIN_1, "ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewerId\":\"" + reviewer2 + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assigned_to", is(ADMIN_1)))
+                .andExpect(jsonPath("$.clinical_assessment.id", is("ass-101")))
+                .andExpect(jsonPath("$.clinical_assessment.status", is("CLAIMED")))
+                .andExpect(jsonPath("$.clinical_assessment.reviewer_id", is(reviewer2)))
+                .andExpect(jsonPath("$.clinical_assessment.reviewer.id", is(reviewer2)))
+                .andExpect(jsonPath("$.clinical_assessment.reviewer_name", is("DS. Thẩm Định")))
+                .andExpect(jsonPath("$.clinical_assessment.reviewer_email", is("reviewer@drfamilyoi.test")))
+                .andExpect(jsonPath("$.events[0].type", is("REVIEWER_ASSIGNED")))
+                .andExpect(jsonPath("$.events[0].reviewer_name", is("DS. Thẩm Định")));
+
+        verify(inbox).record(eq(reviewer2), eq(null), anyString(), org.mockito.ArgumentMatchers.contains("KN000101"), any());
+        db.verify();
+    }
+
+    @Test
+    void assignReviewerReassignsWhenClaimedAndReturns409WhenCompletedOrResolved() throws Exception {
+        String reviewer2 = "77777777-7777-4777-8777-777777777777";
+        String openReport = """
+                [{"id":"%s","reference":"KN000102","reporter_id":"%s","topic":"CONSULTATION","category":"CONSULTATION_QUALITY","queue":"CLINICAL","target_pharmacist_id":"%s","status":"IN_PROGRESS"}]
+                """.formatted(REPORT_1, PATIENT, PHARMACIST);
+        String reviewerProfile = """
+                [{"user_id":"%s","suspended":false,"is_clinical_reviewer":true,"users":{"id":"%s","full_name":"DS. Mới","email":"new@test","fcm_token":null}}]
+                """.formatted(reviewer2, reviewer2);
+
+        // 1) Đổi reviewer khi đang CLAIMED -> PATCH thành công
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess(openReport, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/pharmacist_profiles?user_id=eq." + reviewer2)))
+                .andRespond(withSuccess(reviewerProfile, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"ass-1","report_id":"%s","reviewer_id":"%s","status":"CLAIMED","locked_at":null}]
+                        """.formatted(REPORT_1, REVIEWER), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?id=eq.ass-1")))
+                .andExpect(method(HttpMethod.PATCH))
+                .andRespond(withSuccess("""
+                        [{"id":"ass-1","report_id":"%s","reviewer_id":"%s","status":"CLAIMED"}]
+                        """.formatted(REPORT_1, reviewer2), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(DB + "/report_events"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                        .string(org.hamcrest.Matchers.allOf(
+                                containsString("\"from_value\":\"" + REVIEWER + "\""),
+                                containsString("\"to_value\":\"" + reviewer2 + "\""))))
+                .andRespond(withSuccess());
+        // detail fetch
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess(openReport, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/payments?patient_id=eq." + PATIENT)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"ass-1","status":"CLAIMED","created_at":"2026-11-13T12:10:00Z","reviewer":{"id":"%s","full_name":"DS. Mới","email":"new@test"}}]
+                        """.formatted(reviewer2), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_events?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer")
+                        .header("Authorization", asWithRole(ADMIN_1, "ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewerId\":\"" + reviewer2 + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.clinical_assessment.reviewer.id", is(reviewer2)));
+        db.verify();
+
+        // 2) Đã COMPLETED -> 409 Conflict
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess(openReport, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/pharmacist_profiles?user_id=eq." + reviewer2)))
+                .andRespond(withSuccess(reviewerProfile, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"ass-1","report_id":"%s","reviewer_id":"%s","status":"COMPLETED","locked_at":null}]
+                        """.formatted(REPORT_1, REVIEWER), MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer")
+                        .header("Authorization", asWithRole(ADMIN_1, "ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewerId\":\"" + reviewer2 + "\"}"))
+                .andExpect(status().isConflict());
+
+        // 3) Report đã RESOLVED -> 409 Conflict
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"%s","topic":"CONSULTATION","category":"CONSULTATION_QUALITY","queue":"CLINICAL","status":"RESOLVED"}]
+                        """.formatted(REPORT_1), MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer")
+                        .header("Authorization", asWithRole(ADMIN_1, "ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewerId\":\"" + reviewer2 + "\"}"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void assignReviewerRejectsInvalidScopeInactiveReviewerConflictOfInterestAndNotFound() throws Exception {
+        String reviewer2 = "77777777-7777-4777-8777-777777777777";
+        String adminAuth = asWithRole(ADMIN_1, "ADMIN");
+
+        // 1) Report không tồn tại -> 404
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer").header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reviewerId\":\"" + reviewer2 + "\"}"))
+                .andExpect(status().isNotFound());
+
+        // 2) Không thuộc tuyến chuyên môn (FINANCE / PAYMENT) -> 400
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"%s","topic":"PAYMENT","category":"PAYMENT","queue":"FINANCE","status":"OPEN"}]
+                        """.formatted(REPORT_1), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer").header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reviewerId\":\"" + reviewer2 + "\"}"))
+                .andExpect(status().isBadRequest());
+
+        // 3) Dược sĩ không có quyền is_clinical_reviewer -> 400
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"%s","topic":"CONSULTATION","category":"CONSULTATION_QUALITY","queue":"CLINICAL","status":"OPEN"}]
+                        """.formatted(REPORT_1), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/pharmacist_profiles?user_id=eq." + reviewer2)))
+                .andRespond(withSuccess("""
+                        [{"user_id":"%s","suspended":false,"is_clinical_reviewer":false}]
+                        """.formatted(reviewer2), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer").header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reviewerId\":\"" + reviewer2 + "\"}"))
+                .andExpect(status().isBadRequest());
+
+        // 4) Dược sĩ bị suspended -> 400
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"%s","topic":"CONSULTATION","category":"CONSULTATION_QUALITY","queue":"CLINICAL","status":"OPEN"}]
+                        """.formatted(REPORT_1), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/pharmacist_profiles?user_id=eq." + reviewer2)))
+                .andRespond(withSuccess("""
+                        [{"user_id":"%s","suspended":true,"is_clinical_reviewer":true}]
+                        """.formatted(reviewer2), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer").header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reviewerId\":\"" + reviewer2 + "\"}"))
+                .andExpect(status().isBadRequest());
+
+        // 5) Xung đột lợi ích: reviewer trùng target_pharmacist_id -> 400
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"%s","reporter_id":"%s","topic":"CONSULTATION","category":"CONSULTATION_QUALITY","queue":"CLINICAL","target_pharmacist_id":"%s","status":"OPEN"}]
+                        """.formatted(REPORT_1, PATIENT, PHARMACIST), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/pharmacist_profiles?user_id=eq." + PHARMACIST)))
+                .andRespond(withSuccess("""
+                        [{"user_id":"%s","suspended":false,"is_clinical_reviewer":true,"users":{"id":"%s","full_name":"DS. Bị Phản Ánh"}}]
+                        """.formatted(PHARMACIST, PHARMACIST), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/assign-reviewer").header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reviewerId\":\"" + PHARMACIST + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", containsString("Xung đột lợi ích")));
+    }
+
+    @Test
+    void unassignReviewerDeletesClaimedAssessmentAndRejectsCompleted() throws Exception {
+        String openReport = """
+                [{"id":"%s","reference":"KN000105","reporter_id":"%s","topic":"CONSULTATION","category":"CONSULTATION_QUALITY","queue":"CLINICAL","status":"IN_PROGRESS"}]
+                """.formatted(REPORT_1, PATIENT);
+        String adminAuth = asWithRole(ADMIN_1, "ADMIN");
+
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess(openReport, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"ass-5","report_id":"%s","reviewer_id":"%s","status":"CLAIMED","locked_at":null}]
+                        """.formatted(REPORT_1, REVIEWER), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?id=eq.ass-5")))
+                .andExpect(method(HttpMethod.DELETE))
+                .andRespond(withSuccess("""
+                        [{"id":"ass-5","reviewer_id":"%s"}]
+                        """.formatted(REVIEWER), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(DB + "/report_events"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                        .string(containsString("\"type\":\"REVIEWER_UNASSIGNED\"")))
+                .andRespond(withSuccess());
+        // detail fetch
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess(openReport, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/payments?patient_id=eq." + PATIENT)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_events?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/unassign-reviewer").header("Authorization", adminAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.clinical_assessment").value(nullValue()));
+        db.verify();
+
+        // Đã COMPLETED -> 409 Conflict
+        db.reset();
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess(openReport, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"ass-5","report_id":"%s","reviewer_id":"%s","status":"COMPLETED","locked_at":null}]
+                        """.formatted(REPORT_1, REVIEWER), MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/admin/reports/" + REPORT_1 + "/unassign-reviewer").header("Authorization", adminAuth))
+                .andExpect(status().isConflict());
     }
 }

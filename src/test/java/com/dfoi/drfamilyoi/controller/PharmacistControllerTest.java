@@ -570,4 +570,55 @@ class PharmacistControllerTest {
                 .andExpect(content().json("{\"error\":\"Không thể cấp quyền kiểm duyệt cho dược sĩ đang bị tạm ngưng\"}"));
         server.verify();
     }
+
+    @Test
+    void getPharmacistsFiltersByClinicalReviewerAndSuspendedWithFlatFields() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        String activeReviewer = "11111111-1111-4111-8111-111111111111";
+        String suspendedReviewer = "22222222-2222-4222-8222-222222222222";
+        String regularPharmacist = "33333333-3333-4333-8333-333333333333";
+
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        [
+                          {
+                            "user_id": "%s",
+                            "suspended": false,
+                            "is_clinical_reviewer": true,
+                            "specialties": ["Nội khoa"],
+                            "users": {"full_name": "DS. Kiểm Duyệt", "email": "rev@test.vn", "phone": "0901111111"}
+                          },
+                          {
+                            "user_id": "%s",
+                            "suspended": true,
+                            "is_clinical_reviewer": true,
+                            "specialties": ["Nhi khoa"],
+                            "users": {"full_name": "DS. Bị Khóa", "email": "susp@test.vn", "phone": "0902222222"}
+                          },
+                          {
+                            "user_id": "%s",
+                            "suspended": false,
+                            "is_clinical_reviewer": false,
+                            "specialties": ["Da liễu"],
+                            "users": {"full_name": "DS. Thường", "email": "reg@test.vn", "phone": "0903333333"}
+                          }
+                        ]
+                        """.formatted(activeReviewer, suspendedReviewer, regularPharmacist), MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/pharmacists")
+                        .param("is_clinical_reviewer", "true")
+                        .param("suspended", "false")
+                        .header("Authorization", signedInAsAdmin()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(activeReviewer))
+                .andExpect(jsonPath("$.data[0].full_name").value("DS. Kiểm Duyệt"))
+                .andExpect(jsonPath("$.data[0].email").value("rev@test.vn"))
+                .andExpect(jsonPath("$.data[0].phone").value("0901111111"))
+                .andExpect(jsonPath("$.data[0].specialties[0]").value("Nội khoa"))
+                .andExpect(jsonPath("$.data[0].is_clinical_reviewer").value(true))
+                .andExpect(jsonPath("$.data[0].suspended").value(false));
+        server.verify();
+    }
 }
