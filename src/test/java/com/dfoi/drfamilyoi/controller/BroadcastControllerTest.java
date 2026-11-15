@@ -263,6 +263,8 @@ class BroadcastControllerTest {
             assertEquals("BROADCAST", n.data().get("type"));
             assertEquals("SYSTEM_ANNOUNCEMENT", n.data().get("category"));
             assertEquals(BROADCAST_ID, n.data().get("broadcast_id"));
+            // Never the medication alarm channel.
+            assertEquals("general", n.channel());
         }
         db.verify();
     }

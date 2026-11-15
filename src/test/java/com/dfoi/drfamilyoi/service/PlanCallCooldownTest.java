@@ -21,7 +21,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** DFOI-376: after a patient cancels a quick-match request, no new one for 1 minute (Huy, 12/11: the clock starts at cancel). */
+/** DFOI-376: after a patient cancels a quick-match request, no new one for 30 seconds (Huy, 12/11: the clock starts at cancel). */
 class PlanCallCooldownTest {
 
     static final String PAT = "00000000-0000-0000-0000-00000000000a";
@@ -59,12 +59,12 @@ class PlanCallCooldownTest {
     }
 
     @Test
-    void afterACancelBlockedFor1MinuteThenAllowed() {
+    void afterACancelBlockedFor30SecondsThenAllowed() {
         cancelAnswers("CANCELLED");
         service.create(PAT, null);
         tick(60); // the clock starts at cancel, not at create
         service.cancel(PAT, REQ);
-        tick(59);
+        tick(29);
         HttpError e = assertThrows(HttpError.class, () -> service.create(PAT, null));
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, e.getStatus());
         tick(1);

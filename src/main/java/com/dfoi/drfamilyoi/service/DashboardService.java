@@ -774,22 +774,7 @@ public class DashboardService {
                         str(row.get("created_at")))
         ));
 
-        // 2. withdraw_requests trạng thái PENDING
-        groups.add(fetchAttentionGroup(
-                "WITHDRAW_REQUESTS",
-                "withdraw_requests",
-                "id,amount,bank_name,created_at",
-                Map.of("status", "eq.PENDING"),
-                "created_at.desc",
-                row -> {
-                    String id = str(row.get("id"));
-                    BigDecimal amount = toBigDecimal(row.get("amount"));
-                    String bank = str(row.get("bank_name"));
-                    String label = "Yêu cầu rút " + amount.toPlainString() + " VND"
-                            + (bank != null ? " (" + bank + ")" : "");
-                    return attentionItem(id, label, str(row.get("created_at")));
-                }
-        ));
+        // DFOI-288/383: không còn ví hay rút tiền từ 09/10/2026 (lương tháng tự chuyển, 083), nên bỏ nhóm WITHDRAW_REQUESTS.
 
         // 3. reports trạng thái PENDING
         groups.add(fetchAttentionGroup(

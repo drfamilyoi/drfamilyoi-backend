@@ -4,6 +4,7 @@ import com.dfoi.drfamilyoi.dto.request.PharmacistApplicationForm;
 import com.dfoi.drfamilyoi.dto.request.ReviewApplicationRequest;
 import com.dfoi.drfamilyoi.dto.response.PharmacistSession;
 import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.service.ApplicationPrecheckService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -32,9 +33,18 @@ import java.util.Map;
 public class PharmacistController {
 
     private final PharmacistService pharmacists;
+    private final ApplicationPrecheckService prechecks;
 
-    public PharmacistController(PharmacistService pharmacists) {
+    public PharmacistController(PharmacistService pharmacists, ApplicationPrecheckService prechecks) {
         this.pharmacists = pharmacists;
+        this.prechecks = prechecks;
+    }
+
+    /** DFOI-336: run the pre-check of one PENDING application now. */
+    @PostMapping("/admin/pharmacist-applications/{id}/precheck")
+    public Map<String, Object> recheck(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        checkAdminRole(jwt);
+        return prechecks.recheck(id);
     }
 
     /** DFOI-169. Where a signed-in pharmacist stands; always 200 for a valid token. */

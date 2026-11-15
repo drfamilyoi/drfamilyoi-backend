@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.controller;
 
 import com.dfoi.drfamilyoi.config.SecurityConfig;
+import com.dfoi.drfamilyoi.service.ApplicationPrecheckService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
@@ -79,6 +80,8 @@ class PharmacistControllerTest {
     JwtDecoder jwtDecoder;
     @MockitoBean
     SupabaseClients supabase;
+    @MockitoBean
+    ApplicationPrecheckService prechecks;
 
     private String signedIn() {
         when(jwtDecoder.decode("good")).thenReturn(Jwt.withTokenValue("good").header("alg", "ES256")
@@ -112,6 +115,66 @@ class PharmacistControllerTest {
                 .andExpect(requestTo(containsString("select=role")))
                 .andRespond(withSuccess(isAdmin ? "[{\"role\":\"ADMIN\"}]" : "[{\"role\":\"PATIENT\"}]", MediaType.APPLICATION_JSON));
         return server;
+    }
+
+    // -------------------------------------------------------------------------
+    // DFOI-336 · pre-check
+
+    @Test
+    void approvingWithAcknowledgementStampsTheAdminThenReviews() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.PATCH))
+                .andExpect(requestTo(containsString("precheck_status=eq.NEEDS_REVIEW")))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                        .json("{\"precheck_acknowledged_by\":\"" + ME + "\"}"))
+                .andRespond(withSuccess());
+        server.expect(requestTo(DB + "/rest/v1/rpc/review_pharmacist_application"))
+                .andRespond(withSuccess("\"APPROVED\"", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedInAsAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true,\"acknowledged\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"status\":\"APPROVED\"}"));
+        server.verify();
+    }
+
+    @Test
+    void rejectingNeverStampsAnAcknowledgement() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(requestTo(DB + "/rest/v1/rpc/review_pharmacist_application"))
+                .andRespond(withSuccess("\"REJECTED\"", MediaType.APPLICATION_JSON));
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedInAsAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":false,\"notes\":\"x\",\"acknowledged\":true}"))
+                .andExpect(status().isOk());
+        server.verify();
+    }
+
+    @Test
+    void theDatabaseGateRefusingApprovalIs409() throws Exception {
+        MockRestServiceServer server = adminServer(true);
+        server.expect(requestTo(DB + "/rest/v1/rpc/review_pharmacist_application"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"P0001\",\"message\":\"conflict: precheck not passed (FAILED)\"}"));
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedInAsAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().json("{\"error\":\"conflict: precheck not passed (FAILED)\"}"));
+        server.verify();
+    }
+
+    @Test
+    void recheckIsAdminOnlyAndReturnsTheResult() throws Exception {
+        MockRestServiceServer server = adminServer(false);
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/precheck").header("Authorization", signedIn()))
+                .andExpect(status().isForbidden());
+        server.verify();
+        org.mockito.Mockito.verify(prechecks, org.mockito.Mockito.never()).recheck(any());
+
+        adminServer(true);
+        when(prechecks.recheck(ME)).thenReturn(Map.of("precheck_status", "PASSED"));
+        mvc.perform(post("/admin/pharmacist-applications/" + ME + "/precheck").header("Authorization", signedInAsAdmin()))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"precheck_status\":\"PASSED\"}"));
     }
 
     // -------------------------------------------------------------------------
@@ -226,6 +289,7 @@ class PharmacistControllerTest {
         List<MockMultipartFile> f = new ArrayList<>();
         f.add(new MockMultipartFile("certificateFile", "cchn.jpg", "image/jpeg", JPEG));
         f.add(new MockMultipartFile("idDocumentFiles", "cccd-truoc.png", "image/png", PNG));
+        f.add(new MockMultipartFile("idDocumentFiles", "cccd-sau.png", "image/png", PNG));
         f.add(new MockMultipartFile("portraitPhoto", "IMG_1234.heic", "image/heic", JPEG));
         return f;
     }
@@ -274,7 +338,7 @@ class PharmacistControllerTest {
 
         Map<String, Consumer<List<MockMultipartFile>>> fileCases = new LinkedHashMap<>();
         fileCases.put("certificateFile is required", f -> f.removeIf(x -> x.getName().equals("certificateFile")));
-        fileCases.put("at least one idDocumentFiles is required", f -> f.removeIf(x -> x.getName().equals("idDocumentFiles")));
+        fileCases.put("Cần ảnh CCCD cả mặt trước và mặt sau.", f -> f.removeIf(x -> x.getName().equals("idDocumentFiles")));
         fileCases.put("portraitPhoto is required", f -> f.removeIf(x -> x.getName().equals("portraitPhoto")));
         fileCases.put("portraitPhoto must be a JPG, PNG, WEBP or PDF", f -> {
             f.removeIf(x -> x.getName().equals("portraitPhoto"));
@@ -335,7 +399,14 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+        // fix #3: số CCHN chưa thuộc người khác (hồ sơ + hồ sơ hành nghề), đọc bằng service_role.
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.POST))
@@ -354,7 +425,14 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        for (String slug : List.of("cchn-", "cccd-0-", "chan-dung-", "chung-chi-0-")) {
+        // fix #3: số CCHN chưa thuộc người khác (hồ sơ + hồ sơ hành nghề), đọc bằng service_role.
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        for (String slug : List.of("cchn-", "cccd-0-", "cccd-1-", "chan-dung-", "chung-chi-0-")) {
             server.expect(once(), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/" + slug)))
                     .andExpect(method(HttpMethod.POST))
                     .andExpect(header("Authorization", "Bearer good"))
@@ -373,7 +451,7 @@ class PharmacistControllerTest {
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.licence_year").value(2019))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.specialties.length()").value(2))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.certificate_path").value(startsWith(ME + "/cchn-")))
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.id_document_paths.length()").value(1))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.id_document_paths.length()").value(2))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.portrait_path").value(startsWith(ME + "/chan-dung-")))
                 .andRespond(withSuccess("{\"id\":\"app-1\",\"status\":\"PENDING\"}", MediaType.APPLICATION_JSON));
 
@@ -385,6 +463,45 @@ class PharmacistControllerTest {
         mvc.perform(application(params, files).header("Authorization", signedIn()))
                 .andExpect(status().isCreated())
                 .andExpect(content().json("{\"applicationId\":\"app-1\",\"status\":\"PENDING\"}", true));
+        server.verify();
+    }
+
+    // fix #4: Admin yêu cầu bổ sung → nộp lại cả form với tệp mới: cập nhật đúng hồ sơ đó về PENDING, xoá tệp cũ.
+    @Test
+    void resubmittingAfterChangesRequestedUpdatesThatApplicationAndDropsOldFiles() throws Exception {
+        MockRestServiceServer server = supabaseServer();
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(requestTo(containsString("status=neq.REJECTED")))
+                .andRespond(withSuccess("""
+                        [{"id":"app-old","status":"CHANGES_REQUESTED","certificate_path":"%s/cchn-1.pdf",
+                          "id_document_paths":["%s/cccd-0-1.jpg"],"portrait_path":"%s/chan-dung-1.jpg",
+                          "extra_certificate_paths":[]}]""".formatted(ME, ME, ME), MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.PATCH))
+                .andExpect(requestTo(containsString("id=eq.app-old")))
+                .andExpect(requestTo(containsString("status=eq.CHANGES_REQUESTED")))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.status").value("PENDING"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.user_id").doesNotExist())
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.certificate_path").value(startsWith(ME + "/cchn-")))
+                .andRespond(withSuccess("[{\"id\":\"app-old\",\"status\":\"PENDING\"}]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs")))
+                .andExpect(method(HttpMethod.DELETE))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.prefixes.length()").value(3))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(application(validParams(), validFiles()).header("Authorization", signedIn()))
+                .andExpect(status().isCreated())
+                .andExpect(content().json("{\"applicationId\":\"app-old\",\"status\":\"PENDING\"}", true));
         server.verify();
     }
 
@@ -465,7 +582,14 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        for (int i = 0; i < 3; i++) {
+        // fix #3: số CCHN chưa thuộc người khác (hồ sơ + hồ sơ hành nghề), đọc bằng service_role.
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        for (int i = 0; i < 4; i++) {
             server.expect(once(), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                     .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         }
@@ -477,7 +601,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(DB + "/storage/v1/object/pharmacist-docs"))
                 .andExpect(method(HttpMethod.DELETE))
                 .andExpect(header("apikey", "sb_secret_test"))
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.prefixes.length()").value(3))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.prefixes.length()").value(4))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
 
         mvc.perform(application(validParams(), validFiles()).header("Authorization", signedIn()))

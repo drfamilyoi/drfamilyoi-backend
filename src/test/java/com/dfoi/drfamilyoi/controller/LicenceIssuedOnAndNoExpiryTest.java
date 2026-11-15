@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.service.ApplicationPrecheckService;
 import com.dfoi.drfamilyoi.common.LicenceRules;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.service.DashboardService;
@@ -98,6 +99,8 @@ class LicenceIssuedOnAndNoExpiryTest {
 
     @MockitoBean
     SupabaseClients supabase;
+    @MockitoBean
+    ApplicationPrecheckService prechecks;
 
     private String signedInAsUser() {
         when(jwtDecoder.decode("user-token")).thenReturn(Jwt.withTokenValue("user-token").header("alg", "ES256")
@@ -153,6 +156,7 @@ class LicenceIssuedOnAndNoExpiryTest {
         List<MockMultipartFile> f = new ArrayList<>();
         f.add(new MockMultipartFile("certificateFile", "cchn.jpg", "image/jpeg", JPEG));
         f.add(new MockMultipartFile("idDocumentFiles", "cccd.png", "image/png", PNG));
+        f.add(new MockMultipartFile("idDocumentFiles", "cccd-sau.png", "image/png", PNG));
         f.add(new MockMultipartFile("portraitPhoto", "portrait.jpg", "image/jpeg", JPEG));
         return f;
     }
@@ -255,7 +259,14 @@ class LicenceIssuedOnAndNoExpiryTest {
             server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                     .andExpect(method(HttpMethod.GET))
                     .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-            server.expect(ExpectedCount.times(3), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+            // fix #3: số CCHN chưa thuộc người khác (hồ sơ + hồ sơ hành nghề), đọc bằng service_role.
+            server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                    .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                    .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+            server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
+                    .andExpect(method(HttpMethod.GET))
+                    .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+            server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                     .andExpect(method(HttpMethod.POST))
                     .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
             server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
@@ -270,6 +281,8 @@ class LicenceIssuedOnAndNoExpiryTest {
             params.put("licenceIssuedOn", new String[]{c[2]});
             // Dù client cố tình gửi licenceYear=1999 thì backend vẫn phải phớt lờ và suy từ licenceIssuedOn
             params.put("licenceYear", new String[]{"1999"});
+            // Ca cấp hôm nay chỉ khai được 0 năm (fix #3: số năm ≤ số năm kể từ ngày cấp).
+            params.put("yearsExperience", new String[]{"0"});
 
             mvc.perform(multipartApplication(params).header("Authorization", signedInAsUser()))
                     .andExpect(status().isCreated())
@@ -428,8 +441,6 @@ class LicenceIssuedOnAndNoExpiryTest {
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_fee_change_requests?")))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
-        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/withdraw_requests?")))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/reports?")))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
 
@@ -446,12 +457,63 @@ class LicenceIssuedOnAndNoExpiryTest {
 
         mvc.perform(get("/admin/dashboard").header("Authorization", signedInAsAdmin()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.needsAttention", hasSize(5)))
-                .andExpect(jsonPath("$.needsAttention[4].type", is("EXPIRED_LICENCES")))
-                .andExpect(jsonPath("$.needsAttention[4].count", is(1)))
-                .andExpect(jsonPath("$.needsAttention[4].items[0].id", is(ME)))
-                .andExpect(jsonPath("$.needsAttention[4].items[0].label", is("Chứng chỉ CME 2024 (hết hạn 2026-11-01)")));
+                .andExpect(jsonPath("$.needsAttention", hasSize(4)))
+                .andExpect(jsonPath("$.needsAttention[3].type", is("EXPIRED_LICENCES")))
+                .andExpect(jsonPath("$.needsAttention[3].count", is(1)))
+                .andExpect(jsonPath("$.needsAttention[3].items[0].id", is(ME)))
+                .andExpect(jsonPath("$.needsAttention[3].items[0].label", is("Chứng chỉ CME 2024 (hết hạn 2026-11-01)")));
 
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("fix #3: số năm hành nghề vượt số năm kể từ ngày cấp → 400, không chạm Supabase")
+    void yearsExperienceBeyondIssueDateIsRejected() throws Exception {
+        Map<String, String[]> params = validFormParams();
+        LocalDate issued = LocalDate.now(LicenceRules.VN_ZONE).minusYears(6);
+        params.put("licenceIssuedOn", new String[]{issued.toString()});
+        params.put("yearsExperience", new String[]{"10"});
+        mvc.perform(multipartApplication(params).header("Authorization", signedInAsUser()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(
+                        "Số năm hành nghề không thể vượt quá số năm kể từ ngày cấp CCHN (tối đa 6 năm)."));
+        verifyNoInteractions(supabase);
+    }
+
+    @Test
+    @DisplayName("fix #3: số CCHN đã thuộc người khác → 409, không tải tệp nào lên")
+    void licenceNumberTakenByAnotherAccountIs409() throws Exception {
+        MockRestServiceServer server = bindSupabase(false);
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET)).andExpect(requestTo(containsString("licence_number=eq.")))
+                .andRespond(withSuccess("[{\"user_id\":\"someone-else\"}]", MediaType.APPLICATION_JSON));
+        mvc.perform(multipartApplication(validFormParams()).header("Authorization", signedInAsUser()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("Số CCHN này đã được đăng ký bởi tài khoản khác."));
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("fix #3: số TEST-0001 luôn được nhận, không kiểm trùng")
+    void testLicenceNumberSkipsDuplicateCheck() throws Exception {
+        MockRestServiceServer server = bindSupabase(false);
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.licence_number").value("TEST-0001"))
+                .andRespond(withSuccess("{\"id\":\"app-1\",\"status\":\"PENDING\"}", MediaType.APPLICATION_JSON));
+        Map<String, String[]> params = validFormParams();
+        params.put("licenceNumber", new String[]{"test-0001"});
+        mvc.perform(multipartApplication(params).header("Authorization", signedInAsUser()))
+                .andExpect(status().isCreated());
         server.verify();
     }
 }

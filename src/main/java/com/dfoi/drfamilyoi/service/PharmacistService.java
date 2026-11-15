@@ -52,6 +52,7 @@ public class PharmacistService {
     private static final String UNIQUE_VIOLATION = "23505";
     static final String DOCS_BUCKET = "pharmacist-docs";
     static final String ALREADY_APPLIED = "An application already exists for this account";
+    static final String LICENCE_TAKEN = "Số CCHN này đã được đăng ký bởi tài khoản khác.";
     static final String LICENCE_NUMBER_INVALID =
             "licenceNumber is not a valid licence number (e.g. 257/CCHN-D-SYT-TV or 16/HNA-CCHND)";
     private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
@@ -184,6 +185,11 @@ public class PharmacistService {
         // licence_year (deprecated) chỉ còn được suy ra từ ngày cấp, không nhận từ client.
         Integer licenceYear = licenceIssuedOn.getYear();
         Integer years = wholeNumber(f.yearsExperience(), 0, 80, "yearsExperience must be a whole number of years");
+        int maxYears = LicenceRules.maxYearsSinceIssued(licenceIssuedOn, LocalDate.now(VN_ZONE));
+        if (years != null && years > maxYears) {
+            throw HttpError.badRequest("Số năm hành nghề không thể vượt quá số năm kể từ ngày cấp CCHN (tối đa "
+                    + maxYears + " năm).");
+        }
         Integer fee = wholeNumber(f.proposedFeeVnd(), 50000, Integer.MAX_VALUE,
                 "proposedFeeVnd phải từ 50000 và chia hết cho 1000");
         if (fee == null || fee < 50000 || fee % 1000 != 0) {
@@ -209,7 +215,8 @@ public class PharmacistService {
         // Step 2 · documents. Size is Spring's (5 MB a file, 413); type is ours.
         if (isEmpty(f.certificateFile())) throw HttpError.badRequest("certificateFile is required");
         List<MultipartFile> ids = present(f.idDocumentFiles());
-        if (ids.isEmpty()) throw HttpError.badRequest("at least one idDocumentFiles is required");
+        // fix #6: CCCD đủ hai mặt, theo thứ tự [mặt trước, mặt sau] — Admin và kiểm trước (DFOI-336) đọc theo thứ tự này.
+        if (ids.size() < 2) throw HttpError.badRequest("Cần ảnh CCCD cả mặt trước và mặt sau.");
         if (isEmpty(f.portraitPhoto())) throw HttpError.badRequest("portraitPhoto is required");
         Doc certificate = doc("certificateFile", "cchn", f.certificateFile());
         List<Doc> idDocs = new ArrayList<>();
@@ -225,12 +232,21 @@ public class PharmacistService {
         // The unique index would catch this too, but only after the uploads.
         List<Map<String, Object>> active = db.get()
                 .uri(u -> u.path("/rest/v1/pharmacist_applications")
-                        .queryParam("select", "id")
+                        .queryParam("select", "id,status,certificate_path,id_document_paths,portrait_path,extra_certificate_paths")
                         .queryParam("user_id", "eq." + uid)
                         .queryParam("status", "neq.REJECTED")
                         .build())
                 .retrieve().body(ROWS);
-        if (active != null && !active.isEmpty()) throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
+        // fix #4: Admin yêu cầu bổ sung (CHANGES_REQUESTED) → nộp lại cả form, tệp mới, cập nhật đúng hồ sơ đó về PENDING.
+        Map<String, Object> resubmitting = null;
+        if (active != null && !active.isEmpty()) {
+            if (active.size() == 1 && "CHANGES_REQUESTED".equals(text(active.get(0).get("status")))) {
+                resubmitting = active.get(0);
+            } else {
+                throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
+            }
+        }
+        if (licenceTakenByOther(uid, f.licenceNumber())) throw new HttpError(HttpStatus.CONFLICT, LICENCE_TAKEN);
 
         List<String> uploaded = new ArrayList<>();
         try {
@@ -265,13 +281,36 @@ public class PharmacistService {
             row.put("account_number", account);
             row.put("account_holder_name", f.accountHolderName().trim());
 
-            Map<String, Object> created = db.post()
-                    .uri(u -> u.path("/rest/v1/pharmacist_applications").queryParam("select", "id,status").build())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .accept(SupabaseClients.SINGLE_OBJECT)
-                    .header("Prefer", "return=representation")
-                    .body(row)
-                    .retrieve().body(ROW);
+            Map<String, Object> created;
+            if (resubmitting == null) {
+                created = db.post()
+                        .uri(u -> u.path("/rest/v1/pharmacist_applications").queryParam("select", "id,status").build())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(SupabaseClients.SINGLE_OBJECT)
+                        .header("Prefer", "return=representation")
+                        .body(row)
+                        .retrieve().body(ROW);
+            } else {
+                // Service role: client không có quyền UPDATE hồ sơ của mình. Chỉ khi vẫn còn CHANGES_REQUESTED.
+                String id = text(resubmitting.get("id"));
+                row.remove("user_id");
+                row.put("rejection_reason", null);
+                List<Map<String, Object>> updated = supabase.asAdmin().patch()
+                        .uri(u -> u.path("/rest/v1/pharmacist_applications")
+                                .queryParam("id", "eq." + id)
+                                .queryParam("user_id", "eq." + uid)
+                                .queryParam("status", "eq.CHANGES_REQUESTED")
+                                .queryParam("select", "id,status")
+                                .build())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Prefer", "return=representation")
+                        .body(row)
+                        .retrieve().body(ROWS);
+                if (updated == null || updated.isEmpty()) throw new HttpError(HttpStatus.CONFLICT, ALREADY_APPLIED);
+                created = updated.get(0);
+                // Tệp cũ không còn được hồ sơ nào trỏ tới.
+                removeQuietly(oldPaths(resubmitting));
+            }
             Map<String, String> out = new LinkedHashMap<>();
             out.put("applicationId", created == null ? null : text(created.get("id")));
             out.put("status", created == null ? null : text(created.get("status")));
@@ -283,6 +322,43 @@ public class PharmacistService {
             }
             throw e;
         }
+    }
+
+    /**
+     * Một số CCHN chỉ thuộc một người: hồ sơ chưa bị từ chối hoặc hồ sơ hành nghề của người khác đã có số này.
+     * Số TEST… luôn được nhận. Đọc bằng service_role — RLS chỉ cho người gọi thấy hồ sơ của chính mình. Cùng luật với
+     * {@code licence_number_available} (migration 124 của mobile, chạy trên live dưới tên 118).
+     */
+    private boolean licenceTakenByOther(String uid, String rawNumber) {
+        String number = LicenceRules.normalizeLicenceNumber(rawNumber);
+        if (LicenceRules.isTestLicenceNumber(number)) return false;
+        for (String table : List.of("pharmacist_applications", "pharmacist_profiles")) {
+            List<Map<String, Object>> rows = supabase.asAdmin().get()
+                    .uri(u -> {
+                        var b = u.path("/rest/v1/" + table)
+                                .queryParam("select", "user_id")
+                                .queryParam("licence_number", "eq." + number)
+                                .queryParam("user_id", "neq." + uid)
+                                .queryParam("limit", "1");
+                        if (table.equals("pharmacist_applications")) b = b.queryParam("status", "neq.REJECTED");
+                        return b.build();
+                    })
+                    .retrieve().body(ROWS);
+            if (rows != null && !rows.isEmpty()) return true;
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> oldPaths(Map<String, Object> row) {
+        List<String> out = new ArrayList<>();
+        for (String k : List.of("certificate_path", "portrait_path")) {
+            if (row.get(k) instanceof String p && !p.isBlank()) out.add(p);
+        }
+        for (String k : List.of("id_document_paths", "extra_certificate_paths")) {
+            if (row.get(k) instanceof List<?> l) l.forEach(p -> { if (p instanceof String s && !s.isBlank()) out.add(s); });
+        }
+        return out;
     }
 
     /** Uploads under {@code <uid>/} — the first path segment is what docs_own_upload (013) checks. */
@@ -415,6 +491,8 @@ public class PharmacistService {
             throw HttpError.badRequest("approve must be true or false");
         }
 
+        if (approve && Boolean.TRUE.equals(body.acknowledged())) acknowledgePrecheck(applicationId, adminId);
+
         // Map.of() refuses null values, and p_notes is nullable.
         Map<String, Object> args = new HashMap<>();
         args.put("p_application", applicationId);
@@ -441,12 +519,27 @@ public class PharmacistService {
         }
     }
 
+    /**
+     * DFOI-336: the approval gate (118) accepts NEEDS_REVIEW once an Admin is on record as having looked. A new
+     * pre-check result clears it again (118's guard), so a stamp left by a review that then failed cannot leak.
+     */
+    private void acknowledgePrecheck(String applicationId, String adminId) {
+        supabase.asAdmin().patch()
+                .uri(u -> u.path("/rest/v1/pharmacist_applications")
+                        .queryParam("id", "eq." + applicationId)
+                        .queryParam("precheck_status", "eq.NEEDS_REVIEW")
+                        .build())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("precheck_acknowledged_by", adminId))
+                .retrieve().toBodilessEntity();
+    }
+
     public List<Map<String, Object>> getApplications(String status){
         try{
             List<Map<String, Object>> rows = supabase.asAdmin().get()
                     .uri(u -> {
                         u.path("rest/v1/pharmacist_applications");
-                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_issued_on,licence_year,certificate_path,id_document_paths,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
+                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_issued_on,licence_year,certificate_path,id_document_paths,extra_certificate_paths,portrait_path,precheck_status,precheck_detail,precheck_at,precheck_acknowledged_by,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
                         if(status != null && !status.isBlank()){
                             u.queryParam("status", "eq." + status.toUpperCase());
                         }
@@ -996,6 +1089,7 @@ public class PharmacistService {
     public static HttpStatus classifyReviewError(String message) {
         if (message.contains("application not found")) return HttpStatus.NOT_FOUND;
         if (message.contains("already reviewed")) return HttpStatus.CONFLICT;
+        if (message.contains("precheck not passed")) return HttpStatus.CONFLICT;
         return HttpStatus.BAD_GATEWAY;
     }
 
