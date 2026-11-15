@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.common.LicenceRules;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
@@ -11,11 +12,16 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -46,23 +52,21 @@ public class BroadcastService {
 
     private static final Logger log = LoggerFactory.getLogger(BroadcastService.class);
 
-    /**
-     * Android channel of an admin broadcast (the app creates it at startup, push_notification_service.dart). Without
-     * one the push used {@link Notification#REMINDERS}: it rang like a medication alarm, also on pharmacist phones.
-     * App builds that do not have the channel yet fall back to the manifest default, as before.
-     */
-    public static final String CHANNEL = "general";
-
-    public static final int MAX_TITLE_LENGTH = 100;
-    public static final int MAX_BODY_LENGTH = 500;
+    public static final int MAX_TITLE_LENGTH = 65;
+    public static final int MAX_BODY_LENGTH = 240;
     public static final int MULTICAST_BATCH_SIZE = 500;
     public static final int DEFAULT_USER_PAGE_SIZE = 500;
     public static final int SEND_CONCURRENCY = 16;
     /** Một broadcast SENDING cũ hơn mức này coi như bị bỏ dở (server restart, timeout...) và được đóng lại FAILED. */
     public static final Duration STALE_SENDING_AFTER = Duration.ofMinutes(10);
+    public static final ZoneId VN_ZONE = LicenceRules.VN_ZONE;
+    public static final Duration MIN_SCHEDULE_LEAD = Duration.ofMinutes(5);
+    public static final Duration MAX_SCHEDULE_AHEAD = Duration.ofDays(30);
 
     private static final String UNIQUE_VIOLATION = "23505";
     private static final String FCM_UNAVAILABLE = "FCM_UNAVAILABLE";
+    private static final String BROADCAST_SELECT =
+            "id,title,body,target_audience,created_by,status,total_targets,success_count,failure_count,skipped_count,created_at,sent_at,scheduled_at,updated_at,cancelled_at,cancelled_by";
 
     private static final Set<String> VALID_AUDIENCES = Set.of("ALL", "PATIENT", "PHARMACIST");
     private static final Set<String> VALID_DELIVERY_STATUSES = Set.of("SUCCESS", "FAILED", "SKIPPED");
@@ -125,80 +129,151 @@ public class BroadcastService {
     }
 
     // -------------------------------------------------------------------------
-    // 2. POST /admin/broadcasts
+    // 2. POST /admin/broadcasts (Gửi ngay hoặc Hẹn giờ)
     // -------------------------------------------------------------------------
 
+    private record ValidatedBroadcast(String title, String body, String audience, Instant scheduledAt) {
+    }
+
     public Map<String, Object> sendBroadcast(String adminId, Map<String, Object> body) {
-        if (body == null) {
-            throw HttpError.badRequest("Request body không được để trống");
+        ValidatedBroadcast req = validatePayload(body, false);
+        boolean isScheduled = req.scheduledAt() != null;
+        if (!isScheduled) {
+            // Đóng các broadcast bị bỏ dở, rồi chặn gửi trùng: đang có SENDING thì trả 409
+            failStaleBroadcasts();
+            ensureNoBroadcastSending();
         }
-
-        String rawTitle = str(body.get("title"));
-        String rawBody = str(body.get("body"));
-        String rawAudience = str(body.get("audience"));
-        if (rawAudience == null) {
-            rawAudience = str(body.get("target_audience"));
-        }
-
-        if (rawTitle == null) {
-            throw HttpError.badRequest("title không được để trống");
-        }
-        if (rawTitle.length() > MAX_TITLE_LENGTH) {
-            throw HttpError.badRequest("title tối đa " + MAX_TITLE_LENGTH + " ký tự");
-        }
-        if (rawBody == null) {
-            throw HttpError.badRequest("body không được để trống");
-        }
-        if (rawBody.length() > MAX_BODY_LENGTH) {
-            throw HttpError.badRequest("body tối đa " + MAX_BODY_LENGTH + " ký tự");
-        }
-        String audience = validateAudience(rawAudience);
-
-        // Đóng các broadcast bị bỏ dở, rồi chặn gửi trùng: đang có SENDING thì trả 409
-        failStaleBroadcasts();
-        ensureNoBroadcastSending();
 
         String nowIso = Instant.now().toString();
         Map<String, Object> insertPayload = new LinkedHashMap<>();
-        insertPayload.put("title", rawTitle);
-        insertPayload.put("body", rawBody);
-        insertPayload.put("target_audience", audience);
+        insertPayload.put("title", req.title());
+        insertPayload.put("body", req.body());
+        insertPayload.put("target_audience", req.audience());
         insertPayload.put("created_by", adminId);
-        insertPayload.put("status", "SENDING");
+        insertPayload.put("status", isScheduled ? "SCHEDULED" : "SENDING");
+        if (isScheduled) {
+            insertPayload.put("scheduled_at", req.scheduledAt().toString());
+            insertPayload.put("updated_at", nowIso);
+        }
         insertPayload.put("total_targets", 0);
         insertPayload.put("success_count", 0);
         insertPayload.put("failure_count", 0);
         insertPayload.put("skipped_count", 0);
         insertPayload.put("created_at", nowIso);
 
-        Map<String, Object> created;
-        try {
-            created = supabase.asAdmin().post()
-                    .uri(u -> u.path("/rest/v1/broadcasts")
-                            .queryParam("select", "*")
-                            .build())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .accept(SupabaseClients.SINGLE_OBJECT)
-                    .header("Prefer", "return=representation")
-                    .body(insertPayload)
-                    .retrieve()
-                    .body(ROW);
-        } catch (PostgrestException e) {
-            // Partial unique index: chỉ một broadcast SENDING tại một thời điểm (chặn race giữa 2 request đồng thời)
-            if (UNIQUE_VIOLATION.equals(e.getCode())) {
-                throw new HttpError(HttpStatus.CONFLICT, "Đang có một chiến dịch thông báo đang được gửi (SENDING)");
-            }
-            log.error("[broadcast/create] Không thể tạo bản ghi broadcast: {}", e.getMessage());
-            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể khởi tạo chiến dịch thông báo");
-        } catch (RestClientResponseException e) {
-            log.error("[broadcast/create] Không thể tạo bản ghi broadcast: {}", e.getMessage());
-            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể khởi tạo chiến dịch thông báo");
-        }
-
+        Map<String, Object> created = insertBroadcastRow(insertPayload);
         String broadcastId = created != null ? str(created.get("id")) : null;
         if (broadcastId == null) {
             throw new HttpError(HttpStatus.BAD_GATEWAY, "Không nhận được ID chiến dịch thông báo");
         }
+
+        if (isScheduled) {
+            log.info("[broadcast/schedule] Đã hẹn giờ broadcast {}: audience={}, scheduledAt={}",
+                    broadcastId, req.audience(), req.scheduledAt());
+            return created;
+        }
+
+        return executeBroadcastSend(
+                broadcastId, req.title(), req.body(), req.audience(), adminId, created, nowIso);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2b. PUT/PATCH /admin/broadcasts/{id} & POST /admin/broadcasts/{id}/cancel
+    // -------------------------------------------------------------------------
+
+    public Map<String, Object> updateScheduledBroadcast(String adminId, String broadcastId, Map<String, Object> body) {
+        String cleanId = requireUuid(broadcastId);
+        ValidatedBroadcast req = validatePayload(body, true);
+        String nowIso = Instant.now().toString();
+
+        Map<String, Object> patch = new LinkedHashMap<>();
+        patch.put("title", req.title());
+        patch.put("body", req.body());
+        patch.put("target_audience", req.audience());
+        patch.put("scheduled_at", req.scheduledAt().toString());
+        patch.put("updated_at", nowIso);
+
+        List<Map<String, Object>> updated = patchScheduledBroadcast(cleanId, patch);
+        if (updated == null || updated.isEmpty()) {
+            throw conflictOrNotFoundForScheduled(cleanId, "Chỉ có thể chỉnh sửa chiến dịch đang ở trạng thái SCHEDULED");
+        }
+        log.info("[broadcast/update] Admin {} cập nhật broadcast {} -> scheduledAt={}",
+                adminId, cleanId, req.scheduledAt());
+        return updated.get(0);
+    }
+
+    public Map<String, Object> cancelScheduledBroadcast(String adminId, String broadcastId) {
+        String cleanId = requireUuid(broadcastId);
+        String nowIso = Instant.now().toString();
+
+        Map<String, Object> patch = new LinkedHashMap<>();
+        patch.put("status", "CANCELLED");
+        patch.put("cancelled_at", nowIso);
+        patch.put("cancelled_by", adminId);
+        patch.put("updated_at", nowIso);
+
+        List<Map<String, Object>> updated = patchScheduledBroadcast(cleanId, patch);
+        if (updated == null || updated.isEmpty()) {
+            throw conflictOrNotFoundForScheduled(cleanId, "Chỉ có thể huỷ chiến dịch đang ở trạng thái SCHEDULED");
+        }
+        log.info("[broadcast/cancel] Admin {} huỷ broadcast {}", adminId, cleanId);
+        return updated.get(0);
+    }
+
+    private static String requireUuid(String id) {
+        if (id == null || !UUID_PATTERN.matcher(id.trim()).matches()) {
+            throw HttpError.badRequest("id phải là UUID hợp lệ");
+        }
+        return id.trim();
+    }
+
+    // -------------------------------------------------------------------------
+    // 2c. @Scheduled: gửi các broadcast SCHEDULED đã đến giờ (mỗi phút)
+    // -------------------------------------------------------------------------
+
+    @Scheduled(cron = "0 * * * * *")
+    public void processDueScheduledBroadcasts() {
+        try {
+            failStaleBroadcasts();
+            List<Map<String, Object>> claimed = supabase.asAdmin().post()
+                    .uri("/rest/v1/rpc/claim_due_scheduled_broadcast")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Collections.emptyMap())
+                    .retrieve()
+                    .body(ROWS);
+
+            if (claimed == null || claimed.isEmpty()) {
+                return;
+            }
+            Map<String, Object> row = claimed.get(0);
+            String broadcastId = str(row.get("id"));
+            String title = str(row.get("title"));
+            String msgBody = str(row.get("body"));
+            String audience = str(row.get("target_audience"));
+            String createdBy = str(row.get("created_by"));
+            if (broadcastId == null || title == null || msgBody == null || audience == null) {
+                log.error("[broadcast/scheduler] Dữ liệu broadcast claim được không hợp lệ: id={}", broadcastId);
+                return;
+            }
+
+            log.info("[broadcast/scheduler] Bắt đầu gửi broadcast hẹn giờ {}: audience={}, scheduled_at={}",
+                    broadcastId, audience, row.get("scheduled_at"));
+            executeBroadcastSend(broadcastId, title, msgBody, audience, createdBy, row, Instant.now().toString());
+        } catch (PostgrestException | RestClientResponseException e) {
+            log.error("[broadcast/scheduler] Lỗi khi xử lý broadcast hẹn giờ: {}", e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("[broadcast/scheduler] Lỗi ngoài dự kiến trong scheduler: {}", e.getMessage());
+        }
+    }
+
+    private Map<String, Object> executeBroadcastSend(
+            String broadcastId,
+            String rawTitle,
+            String rawBody,
+            String audience,
+            String adminId,
+            Map<String, Object> created,
+            String fallbackCreatedAt) {
 
         int totalTargets = 0;
         int successCount = 0;
@@ -211,6 +286,12 @@ public class BroadcastService {
         try {
             List<Map<String, Object>> recipients = fetchAllEligibleRecipients(audience);
             totalTargets = recipients.size();
+
+            // Ghi vào hộp thông báo trong app (public.notifications) trước khi gửi FCM;
+            // nếu bước đẩy FCM lỗi thì các dòng trong inbox vẫn được giữ lại (AC11).
+            if (totalTargets > 0) {
+                insertInboxNotificationsQuietly(broadcastId, audience, rawTitle, rawBody);
+            }
 
             // Lỗi cấu hình/OAuth của FCM: dừng gọi FCM cho phần còn lại thay vì thử lại hàng trăm lần
             AtomicBoolean fcmDown = new AtomicBoolean(false);
@@ -279,6 +360,7 @@ public class BroadcastService {
         updatePayload.put("failure_count", failureCount);
         updatePayload.put("skipped_count", skippedCount);
         updatePayload.put("sent_at", sentAt);
+        updatePayload.put("updated_at", sentAt);
         updateBroadcastRowQuietly(broadcastId, updatePayload);
 
         log.info("[broadcast/send] Hoàn tất broadcast {}: status={}, total={}, success={}, failed={}, skipped={}, errors={}",
@@ -291,13 +373,156 @@ public class BroadcastService {
         summary.put("target_audience", audience);
         summary.put("created_by", adminId);
         summary.put("status", finalStatus);
+        summary.put("scheduled_at", created != null ? created.get("scheduled_at") : null);
         summary.put("total_targets", totalTargets);
         summary.put("success_count", successCount);
         summary.put("failure_count", failureCount);
         summary.put("skipped_count", skippedCount);
-        summary.put("created_at", created.get("created_at") != null ? created.get("created_at") : nowIso);
+        summary.put("created_at", created != null && created.get("created_at") != null ? created.get("created_at") : fallbackCreatedAt);
         summary.put("sent_at", sentAt);
         return summary;
+    }
+
+    private ValidatedBroadcast validatePayload(Map<String, Object> body, boolean requireSchedule) {
+        if (body == null) {
+            throw HttpError.badRequest("Request body không được để trống");
+        }
+
+        String rawTitle = str(body.get("title"));
+        String rawBody = str(body.get("body"));
+        String rawAudience = str(body.get("audience"));
+        if (rawAudience == null) {
+            rawAudience = str(body.get("target_audience"));
+        }
+
+        if (rawTitle == null) {
+            throw HttpError.badRequest("title không được để trống");
+        }
+        if (rawTitle.length() > MAX_TITLE_LENGTH) {
+            throw HttpError.badRequest("title tối đa " + MAX_TITLE_LENGTH + " ký tự");
+        }
+        if (rawBody == null) {
+            throw HttpError.badRequest("body không được để trống");
+        }
+        if (rawBody.length() > MAX_BODY_LENGTH) {
+            throw HttpError.badRequest("body tối đa " + MAX_BODY_LENGTH + " ký tự");
+        }
+        String audience = validateAudience(rawAudience);
+
+        String rawScheduledAt = str(body.get("scheduled_at"));
+        if (rawScheduledAt == null) {
+            rawScheduledAt = str(body.get("scheduledAt"));
+        }
+        Instant scheduledAt = null;
+        if (rawScheduledAt != null) {
+            scheduledAt = parseScheduleInstant(rawScheduledAt);
+            Instant nowVn = Instant.now().atZone(VN_ZONE).toInstant();
+            if (scheduledAt.isBefore(nowVn.plus(MIN_SCHEDULE_LEAD))) {
+                throw HttpError.badRequest("Thời gian hẹn gửi phải cách hiện tại ít nhất 5 phút (giờ Việt Nam)");
+            }
+            if (scheduledAt.isAfter(nowVn.plus(MAX_SCHEDULE_AHEAD))) {
+                throw HttpError.badRequest("Thời gian hẹn gửi tối đa 30 ngày kể từ hiện tại (giờ Việt Nam)");
+            }
+        } else if (requireSchedule) {
+            throw HttpError.badRequest("scheduled_at không được để trống");
+        }
+
+        return new ValidatedBroadcast(rawTitle, rawBody, audience, scheduledAt);
+    }
+
+    private Instant parseScheduleInstant(String raw) {
+        try {
+            return OffsetDateTime.parse(raw).toInstant();
+        } catch (DateTimeParseException ignored) {
+            try {
+                return LocalDateTime.parse(raw).atZone(VN_ZONE).toInstant();
+            } catch (DateTimeParseException e) {
+                throw HttpError.badRequest("scheduled_at không đúng định dạng ISO-8601");
+            }
+        }
+    }
+
+    private Map<String, Object> insertBroadcastRow(Map<String, Object> insertPayload) {
+        try {
+            return supabase.asAdmin().post()
+                    .uri(u -> u.path("/rest/v1/broadcasts")
+                            .queryParam("select", "*")
+                            .build())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .accept(SupabaseClients.SINGLE_OBJECT)
+                    .header("Prefer", "return=representation")
+                    .body(insertPayload)
+                    .retrieve()
+                    .body(ROW);
+        } catch (PostgrestException e) {
+            if (UNIQUE_VIOLATION.equals(e.getCode())) {
+                throw new HttpError(HttpStatus.CONFLICT, "Đang có một chiến dịch thông báo đang được gửi (SENDING)");
+            }
+            log.error("[broadcast/create] Không thể tạo bản ghi broadcast: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể khởi tạo chiến dịch thông báo");
+        } catch (RestClientResponseException e) {
+            log.error("[broadcast/create] Không thể tạo bản ghi broadcast: {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể khởi tạo chiến dịch thông báo");
+        }
+    }
+
+    private List<Map<String, Object>> patchScheduledBroadcast(String broadcastId, Map<String, Object> patch) {
+        try {
+            return supabase.asAdmin().patch()
+                    .uri(u -> u.path("/rest/v1/broadcasts")
+                            .queryParam("id", "eq." + broadcastId)
+                            .queryParam("status", "eq.SCHEDULED")
+                            .queryParam("select", "*")
+                            .build())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header("Prefer", "return=representation")
+                    .body(patch)
+                    .retrieve()
+                    .body(ROWS);
+        } catch (PostgrestException | RestClientResponseException e) {
+            log.error("[broadcast/patch] Không thể cập nhật broadcast {}: {}", broadcastId, e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể cập nhật chiến dịch thông báo");
+        }
+    }
+
+    private HttpError conflictOrNotFoundForScheduled(String broadcastId, String conflictMessage) {
+        try {
+            List<Map<String, Object>> existing = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/broadcasts")
+                            .queryParam("select", "id,status")
+                            .queryParam("id", "eq." + broadcastId)
+                            .queryParam("limit", "1")
+                            .build())
+                    .retrieve()
+                    .body(ROWS);
+            if (existing == null || existing.isEmpty()) {
+                return new HttpError(HttpStatus.NOT_FOUND, "Không tìm thấy chiến dịch thông báo");
+            }
+            return new HttpError(HttpStatus.CONFLICT, conflictMessage);
+        } catch (PostgrestException | RestClientResponseException e) {
+            log.error("[broadcast/check] Lỗi kiểm tra broadcast {}: {}", broadcastId, e.getMessage());
+            return new HttpError(HttpStatus.BAD_GATEWAY, "Không thể kiểm tra trạng thái chiến dịch thông báo");
+        }
+    }
+
+    private void insertInboxNotificationsQuietly(String broadcastId, String audience, String title, String body) {
+        try {
+            Map<String, Object> rpcBody = new LinkedHashMap<>();
+            rpcBody.put("p_broadcast_id", broadcastId);
+            rpcBody.put("p_audience", audience);
+            rpcBody.put("p_title", title);
+            rpcBody.put("p_body", body);
+
+            supabase.asAdmin().post()
+                    .uri("/rest/v1/rpc/insert_broadcast_notifications")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(rpcBody)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (PostgrestException | RestClientResponseException e) {
+            log.error("[broadcast/inbox] Không thể ghi thông báo inbox cho broadcast {}: {}",
+                    broadcastId, e.getMessage());
+        }
     }
 
     /** Gửi cho một người nhận. Không bao giờ ném lỗi: mọi lỗi được đổi thành kết quả FAILED. */
@@ -315,8 +540,7 @@ public class BroadcastService {
 
         try {
             boolean ok = fcm.send(new Notification(token, title, body,
-                    Map.of("type", "BROADCAST", "broadcast_id", broadcastId, "category", "SYSTEM_ANNOUNCEMENT"),
-                    CHANNEL));
+                    Map.of("type", "BROADCAST", "broadcast_id", broadcastId, "category", "SYSTEM_ANNOUNCEMENT")));
             // FcmClient.send trả false khi và chỉ khi mã lỗi Firebase là UNREGISTERED
             return ok
                     ? new SendResult(userId, token, "SUCCESS", null)
@@ -347,7 +571,7 @@ public class BroadcastService {
         try {
             ResponseEntity<List<Map<String, Object>>> resp = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/broadcasts")
-                            .queryParam("select", "id,title,body,target_audience,created_by,status,total_targets,success_count,failure_count,skipped_count,created_at,sent_at")
+                            .queryParam("select", BROADCAST_SELECT)
                             .queryParam("order", "created_at.desc,id.desc")
                             .queryParam("limit", pageSize)
                             .queryParam("offset", offset)
@@ -379,10 +603,7 @@ public class BroadcastService {
     // -------------------------------------------------------------------------
 
     public Map<String, Object> getBroadcastDetail(String id, String deliveryStatus, int page, int size) {
-        if (id == null || !UUID_PATTERN.matcher(id.trim()).matches()) {
-            throw HttpError.badRequest("id phải là UUID hợp lệ");
-        }
-        String cleanId = id.trim();
+        String cleanId = requireUuid(id);
 
         String normalizedStatus = null;
         if (deliveryStatus != null && !deliveryStatus.isBlank() && !"ALL".equalsIgnoreCase(deliveryStatus.trim())) {
@@ -399,7 +620,7 @@ public class BroadcastService {
         try {
             List<Map<String, Object>> rows = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/broadcasts")
-                            .queryParam("select", "id,title,body,target_audience,created_by,status,total_targets,success_count,failure_count,skipped_count,created_at,sent_at")
+                            .queryParam("select", BROADCAST_SELECT)
                             .queryParam("id", "eq." + cleanId)
                             .queryParam("limit", "1")
                             .build())

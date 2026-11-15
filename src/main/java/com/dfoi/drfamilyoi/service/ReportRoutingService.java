@@ -1,7 +1,10 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Inbox;
+import com.dfoi.drfamilyoi.jobs.Notification;
+import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -50,8 +54,16 @@ public class ReportRoutingService {
     public static final String EVENT_UNASSIGNED = "UNASSIGNED";
     public static final String EVENT_REASSIGNED = "REASSIGNED";
     public static final String EVENT_RECLASSIFIED = "RECLASSIFIED";
+    public static final String EVENT_REVIEWER_ASSIGNED = "REVIEWER_ASSIGNED";
+    public static final String EVENT_REVIEWER_UNASSIGNED = "REVIEWER_UNASSIGNED";
 
     public static final String SAFETY_NOTIFICATION_TYPE = "SAFETY_REPORT_ALERT";
+    public static final String CLINICAL_REVIEW_ASSIGNED_NOTIFICATION_TYPE = "CLINICAL_REVIEW_ASSIGNED";
+
+    private static final String UNIQUE_VIOLATION = "23505";
+    private static final Set<String> CLINICAL_SCOPE_CATEGORIES = Set.of(
+            "CONSULTATION_QUALITY", "PHARMACIST_CONDUCT", "SAFETY");
+    private static final Set<String> CLOSED_REPORT_STATUSES = Set.of("RESOLVED", "DISMISSED");
 
     public static final int MIN_REASON_LENGTH = 10;
     public static final int MAX_REASON_LENGTH = 500;
@@ -90,7 +102,8 @@ public class ReportRoutingService {
 
     private static final String REPORT_SELECT =
             "id,reference,reporter_id,session_id,topic,category,queue,priority,status,assigned_to,target_pharmacist_id,"
-                    + "reporter:users!reports_reporter_id_fkey(id,role)";
+                    + "reporter:users!reports_reporter_id_fkey(id,role),"
+                    + "session:consultation_sessions!reports_session_id_fkey(id,pharmacist_id)";
     private static final String RULE_SELECT = "id,sender_role,category,queue,default_priority,updated_by,updated_at";
 
     private static final Pattern UUID_PATTERN = Pattern.compile(
@@ -101,13 +114,20 @@ public class ReportRoutingService {
     private final SupabaseClients supabase;
     private final PharmacistService pharmacists;
     private final Inbox inbox;
+    private final FcmClient fcm;
+
+    public ReportRoutingService(SupabaseClients supabase, PharmacistService pharmacists, Inbox inbox) {
+        this(supabase, pharmacists, inbox, null);
+    }
 
     @Autowired
     public ReportRoutingService(SupabaseClients supabase, PharmacistService pharmacists,
-                                @Autowired(required = false) Inbox inbox) {
+                                @Autowired(required = false) Inbox inbox,
+                                @Autowired(required = false) FcmClient fcm) {
         this.supabase = supabase;
         this.pharmacists = pharmacists;
         this.inbox = inbox;
+        this.fcm = fcm;
     }
 
     public record RoutingDecision(String senderRole, String category, String legacyTopic,
@@ -475,6 +495,202 @@ public class ReportRoutingService {
     }
 
     // =========================================================================
+    // Phân công Dược sĩ kiểm duyệt viên (Clinical Reviewer) cho khiếu nại
+    // =========================================================================
+
+    public static boolean isClinicalReviewScope(Map<String, Object> report) {
+        if (report == null) {
+            return false;
+        }
+        String queue = upper(asString(report.get("queue")));
+        if (queue != null && !queue.isBlank()) {
+            return "CLINICAL".equals(queue) || "SAFETY".equals(queue);
+        }
+        String topic = upper(asString(report.get("topic")));
+        String category = upper(asString(report.get("category")));
+        return "CONSULTATION".equals(topic)
+                || (category != null && CLINICAL_SCOPE_CATEGORIES.contains(category));
+    }
+
+    /**
+     * Admin phân công / đổi Dược sĩ kiểm duyệt viên (Clinical Reviewer) cho ca tuyến chuyên môn.
+     * Không ghi đè {@code reports.assigned_to}.
+     */
+    public void assignReviewer(String adminId, String reportId, String rawReviewerId) {
+        validateUuid(reportId, "Mã khiếu nại");
+        String reviewerId = rawReviewerId == null ? null : rawReviewerId.trim();
+        validateUuid(reviewerId, "reviewerId");
+
+        try {
+            Map<String, Object> existing = fetchReportOrThrow(reportId);
+            if (!isClinicalReviewScope(existing)) {
+                throw HttpError.badRequest(
+                        "Chỉ có thể phân công kiểm duyệt viên cho khiếu nại thuộc tuyến chuyên môn (CLINICAL, SAFETY hoặc CONSULTATION)");
+            }
+
+            String reportStatus = upper(asString(existing.get("status")));
+            if (reportStatus != null && CLOSED_REPORT_STATUSES.contains(reportStatus)) {
+                throw new HttpError(HttpStatus.CONFLICT,
+                        "Không thể phân công kiểm duyệt viên cho khiếu nại đã đóng (" + reportStatus + ")");
+            }
+
+            Map<String, Object> reviewerInfo = fetchValidClinicalReviewer(reviewerId);
+
+            String targetPharmacistId = extractTargetPharmacistId(existing);
+            if (targetPharmacistId != null && reviewerId.equalsIgnoreCase(targetPharmacistId)) {
+                throw HttpError.badRequest(
+                        "Xung đột lợi ích: không thể phân công dược sĩ bị phản ánh thẩm định chính ca khiếu nại của mình");
+            }
+            String reporterId = asString(existing.get("reporter_id"));
+            if (reporterId != null && reviewerId.equalsIgnoreCase(reporterId)) {
+                throw HttpError.badRequest(
+                        "Xung đột lợi ích: không thể phân công người gửi khiếu nại làm kiểm duyệt viên");
+            }
+
+            Map<String, Object> existingAssessment = fetchAssessmentByReportId(reportId);
+            String oldReviewerId = null;
+            String nowIso = Instant.now().toString();
+
+            if (existingAssessment != null) {
+                String assStatus = upper(asString(existingAssessment.get("status")));
+                if ("COMPLETED".equals(assStatus) || existingAssessment.get("locked_at") != null) {
+                    throw new HttpError(HttpStatus.CONFLICT, "Ca khiếu nại đã được hoàn tất thẩm định chuyên môn");
+                }
+                oldReviewerId = asString(existingAssessment.get("reviewer_id"));
+                if (reviewerId.equalsIgnoreCase(oldReviewerId)) {
+                    log.info("[report-routing/audit] action=REVIEWER_ASSIGN_IDEMPOTENT reportId={} reviewerId={}",
+                            reportId, reviewerId);
+                    return;
+                }
+
+                String assId = asString(existingAssessment.get("id"));
+                final String previousReviewerId = oldReviewerId;
+                Map<String, Object> patchBody = new LinkedHashMap<>();
+                patchBody.put("reviewer_id", reviewerId);
+                patchBody.put("status", "CLAIMED");
+                patchBody.put("created_at", nowIso);
+
+                List<Map<String, Object>> patched = supabase.asAdmin().patch()
+                        .uri(u -> {
+                            u.path("/rest/v1/report_assessments")
+                                    .queryParam("id", "eq." + assId)
+                                    .queryParam("status", "eq.CLAIMED")
+                                    .queryParam("locked_at", "is.null")
+                                    .queryParam("select", "id,report_id,reviewer_id,status,created_at");
+                            if (previousReviewerId != null) {
+                                u.queryParam("reviewer_id", "eq." + previousReviewerId);
+                            }
+                            return u.build();
+                        })
+                        .header("Prefer", "return=representation")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(patchBody)
+                        .retrieve()
+                        .body(ROWS);
+
+                if (patched == null || patched.isEmpty()) {
+                    throw new HttpError(HttpStatus.CONFLICT,
+                            "Trạng thái thẩm định vừa thay đổi, vui lòng tải lại");
+                }
+            } else {
+                Map<String, Object> createBody = new LinkedHashMap<>();
+                createBody.put("report_id", reportId);
+                createBody.put("reviewer_id", reviewerId);
+                createBody.put("status", "CLAIMED");
+                createBody.put("created_at", nowIso);
+
+                try {
+                    supabase.asAdmin().post()
+                            .uri(u -> u.path("/rest/v1/report_assessments").build())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(createBody)
+                            .retrieve()
+                            .toBodilessEntity();
+                } catch (PostgrestException e) {
+                    if (UNIQUE_VIOLATION.equals(e.getCode())) {
+                        Map<String, Object> raceAss = fetchAssessmentByReportId(reportId);
+                        if (raceAss != null) {
+                            String raceStatus = upper(asString(raceAss.get("status")));
+                            if ("COMPLETED".equals(raceStatus) || raceAss.get("locked_at") != null) {
+                                throw new HttpError(HttpStatus.CONFLICT,
+                                        "Ca khiếu nại đã được hoàn tất thẩm định chuyên môn");
+                            }
+                            if (reviewerId.equalsIgnoreCase(asString(raceAss.get("reviewer_id")))) {
+                                return;
+                            }
+                        }
+                        throw new HttpError(HttpStatus.CONFLICT,
+                                "Ca khiếu nại vừa được phân công hoặc nhận bởi người khác, vui lòng tải lại");
+                    }
+                    throw e;
+                }
+            }
+
+            String reviewerName = asString(reviewerInfo.get("full_name"));
+            String reviewerEmail = asString(reviewerInfo.get("email"));
+            String reason = formatReviewerLabel(reviewerName, reviewerEmail);
+            recordEvent(reportId, EVENT_REVIEWER_ASSIGNED, adminId, oldReviewerId, reviewerId, reason);
+            log.info("[report-routing/audit] action=REVIEWER_ASSIGNED reportId={} actor={} from={} to={}",
+                    reportId, adminId, oldReviewerId, reviewerId);
+
+            notifyAssignedReviewer(reviewerInfo, reportId, asString(existing.get("reference")));
+        } catch (RestClientResponseException e) {
+            log.error("[report-routing/assignReviewer] report {}: {}", reportId, e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể phân công dược sĩ kiểm duyệt");
+        }
+    }
+
+    /** Admin gỡ phân công Dược sĩ kiểm duyệt viên khi assessment còn đang CLAIMED. */
+    public void unassignReviewer(String adminId, String reportId) {
+        validateUuid(reportId, "Mã khiếu nại");
+
+        try {
+            Map<String, Object> existing = fetchReportOrThrow(reportId);
+            String reportStatus = upper(asString(existing.get("status")));
+            if (reportStatus != null && CLOSED_REPORT_STATUSES.contains(reportStatus)) {
+                throw new HttpError(HttpStatus.CONFLICT,
+                        "Không thể gỡ kiểm duyệt viên cho khiếu nại đã đóng (" + reportStatus + ")");
+            }
+
+            Map<String, Object> existingAssessment = fetchAssessmentByReportId(reportId);
+            if (existingAssessment == null) {
+                throw new HttpError(HttpStatus.CONFLICT, "Ca khiếu nại hiện chưa được phân công kiểm duyệt viên");
+            }
+            String assStatus = upper(asString(existingAssessment.get("status")));
+            if ("COMPLETED".equals(assStatus) || existingAssessment.get("locked_at") != null) {
+                throw new HttpError(HttpStatus.CONFLICT,
+                        "Ca khiếu nại đã được hoàn tất thẩm định chuyên môn, không thể gỡ");
+            }
+
+            String assId = asString(existingAssessment.get("id"));
+            String oldReviewerId = asString(existingAssessment.get("reviewer_id"));
+
+            List<Map<String, Object>> deleted = supabase.asAdmin().delete()
+                    .uri(u -> u.path("/rest/v1/report_assessments")
+                            .queryParam("id", "eq." + assId)
+                            .queryParam("status", "eq.CLAIMED")
+                            .queryParam("locked_at", "is.null")
+                            .queryParam("select", "id,reviewer_id")
+                            .build())
+                    .header("Prefer", "return=representation")
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+
+            if (deleted == null || deleted.isEmpty()) {
+                throw new HttpError(HttpStatus.CONFLICT, "Trạng thái thẩm định vừa thay đổi, vui lòng tải lại");
+            }
+
+            recordEvent(reportId, EVENT_REVIEWER_UNASSIGNED, adminId, oldReviewerId, null, "Gỡ phân công thẩm định viên");
+            log.info("[report-routing/audit] action=REVIEWER_UNASSIGNED reportId={} actor={} from={}",
+                    reportId, adminId, oldReviewerId);
+        } catch (RestClientResponseException e) {
+            log.error("[report-routing/unassignReviewer] report {}: {}", reportId, e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể gỡ phân công dược sĩ kiểm duyệt");
+        }
+    }
+
+    // =========================================================================
     // Quy tắc định tuyến
     // =========================================================================
 
@@ -500,14 +716,34 @@ public class ReportRoutingService {
     }
 
     /**
-     * Sửa một quy tắc hoặc {@code rules[]}. Chỉ ảnh hưởng khiếu nại MỚI: không đụng queue của ca đang mở.
+     * Sửa một quy tắc hoặc {@code rules[]}. Tự động quét và định tuyến lại các ca chưa kết thúc
+     * (status OPEN, IN_PROGRESS) trừ khi có flag apply_to_existing=false.
      * Toàn bộ input được validate trước khi ghi.
      */
     @SuppressWarnings("unchecked")
-    public Map<String, Object> updateRoutingRules(String adminId, Map<String, Object> body) {
+    public Map<String, Object> updateRoutingRules(
+            String adminId,
+            Map<String, Object> body,
+            Boolean applyToExistingParam,
+            Boolean recalculateOpenReportsParam) {
         if (body == null || body.isEmpty()) {
             throw HttpError.badRequest("Request body không được để trống");
         }
+
+        Boolean flag = applyToExistingParam != null ? applyToExistingParam : recalculateOpenReportsParam;
+        if (flag == null) {
+            Object v = body.get("apply_to_existing");
+            if (v == null) {
+                v = body.get("recalculate_open_reports");
+            }
+            if (v instanceof Boolean b) {
+                flag = b;
+            } else if (v instanceof String s) {
+                flag = Boolean.parseBoolean(s);
+            }
+        }
+        boolean shouldRecalculate = (flag == null || Boolean.TRUE.equals(flag));
+
         List<Map<String, Object>> inputs = new ArrayList<>();
         if (body.get("rules") instanceof List<?> list) {
             if (list.isEmpty()) {
@@ -569,14 +805,147 @@ public class ReportRoutingService {
                 log.info("[report-routing/audit] action=ROUTING_RULE_UPDATED actor={} senderRole={} category={} queue={} defaultPriority={}",
                         adminId, rule.get("sender_role"), rule.get("category"), rule.get("queue"), rule.get("default_priority"));
             }
+
+            int reroutedCount = 0;
+            if (shouldRecalculate) {
+                Map<String, RoutingRuleEntry> rulesMap = fetchAllRoutingRulesMap();
+                for (Map<String, String> r : validated) {
+                    rulesMap.put(r.get("sender_role") + ":" + r.get("category"),
+                            new RoutingRuleEntry(r.get("queue"), r.get("default_priority")));
+                }
+                reroutedCount = rerouteOpenReports(adminId, rulesMap);
+            }
+
             Map<String, Object> res = new LinkedHashMap<>();
             res.put("updated", updatedRows.size());
             res.put("rules", updatedRows);
+            res.put("rerouted_count", reroutedCount);
             return res;
         } catch (RestClientResponseException e) {
             log.error("[report-routing/updateRoutingRules] {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể cập nhật quy tắc định tuyến");
         }
+    }
+
+    private Map<String, RoutingRuleEntry> fetchAllRoutingRulesMap() {
+        Map<String, RoutingRuleEntry> map = new LinkedHashMap<>();
+        try {
+            List<Map<String, Object>> rows = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/report_routing_rules")
+                            .queryParam("select", "sender_role,category,queue,default_priority")
+                            .build())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+            if (rows != null) {
+                for (Map<String, Object> r : rows) {
+                    String role = upper(asString(r.get("sender_role")));
+                    String cat = upper(asString(r.get("category")));
+                    String q = upper(asString(r.get("queue")));
+                    String p = upper(asString(r.get("default_priority")));
+                    if (role != null && cat != null && q != null && VALID_QUEUES.contains(q)) {
+                        String validPriority = (p != null && VALID_PRIORITIES.contains(p)) ? p : PRIORITY_NORMAL;
+                        map.put(role + ":" + cat, new RoutingRuleEntry(q, validPriority));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[report-routing/fetchAllRoutingRulesMap] {}", e.getMessage());
+        }
+        return map;
+    }
+
+    private int rerouteOpenReports(String adminId, Map<String, RoutingRuleEntry> rulesMap) {
+        int rerouted = 0;
+        try {
+            List<Map<String, Object>> openReports = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/reports")
+                            .queryParam("status", "in.(OPEN,IN_PROGRESS)")
+                            .queryParam("select", "id,reference,status,queue,priority,topic,category,reporter_id,"
+                                    + "reporter:users!reports_reporter_id_fkey(id,role)")
+                            .build())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+
+            if (openReports == null || openReports.isEmpty()) {
+                return 0;
+            }
+
+            for (Map<String, Object> report : openReports) {
+                String status = upper(asString(report.get("status")));
+                if ("RESOLVED".equals(status) || "DISMISSED".equals(status)) {
+                    continue;
+                }
+
+                String reportId = asString(report.get("id"));
+                if (reportId == null || !UUID_PATTERN.matcher(reportId).matches()) {
+                    continue;
+                }
+
+                String senderRole = reporterRole(report);
+                if (senderRole == null) {
+                    senderRole = ROLE_PATIENT;
+                }
+
+                String rawCategory = asString(report.get("category"));
+                String rawTopic = asString(report.get("topic"));
+                String category = (rawCategory != null && !rawCategory.isBlank())
+                        ? rawCategory.trim().toUpperCase(Locale.ROOT)
+                        : legacyTopicToCategory(rawTopic, senderRole);
+                if (category == null || category.isBlank()) {
+                    category = "OTHER";
+                }
+
+                String newQueue;
+                String newPriority;
+                if (CATEGORY_SAFETY.equals(category)) {
+                    newQueue = QUEUE_SAFETY;
+                    newPriority = PRIORITY_HIGH;
+                } else {
+                    RoutingRuleEntry entry = rulesMap.get(senderRole + ":" + category);
+                    if (entry == null) {
+                        entry = new RoutingRuleEntry(QUEUE_SUPPORT, PRIORITY_NORMAL);
+                    }
+                    newQueue = entry.queue();
+                    newPriority = entry.priority();
+                }
+
+                String currentQueue = upper(asString(report.get("queue")));
+                String currentPriority = upper(asString(report.get("priority")));
+                if (currentPriority == null) {
+                    currentPriority = PRIORITY_NORMAL;
+                }
+
+                boolean queueChanged = !Objects.equals(currentQueue, newQueue);
+                boolean priorityChanged = !Objects.equals(currentPriority, newPriority);
+
+                if (queueChanged || priorityChanged) {
+                    Map<String, Object> patchBody = new LinkedHashMap<>();
+                    patchBody.put("queue", newQueue);
+                    patchBody.put("priority", newPriority);
+                    if (rawCategory == null || rawCategory.isBlank()) {
+                        patchBody.put("category", category);
+                    }
+                    patchReport(reportId, patchBody);
+
+                    String fromVal = (currentQueue != null ? currentQueue : "NONE") + ":" + currentPriority;
+                    String toVal = newQueue + ":" + newPriority;
+                    recordEvent(reportId, EVENT_ROUTED, adminId, fromVal, toVal, "Tự động định tuyến lại theo quy tắc mới");
+
+                    if (QUEUE_SAFETY.equals(newQueue) && !QUEUE_SAFETY.equals(currentQueue)) {
+                        notifyAdminsSafetyReport(reportId, asString(report.get("reference")));
+                    }
+
+                    log.info("[report-routing/reroute] reportId={} from={} to={} actor={}",
+                            reportId, fromVal, toVal, adminId);
+                    rerouted++;
+                }
+            }
+        } catch (Exception e) {
+            log.error("[report-routing/rerouteOpenReports] Lỗi quét và định tuyến lại ca đang mở: {}", e.getMessage());
+        }
+        return rerouted;
     }
 
     /** Lịch sử sự kiện của một khiếu nại cho Admin (cũ -> mới). */
@@ -595,7 +964,10 @@ public class ReportRoutingService {
                     .accept(MediaType.APPLICATION_JSON)
                     .retrieve()
                     .body(ROWS);
-            return rows != null ? rows : Collections.emptyList();
+            if (rows == null || rows.isEmpty()) {
+                return Collections.emptyList();
+            }
+            return enrichReviewerEvents(rows);
         } catch (Exception e) {
             log.warn("[report-routing/getReportEvents] report {}: {}", reportId, e.getMessage());
             return Collections.emptyList();
@@ -719,6 +1091,180 @@ public class ReportRoutingService {
         } catch (Exception e) {
             log.warn("[report-routing/notifyAdminsSafety] report {}: {}", reportId, e.getMessage());
         }
+    }
+
+    private Map<String, Object> fetchValidClinicalReviewer(String reviewerId) {
+        List<Map<String, Object>> profiles = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/pharmacist_profiles")
+                        .queryParam("user_id", "eq." + reviewerId)
+                        .queryParam("select", "user_id,suspended,is_clinical_reviewer,users(id,full_name,email,fcm_token,banned_at,deleted_at)")
+                        .queryParam("limit", "1")
+                        .build())
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve()
+                .body(ROWS);
+
+        if (profiles == null || profiles.isEmpty()) {
+            throw HttpError.badRequest("Không tìm thấy hồ sơ dược sĩ kiểm duyệt viên");
+        }
+        Map<String, Object> profile = profiles.get(0);
+        if (Boolean.TRUE.equals(profile.get("suspended"))) {
+            throw HttpError.badRequest("Dược sĩ được chọn đang bị tạm ngưng hoạt động");
+        }
+        if (!Boolean.TRUE.equals(profile.get("is_clinical_reviewer"))) {
+            throw HttpError.badRequest("Dược sĩ được chọn chưa được cấp quyền kiểm duyệt chuyên môn");
+        }
+
+        Map<String, Object> user = unwrapNestedMap(profile.get("users"));
+        if (user != null && (user.get("banned_at") != null || user.get("deleted_at") != null)) {
+            throw HttpError.badRequest("Tài khoản dược sĩ được chọn hiện không khả dụng");
+        }
+
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("id", reviewerId);
+        info.put("full_name", user != null ? user.get("full_name") : null);
+        info.put("email", user != null ? user.get("email") : null);
+        info.put("fcm_token", user != null ? user.get("fcm_token") : null);
+        return info;
+    }
+
+    private Map<String, Object> fetchAssessmentByReportId(String reportId) {
+        List<Map<String, Object>> rows = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/report_assessments")
+                        .queryParam("report_id", "eq." + reportId)
+                        .queryParam("select", "id,report_id,reviewer_id,status,created_at,locked_at")
+                        .queryParam("limit", "1")
+                        .build())
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve()
+                .body(ROWS);
+        return rows != null && !rows.isEmpty() ? rows.get(0) : null;
+    }
+
+    private void notifyAssignedReviewer(Map<String, Object> reviewerInfo, String reportId, String reference) {
+        String reviewerId = asString(reviewerInfo.get("id"));
+        if (reviewerId == null || reviewerId.isBlank()) {
+            return;
+        }
+        String ref = (reference != null && !reference.isBlank()) ? reference : reportId;
+        String title = "Phân công thẩm định chuyên môn";
+        String body = "Bạn được phân công thẩm định ca khiếu nại (Mã: " + ref + ").";
+        Map<String, String> data = Map.of(
+                "type", CLINICAL_REVIEW_ASSIGNED_NOTIFICATION_TYPE,
+                "reportId", reportId,
+                "reference", ref);
+
+        String token = asString(reviewerInfo.get("fcm_token"));
+        if (fcm != null && token != null && !token.isBlank()) {
+            try {
+                fcm.send(new Notification(token, title, body, data));
+                return;
+            } catch (RuntimeException e) {
+                log.warn("[report-routing/notifyReviewer] FCM failed for reviewer {}: {}",
+                        reviewerId, e.getClass().getSimpleName());
+            }
+        }
+        if (inbox != null) {
+            inbox.record(reviewerId, null, title, body, data);
+        }
+    }
+
+    private List<Map<String, Object>> enrichReviewerEvents(List<Map<String, Object>> rows) {
+        Set<String> reviewerIds = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> row : rows) {
+            String type = asString(row.get("type"));
+            if (!EVENT_REVIEWER_ASSIGNED.equals(type) && !EVENT_REVIEWER_UNASSIGNED.equals(type)) {
+                continue;
+            }
+            addIfUuid(reviewerIds, asString(row.get("to_value")));
+            addIfUuid(reviewerIds, asString(row.get("from_value")));
+        }
+        if (reviewerIds.isEmpty()) {
+            return rows;
+        }
+
+        Map<String, Map<String, Object>> usersById = new LinkedHashMap<>();
+        try {
+            List<Map<String, Object>> users = supabase.asAdmin().get()
+                    .uri(u -> u.path("/rest/v1/users")
+                            .queryParam("id", "in.(" + String.join(",", reviewerIds) + ")")
+                            .queryParam("select", "id,full_name,email")
+                            .build())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(ROWS);
+            if (users != null) {
+                for (Map<String, Object> u : users) {
+                    String uid = asString(u.get("id"));
+                    if (uid != null) {
+                        usersById.put(uid, u);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[report-routing/enrichReviewerEvents] {}", e.getMessage());
+            return rows;
+        }
+
+        List<Map<String, Object>> out = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            String type = asString(row.get("type"));
+            if (!EVENT_REVIEWER_ASSIGNED.equals(type) && !EVENT_REVIEWER_UNASSIGNED.equals(type)) {
+                out.add(row);
+                continue;
+            }
+            Map<String, Object> copy = new LinkedHashMap<>(row);
+            String targetId = EVENT_REVIEWER_ASSIGNED.equals(type)
+                    ? asString(row.get("to_value"))
+                    : asString(row.get("from_value"));
+            Map<String, Object> reviewer = targetId != null ? usersById.get(targetId) : null;
+            if (reviewer != null) {
+                copy.put("reviewer", reviewer);
+                copy.put("reviewer_name", reviewer.get("full_name"));
+                copy.put("reviewer_email", reviewer.get("email"));
+            }
+            out.add(copy);
+        }
+        return out;
+    }
+
+    private static void addIfUuid(Set<String> target, String candidate) {
+        if (candidate != null && UUID_PATTERN.matcher(candidate).matches()) {
+            target.add(candidate);
+        }
+    }
+
+    private static String extractTargetPharmacistId(Map<String, Object> report) {
+        String target = asString(report.get("target_pharmacist_id"));
+        if (target != null && !target.isBlank()) {
+            return target;
+        }
+        Map<String, Object> session = unwrapNestedMap(report.get("session"));
+        return session != null ? asString(session.get("pharmacist_id")) : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> unwrapNestedMap(Object obj) {
+        if (obj instanceof Map<?, ?> m) {
+            return (Map<String, Object>) m;
+        }
+        if (obj instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof Map<?, ?> m) {
+            return (Map<String, Object>) m;
+        }
+        return null;
+    }
+
+    private static String formatReviewerLabel(String fullName, String email) {
+        if (fullName != null && !fullName.isBlank() && email != null && !email.isBlank()) {
+            return "Phân công thẩm định viên: " + fullName.trim() + " (" + email.trim() + ")";
+        }
+        if (fullName != null && !fullName.isBlank()) {
+            return "Phân công thẩm định viên: " + fullName.trim();
+        }
+        if (email != null && !email.isBlank()) {
+            return "Phân công thẩm định viên: " + email.trim();
+        }
+        return null;
     }
 
     private Map<String, Object> fetchConsultationSession(String sessionId) {

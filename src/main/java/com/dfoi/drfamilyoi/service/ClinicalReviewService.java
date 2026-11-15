@@ -69,28 +69,66 @@ public class ClinicalReviewService {
         int pageSize = (size == null || size < 1) ? 10 : size;
 
         try {
-            // 1. Lấy danh sách các report về CONSULTATION kèm thông tin phiên tư vấn (để check conflict of interest)
-            List<Map<String, Object>> reports = supabase.asAdmin().get()
-                    .uri(u -> u.path("/rest/v1/reports")
-                            .queryParam("topic", "eq.CONSULTATION")
-                            .queryParam("select", "id,reference,topic,category,queue,reason,status,priority,created_at,"
-                                    + "session:consultation_sessions!reports_session_id_fkey(id,pharmacist_id)")
-                            .queryParam("order", "created_at.desc")
-                            .build())
-                    .accept(MediaType.APPLICATION_JSON)
-                    .retrieve()
-                    .body(ROWS);
+            List<Map<String, Object>> reports;
+            List<Map<String, Object>> assessments;
+
+            if ("unclaimed".equals(activeTab)) {
+                // 1. Lấy danh sách các report về CONSULTATION kèm thông tin phiên tư vấn (để check conflict of interest)
+                reports = supabase.asAdmin().get()
+                        .uri(u -> u.path("/rest/v1/reports")
+                                .queryParam("topic", "eq.CONSULTATION")
+                                .queryParam("select", "id,reference,topic,category,queue,reason,status,priority,created_at,target_pharmacist_id,reporter_id,"
+                                        + "session:consultation_sessions!reports_session_id_fkey(id,pharmacist_id)")
+                                .queryParam("order", "created_at.desc")
+                                .build())
+                        .accept(MediaType.APPLICATION_JSON)
+                        .retrieve()
+                        .body(ROWS);
+
+                assessments = supabase.asAdmin().get()
+                        .uri(u -> u.path("/rest/v1/report_assessments")
+                                .queryParam("select", "id,report_id,reviewer_id,finding,status,created_at,completed_at,locked_at")
+                                .build())
+                        .accept(MediaType.APPLICATION_JSON)
+                        .retrieve()
+                        .body(ROWS);
+            } else {
+                // Tab mine / assessed: lấy theo danh sách report_assessments của chính reviewer để thấy cả ca SAFETY / tuyến chuyên môn được Admin phân công
+                assessments = supabase.asAdmin().get()
+                        .uri(u -> u.path("/rest/v1/report_assessments")
+                                .queryParam("reviewer_id", "eq." + reviewerId)
+                                .queryParam("select", "id,report_id,reviewer_id,finding,status,created_at,completed_at,locked_at")
+                                .build())
+                        .accept(MediaType.APPLICATION_JSON)
+                        .retrieve()
+                        .body(ROWS);
+
+                Set<String> reportIds = new LinkedHashSet<>();
+                if (assessments != null) {
+                    for (Map<String, Object> a : assessments) {
+                        Object rid = a.get("report_id");
+                        if (rid != null && UUID_PATTERN.matcher(rid.toString()).matches()) {
+                            reportIds.add(rid.toString());
+                        }
+                    }
+                }
+                if (reportIds.isEmpty()) {
+                    reports = Collections.emptyList();
+                } else {
+                    reports = supabase.asAdmin().get()
+                            .uri(u -> u.path("/rest/v1/reports")
+                                    .queryParam("id", "in.(" + String.join(",", reportIds) + ")")
+                                    .queryParam("select", "id,reference,topic,category,queue,reason,status,priority,created_at,target_pharmacist_id,reporter_id,"
+                                            + "session:consultation_sessions!reports_session_id_fkey(id,pharmacist_id)")
+                                    .queryParam("order", "created_at.desc")
+                                    .build())
+                            .accept(MediaType.APPLICATION_JSON)
+                            .retrieve()
+                            .body(ROWS);
+                }
+            }
 
             if (reports == null) reports = Collections.emptyList();
-
-            // 2. Lấy toàn bộ assessments hiện có
-            List<Map<String, Object>> assessments = supabase.asAdmin().get()
-                    .uri(u -> u.path("/rest/v1/report_assessments")
-                            .queryParam("select", "id,report_id,reviewer_id,finding,status,created_at,completed_at,locked_at")
-                            .build())
-                    .accept(MediaType.APPLICATION_JSON)
-                    .retrieve()
-                    .body(ROWS);
 
             Map<String, Map<String, Object>> assessmentMap = new HashMap<>();
             if (assessments != null) {
@@ -99,18 +137,19 @@ public class ClinicalReviewService {
                 }
             }
 
-            // 3. Lọc theo tab và loại trừ conflict of interest (target_pharmacist_id == reviewerId) và ca SAFETY
+            // 3. Lọc theo tab và loại trừ conflict of interest (target_pharmacist_id / reporter_id == reviewerId)
             List<Map<String, Object>> filtered = new ArrayList<>();
             for (Map<String, Object> r : reports) {
-                if (isExcludedFromClinicalReview(r)) {
+                if ("unclaimed".equals(activeTab) && isExcludedFromClinicalReview(r)) {
                     continue;
                 }
                 String reportId = (String) r.get("id");
                 String reportStatus = (String) r.get("status");
                 String targetPharmacistId = extractPharmacistId(r);
+                String reporterId = r.get("reporter_id") != null ? r.get("reporter_id").toString() : null;
 
-                // Conflict of Interest (AC2): Reviewer không bao giờ được thấy ca mà chính họ bị khiếu nại
-                if (reviewerId != null && reviewerId.equals(targetPharmacistId)) {
+                // Conflict of Interest (AC2): Reviewer không bao giờ được thấy ca mà chính họ bị khiếu nại hoặc tự gửi
+                if (reviewerId != null && (reviewerId.equals(targetPharmacistId) || reviewerId.equals(reporterId))) {
                     continue;
                 }
 
@@ -131,6 +170,8 @@ public class ClinicalReviewService {
                     item.put("id", reportId);
                     item.put("reference", r.get("reference"));
                     item.put("topic", r.get("topic"));
+                    item.put("category", r.get("category"));
+                    item.put("queue", r.get("queue"));
                     item.put("reason", r.get("reason"));
                     item.put("status", reportStatus);
                     item.put("priority", r.get("priority") != null ? r.get("priority") : "NORMAL");
@@ -175,8 +216,9 @@ public class ClinicalReviewService {
             List<Map<String, Object>> reports = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/reports")
                             .queryParam("id", "eq." + reportId)
-                            .queryParam("select", "id,reference,topic,category,queue,reason,status,priority,attachments,created_at,"
-                                    + "session:consultation_sessions!reports_session_id_fkey(id,topic,rating,feedback,created_at,ended_at,pharmacist_id)")
+                            .queryParam("select", "id,reference,topic,category,queue,reason,status,priority,attachments,created_at,target_pharmacist_id,reporter_id,"
+                                    + "session:consultation_sessions!reports_session_id_fkey(id,topic,rating,feedback,created_at,ended_at,pharmacist_id),"
+                                    + "report_assessments(reviewer_id)")
                             .queryParam("limit", "1")
                             .build())
                     .accept(MediaType.APPLICATION_JSON)
@@ -188,12 +230,21 @@ public class ClinicalReviewService {
             }
 
             Map<String, Object> report = reports.get(0);
-            ensureClinicalTopic(report);
+            Map<String, Object> embeddedAss = asMap(report.get("report_assessments"));
+            boolean assignedToMe = embeddedAss != null && reviewerId != null && reviewerId.equals(embeddedAss.get("reviewer_id"));
+            if (assignedToMe) {
+                if (!ReportRoutingService.isClinicalReviewScope(report)) {
+                    throw new HttpError(HttpStatus.FORBIDDEN, "Khiếu nại này không thuộc hàng chờ thẩm định chuyên môn");
+                }
+            } else {
+                ensureClinicalTopic(report);
+            }
 
             String targetPharmacistId = extractPharmacistId(report);
+            String reporterId = report.get("reporter_id") != null ? report.get("reporter_id").toString() : null;
 
             // Conflict of Interest (AC2): Cố tình truy cập trực tiếp ca của mình bị 403 Forbidden
-            if (reviewerId != null && reviewerId.equals(targetPharmacistId)) {
+            if (reviewerId != null && (reviewerId.equals(targetPharmacistId) || reviewerId.equals(reporterId))) {
                 throw new HttpError(HttpStatus.FORBIDDEN, "Conflict of interest: cannot review own consultation");
             }
 
@@ -380,7 +431,7 @@ public class ClinicalReviewService {
                     .uri(u -> u.path("/rest/v1/report_assessments")
                             .queryParam("report_id", "eq." + reportId)
                             .queryParam("select", "id,report_id,reviewer_id,finding,status,locked_at,"
-                                    + "report:reports!report_assessments_report_id_fkey(id,status,topic,category,queue,session:consultation_sessions!reports_session_id_fkey(pharmacist_id))")
+                                    + "report:reports!report_assessments_report_id_fkey(id,status,topic,category,queue,target_pharmacist_id,reporter_id,session:consultation_sessions!reports_session_id_fkey(pharmacist_id))")
                             .queryParam("limit", "1")
                             .build())
                     .accept(MediaType.APPLICATION_JSON)
@@ -393,12 +444,7 @@ public class ClinicalReviewService {
 
             Map<String, Object> assessment = assessments.get(0);
             Map<String, Object> embeddedReport = asMap(assessment.get("report"));
-            if (embeddedReport != null) {
-                ensureClinicalTopic(embeddedReport);
-                if (reviewerId != null && reviewerId.equals(extractPharmacistId(embeddedReport))) {
-                    throw new HttpError(HttpStatus.FORBIDDEN, "Conflict of interest: cannot review own consultation");
-                }
-            }
+            verifyAssignedReviewerScopeAndConflict(reviewerId, assessment, embeddedReport);
 
             if (!reviewerId.equals(assessment.get("reviewer_id"))) {
                 throw new HttpError(HttpStatus.FORBIDDEN, "Chỉ dược sĩ đã nhận ca mới được nộp đánh giá");
@@ -465,7 +511,7 @@ public class ClinicalReviewService {
                     .uri(u -> u.path("/rest/v1/report_assessments")
                             .queryParam("report_id", "eq." + reportId)
                             .queryParam("select", "id,report_id,reviewer_id,status,locked_at,"
-                                    + "report:reports!report_assessments_report_id_fkey(id,status,topic,category,queue,session:consultation_sessions!reports_session_id_fkey(pharmacist_id))")
+                                    + "report:reports!report_assessments_report_id_fkey(id,status,topic,category,queue,target_pharmacist_id,reporter_id,session:consultation_sessions!reports_session_id_fkey(pharmacist_id))")
                             .queryParam("limit", "1")
                             .build())
                     .accept(MediaType.APPLICATION_JSON)
@@ -478,12 +524,7 @@ public class ClinicalReviewService {
 
             Map<String, Object> assessment = assessments.get(0);
             Map<String, Object> embeddedReport = asMap(assessment.get("report"));
-            if (embeddedReport != null) {
-                ensureClinicalTopic(embeddedReport);
-                if (reviewerId != null && reviewerId.equals(extractPharmacistId(embeddedReport))) {
-                    throw new HttpError(HttpStatus.FORBIDDEN, "Conflict of interest: cannot review own consultation");
-                }
-            }
+            verifyAssignedReviewerScopeAndConflict(reviewerId, assessment, embeddedReport);
 
             if (!reviewerId.equals(assessment.get("reviewer_id"))) {
                 throw new HttpError(HttpStatus.FORBIDDEN, "Chỉ dược sĩ đã nhận ca mới được gửi yêu cầu");
@@ -532,6 +573,27 @@ public class ClinicalReviewService {
         return false;
     }
 
+    private static void verifyAssignedReviewerScopeAndConflict(
+            String reviewerId, Map<String, Object> assessment, Map<String, Object> embeddedReport) {
+        if (embeddedReport == null) {
+            return;
+        }
+        boolean assignedToCaller = reviewerId != null && reviewerId.equals(assessment.get("reviewer_id"));
+        if (assignedToCaller) {
+            if (!ReportRoutingService.isClinicalReviewScope(embeddedReport)) {
+                throw new HttpError(HttpStatus.FORBIDDEN, "Khiếu nại này không thuộc hàng chờ thẩm định chuyên môn");
+            }
+        } else {
+            ensureClinicalTopic(embeddedReport);
+        }
+        String targetPharmacistId = extractPharmacistId(embeddedReport);
+        String reporterId = embeddedReport.get("reporter_id") != null
+                ? embeddedReport.get("reporter_id").toString() : null;
+        if (reviewerId != null && (reviewerId.equals(targetPharmacistId) || reviewerId.equals(reporterId))) {
+            throw new HttpError(HttpStatus.FORBIDDEN, "Conflict of interest: cannot review own consultation");
+        }
+    }
+
     private static void ensureClinicalTopic(Map<String, Object> report) {
         if (isExcludedFromClinicalReview(report)) {
             throw new HttpError(HttpStatus.FORBIDDEN, "Khiếu nại này không thuộc hàng chờ thẩm định chuyên môn");
@@ -543,6 +605,10 @@ public class ClinicalReviewService {
     }
 
     private static String extractPharmacistId(Map<String, Object> report) {
+        Object direct = report.get("target_pharmacist_id");
+        if (direct != null && !direct.toString().isBlank()) {
+            return direct.toString();
+        }
         Map<String, Object> sm = asMap(report.get("session"));
         if (sm != null) {
             Object pid = sm.get("pharmacist_id");

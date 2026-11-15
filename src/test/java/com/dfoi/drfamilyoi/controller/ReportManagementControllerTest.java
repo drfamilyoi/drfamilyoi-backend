@@ -357,4 +357,95 @@ class ReportManagementControllerTest {
                         .header("Authorization", as(ADMIN)))
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void listReportsIncludesClinicalAssessmentWithReviewer() throws Exception {
+        String reviewerId = "44444444-4444-4444-4444-444444444444";
+        String reportJson = """
+                [
+                  {
+                    "id": "%s",
+                    "reporter_id": "%s",
+                    "topic": "CONSULTATION",
+                    "category": "CONSULTATION_QUALITY",
+                    "queue": "CLINICAL",
+                    "priority": "NORMAL",
+                    "status": "IN_PROGRESS",
+                    "reference": "KN000010",
+                    "created_at": "2026-10-13T10:00:00Z",
+                    "clinical_assessment": {
+                      "id": "ass-10",
+                      "status": "CLAIMED",
+                      "reviewer_id": "%s",
+                      "created_at": "2026-10-13T10:05:00Z",
+                      "reviewer": {
+                        "id": "%s",
+                        "full_name": "DS. Kiểm Duyệt",
+                        "email": "reviewer@drfamilyoi.test",
+                        "avatar_url": "https://cdn.test/avatar.png"
+                      }
+                    }
+                  },
+                  {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "reporter_id": "%s",
+                    "topic": "PAYMENT",
+                    "category": "PAYMENT",
+                    "queue": "FINANCE",
+                    "priority": "NORMAL",
+                    "status": "OPEN",
+                    "reference": "KN000011",
+                    "created_at": "2026-10-13T10:01:00Z",
+                    "clinical_assessment": null
+                  },
+                  {
+                    "id": "33333333-3333-3333-3333-333333333333",
+                    "reporter_id": "%s",
+                    "topic": "CONSULTATION",
+                    "category": "CONSULTATION_QUALITY",
+                    "queue": "CLINICAL",
+                    "priority": "NORMAL",
+                    "status": "IN_PROGRESS",
+                    "reference": "KN000028",
+                    "created_at": "2026-10-13T10:02:00Z",
+                    "clinical_assessment": [{
+                      "id": "ass-28",
+                      "status": "CLAIMED",
+                      "reviewer_id": "%s",
+                      "created_at": "2026-10-13T10:06:00Z",
+                      "reviewer": {
+                        "id": "%s",
+                        "full_name": "DS. Array Form",
+                        "email": "array@drfamilyoi.test",
+                        "avatar_url": null
+                      }
+                    }]
+                  }
+                ]
+                """.formatted(REPORT_ID, USER, reviewerId, reviewerId, USER, USER, reviewerId, reviewerId);
+
+        db.expect(requestTo(allOf(
+                containsString("/rest/v1/reports"),
+                containsString("clinical_assessment:report_assessments")
+        ))).andRespond(withSuccess(reportJson, MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/reports").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reports", hasSize(3)))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.id", is("ass-10")))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.status", is("CLAIMED")))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.reviewer_id", is(reviewerId)))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.reviewer.id", is(reviewerId)))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.reviewer.full_name", is("DS. Kiểm Duyệt")))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.reviewer.email", is("reviewer@drfamilyoi.test")))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.reviewer.avatar_url", is("https://cdn.test/avatar.png")))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.reviewer_name", is("DS. Kiểm Duyệt")))
+                .andExpect(jsonPath("$.reports[0].clinical_assessment.reviewer_email", is("reviewer@drfamilyoi.test")))
+                .andExpect(jsonPath("$.reports[1].clinical_assessment").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.reports[2].clinical_assessment.id", is("ass-28")))
+                .andExpect(jsonPath("$.reports[2].clinical_assessment.status", is("CLAIMED")))
+                .andExpect(jsonPath("$.reports[2].clinical_assessment.reviewer_id", is(reviewerId)))
+                .andExpect(jsonPath("$.reports[2].clinical_assessment.reviewer.full_name", is("DS. Array Form")))
+                .andExpect(jsonPath("$.reports[2].clinical_assessment.reviewer_name", is("DS. Array Form")));
+    }
 }
