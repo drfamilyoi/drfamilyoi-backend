@@ -160,7 +160,8 @@ class FamilyControllerTest {
     @Test
     void someoneElsesOrAnAnsweredInviteIsNotFound() throws Exception {
         MockRestServiceServer server = postgrest();
-        server.expect(once(), requestTo(startsWith(INVITES))).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        // caregiver_id = caller, then invited_by = caller (130): neither finds it.
+        server.expect(twice(), requestTo(startsWith(INVITES))).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
 
         mvc.perform(post("/family/invites/" + invite() + "/notify").header("Authorization", signedIn()))
                 .andExpect(status().isNotFound());
@@ -171,12 +172,58 @@ class FamilyControllerTest {
     @Test
     void aCodeInviteHasNobodyToRing() throws Exception {
         MockRestServiceServer server = postgrest();
-        server.expect(once(), requestTo(startsWith(INVITES)))
+        server.expect(twice(), requestTo(startsWith(INVITES)))
                 .andRespond(withSuccess("[{\"invitee_id\": null}]", MediaType.APPLICATION_JSON));
 
         mvc.perform(post("/family/invites/" + invite() + "/notify").header("Authorization", signedIn()))
                 .andExpect(status().isNotFound());
         server.verify();
+    }
+
+    /** 130 (DFOI-439): a deputy's email invite belongs to the host; it is found by invited_by = caller. */
+    @Test
+    void ringsTheInviteeOfAnInviteTheDeputySent() throws Exception {
+        String id = invite(), invitee = invite();
+        MockRestServiceServer server = postgrest();
+        server.expect(once(), requestTo(startsWith(INVITES)))
+                .andExpect(queryParam("caregiver_id", "eq." + CAREGIVER))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(INVITES)))
+                .andExpect(queryParam("id", "eq." + id))
+                .andExpect(queryParam("invited_by", "eq." + CAREGIVER))
+                .andExpect(queryParam("status", "eq.pending"))
+                .andRespond(withSuccess("[{\"invitee_id\": \"" + invitee + "\"}]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(USERS)))
+                .andRespond(withSuccess("[{\"id\": \"" + invitee + "\", \"fcm_token\": \"tok-b\"},"
+                        + "{\"id\": \"" + CAREGIVER + "\", \"full_name\": \"Anh Minh\"}]", MediaType.APPLICATION_JSON));
+        when(fcm.send(any())).thenReturn(true);
+
+        mvc.perform(post("/family/invites/" + id + "/notify").header("Authorization", signedIn()))
+                .andExpect(status().isAccepted())
+                .andExpect(content().json("{\"sent\": true}"));
+        server.verify();
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertTrue(sent.getValue().body().startsWith("Anh Minh mời bạn"), sent.getValue().body());
+    }
+
+    /** Before migration 130 there is no invited_by column: PostgREST's 400 is just "not found". */
+    @Test
+    void withoutMigration130TheDeputyLookupIsNotFound() throws Exception {
+        MockRestServiceServer server = postgrest();
+        server.expect(once(), requestTo(startsWith(INVITES)))
+                .andExpect(queryParam("caregiver_id", "eq." + CAREGIVER))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(once(), requestTo(startsWith(INVITES)))
+                .andExpect(queryParam("invited_by", "eq." + CAREGIVER))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withBadRequest()
+                        .body("{\"code\":\"42703\",\"message\":\"column family_invites.invited_by does not exist\"}")
+                        .contentType(MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/family/invites/" + invite() + "/notify").header("Authorization", signedIn()))
+                .andExpect(status().isNotFound());
+        server.verify();
+        verify(fcm, never()).send(any());
     }
 
     @Test
