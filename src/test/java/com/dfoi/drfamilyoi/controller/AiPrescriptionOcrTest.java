@@ -75,18 +75,21 @@ class AiPrescriptionOcrTest {
         when(gemini.readImage(anyString(), anyString(), eq("image/jpeg"), eq(JPEG), any())).thenReturn("""
                 {"drugs": [
                   {"name": " Eperison (Savi Eperisone 50) ", "strength": "50 mg", "perTime": "1 viên",
-                   "instructions": "Ngày 2 lần: sáng 1 viên, chiều 1 viên", "durationDays": 10},
+                   "instructions": "Ngày 2 lần: sáng 1 viên, chiều 1 viên", "durationDays": 10,
+                   "quantity": 20, "quantityUnit": "viên", "unclear": false},
                   {"name": "", "strength": "", "perTime": "", "instructions": "Lời dặn"},
-                  {"name": "Cồn xoa bóp", "strength": "", "perTime": "", "instructions": "xoa lưng đau", "durationDays": 900}
+                  {"name": "Cồn xoa bóp", "strength": "", "perTime": "", "instructions": "xoa lưng đau", "durationDays": 900,
+                   "quantity": 2024, "quantityUnit": "chai", "unclear": true}
                 ]}""");
         mvc.perform(multipart("/ai/prescription-ocr").file(image(JPEG)).header("Authorization", signedIn()))
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
                         {"drugs": [
                           {"name": "Eperison (Savi Eperisone 50)", "strength": "50 mg", "perTime": "1 viên",
-                           "instructions": "Ngày 2 lần: sáng 1 viên, chiều 1 viên", "durationDays": 10},
+                           "instructions": "Ngày 2 lần: sáng 1 viên, chiều 1 viên", "durationDays": 10,
+                           "quantity": 20.0, "quantityUnit": "viên", "unclear": false},
                           {"name": "Cồn xoa bóp", "strength": "", "perTime": "", "instructions": "xoa lưng đau",
-                           "durationDays": null}
+                           "durationDays": null, "quantity": null, "quantityUnit": "", "unclear": true}
                         ]}""", true));
     }
 

@@ -195,7 +195,10 @@ public class AiService {
         }
     }
 
-    /** The model's JSON, kept only in the shape S19 accepts: a name, short strings, 1–365 days. */
+    /** A quantity above this is a misread (a registration number, a date), not an amount to dispense. */
+    static final double MAX_OCR_QUANTITY = 1000;
+
+    /** The model's JSON, kept only in the shape S19 accepts: a name, short strings, 1–365 days, 0 < quantity ≤ 1000. */
     static PrescriptionOcr prescription(JsonNode root) {
         List<PrescriptionOcr.Drug> drugs = new ArrayList<>();
         for (JsonNode d : root.path("drugs")) {
@@ -203,8 +206,11 @@ public class AiService {
             if (name.isEmpty()) continue;
             JsonNode days = d.path("durationDays");
             Integer durationDays = days.isIntegralNumber() && days.asInt() >= 1 && days.asInt() <= 365 ? days.asInt() : null;
+            JsonNode qty = d.path("quantity");
+            Double quantity = qty.isNumber() && qty.asDouble() > 0 && qty.asDouble() <= MAX_OCR_QUANTITY ? qty.asDouble() : null;
             drugs.add(new PrescriptionOcr.Drug(name, text(d, "strength"), text(d, "perTime"), text(d, "instructions"),
-                    durationDays));
+                    durationDays, quantity, quantity == null ? "" : text(d, "quantityUnit"),
+                    d.path("unclear").isBoolean() && d.path("unclear").asBoolean()));
             if (drugs.size() == MAX_OCR_DRUGS) break;
         }
         return new PrescriptionOcr(drugs);
