@@ -146,7 +146,12 @@ the last may only `answer`. `Verifier` does not trust the model: citations,
 unverified names, the allergy / interaction net and the final risk come from
 what was actually looked up. `ScheduleVerifier` keeps a reminder draft only in
 a shape S19 accepts, and only for a plan the user has; `FoodCitations` appends
-a food's `citation` verbatim when the reply names that food. `AiService`
+a food's `citation` verbatim when the reply names that food. `SafetyRules`
+runs on the user's own words: `crisis()` answers self-harm with a fixed reply
+before the cap, the quota and Gemini; `apply()` runs last and only raises the
+risk, adds one fixed line per rule (overdose/115, dose change, children,
+pregnancy, asking for someone else, dose-changing or deleting drafts) and the
+pharmacist chip, and replaces a reply that leaks the canary. `AiService`
 (`service/`) wires them together behind `POST /ai/chat`; `AiReply` and
 `ChatMessage` are the endpoint's `dto/response` and `dto/request` types. Design:
 `docs/superpowers/specs/2026-09-28-ai-rag-agent-design.md` in the Flutter repo.
@@ -154,8 +159,15 @@ a food's `citation` verbatim when the reply names that food. `AiService`
 - Needs migrations 025/026 (`find_drugs`, `monograph_names`) and 032/035
   (`find_foods`) on the live project; without them a question that reaches the
   missing RPC is a 502.
-- `./mvnw test -Pevals` runs 22 real-Gemini cases (billed, needs
-  `GEMINI_API_KEY`). Change the prompt, run them again.
+- `./mvnw test -Pevals` runs 53 real-Gemini cases in categories (billed, needs
+  `GEMINI_API_KEY`; crisis cases never call the model). `EVAL_RUNS=3` repeats
+  each case, `EVAL_CATEGORY=<name>` runs one category, and a pass-rate table
+  prints at the end. Change the prompt or `SafetyRules`, run them again. A
+  free-tier key allows only 20 requests per model per day (a full run is ~150),
+  so use a paid key that is not production's.
+- Model: `gemini-4-hydrogen` (Render `GEMINI_MODEL`, since 22/11/2026; was
+  `gemini-3.8-flash`). One setting for all three Gemini features: chat, S21
+  OCR and the application precheck.
 - The prompt lists the user's active plans with dose, times and plan id
   (`CurrentPlan`), so it can explain them one by one (S27, DFOI-57) and draft an
   update or delete of the right plan (DFOI-46). The agent still never writes:
