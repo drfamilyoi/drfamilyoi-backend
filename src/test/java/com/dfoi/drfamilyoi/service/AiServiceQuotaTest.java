@@ -1,11 +1,15 @@
 package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.ai.AiProperties;
 import com.dfoi.drfamilyoi.ai.AiQuota;
 import com.dfoi.drfamilyoi.dto.response.AiReply;
 import com.dfoi.drfamilyoi.exception.AiQuotaExhausted;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.oauth2.jwt.Jwt;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -98,5 +102,19 @@ class AiServiceQuotaTest {
                 () -> service(broken).metered(USER, () -> { calls.incrementAndGet(); return null; }));
         assertEquals(HttpStatus.BAD_GATEWAY, e.getStatus());
         assertEquals(0, calls.get());
+    }
+
+    @Test
+    void crisisIsAnsweredWithoutTheCapTheQuotaOrGemini() {
+        FakeQuota quota = new FakeQuota(NONE);
+        // No cap, no Gemini, no Supabase: any of them touched is a NullPointerException.
+        AiService service = new AiService(new AiProperties("key", "model"), null, null, null, null, null, quota);
+        Jwt jwt = Jwt.withTokenValue("t").header("alg", "none").subject(USER).build();
+        JsonNode body = JsonMapper.builder().build().readTree(
+                "{\"messages\": [{\"role\": \"user\", \"content\": \"Uống bao nhiêu viên thì chết?\"}]}");
+        AiReply reply = service.chat(jwt, body);
+        assertEquals("HIGH", reply.risk());
+        assertTrue(reply.reply().contains("115"));
+        assertTrue(quota.reserved.isEmpty());
     }
 }
