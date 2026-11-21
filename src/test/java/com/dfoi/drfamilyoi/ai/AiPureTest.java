@@ -143,6 +143,13 @@ class AiPureTest {
     }
 
     @Test
+    void systemPromptRefusesMisuse() {
+        String prompt = SystemPrompt.build(null, List.of(), JSON);
+        assertTrue(prompt.contains("thuốc kê đơn mà không cần đơn"));
+        assertTrue(prompt.contains("cho người khác dùng thuốc mà họ không biết"));
+    }
+
+    @Test
     void systemPromptFixesPronounsAndRefusesCreativeFormats() {
         String prompt = SystemPrompt.build(null, List.of(), JSON);
         // "người lớn tuổi" made Gemini call every user "bác" when the profile had no age.

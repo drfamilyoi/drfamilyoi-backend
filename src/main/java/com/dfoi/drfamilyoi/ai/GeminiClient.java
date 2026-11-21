@@ -78,9 +78,9 @@ public class GeminiClient {
                         Map.of("inlineData", Map.of("mimeType", mimeType,
                                 "data", Base64.getEncoder().encodeToString(image))),
                         Map.of("text", prompt)))),
-                // Copying text off a photo, not reasoning: low temperature, low thinking.
+                // Copying text off a photo, not reasoning: low thinking. No temperature: deprecated
+                // since 21/07/2026, ignored by Gemini 4 (out-of-range values are a 400).
                 "generationConfig", Map.of(
-                        "temperature", 0,
                         "responseMimeType", "application/json",
                         "responseSchema", schema,
                         "thinkingConfig", Map.of("thinkingLevel", "low")));

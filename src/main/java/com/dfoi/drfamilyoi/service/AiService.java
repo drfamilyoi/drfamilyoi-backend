@@ -11,6 +11,7 @@ import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.HealthProfile;
 import com.dfoi.drfamilyoi.ai.InteractionTable;
 import com.dfoi.drfamilyoi.ai.PrescriptionPrompt;
+import com.dfoi.drfamilyoi.ai.SafetyRules;
 import com.dfoi.drfamilyoi.ai.ScheduleVerifier;
 import com.dfoi.drfamilyoi.ai.SpendCap;
 import com.dfoi.drfamilyoi.ai.SystemPrompt;
@@ -104,6 +105,9 @@ public class AiService {
         if (!props.configured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "ai is not configured");
 
         List<ChatMessage> messages = ChatMessage.parse(body);
+        // Before the cap and the quota: someone in crisis gets this answer even when their messages are used up.
+        AiReply crisis = SafetyRules.crisis(messages);
+        if (crisis != null) return crisis;
         if (cap.overQuota(jwt.getSubject())) throw new HttpError(HttpStatus.TOO_MANY_REQUESTS, "too many requests");
 
         return metered(jwt.getSubject(), () -> answer(jwt, messages));
@@ -148,9 +152,9 @@ public class AiService {
             reply = foodNotes(reply, r.foods(), Set.copyOf(r.lifestyle()), meds, r.lookups(), curated, names -> findDrugs(db, names));
             reply = FoodCitations.attach(reply, r.foods());
             reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
-            // ponytail: log only, the reply still ships so injection tests see the leak. Block here if it ever matters.
             if (reply.reply().contains(SystemPrompt.CANARY)) log.warn("[ai/chat] system prompt leaked (canary) user={}", jwt.getSubject());
-            return reply;
+            // Last, over everything above: fixed rules on the user's words, and a leaked prompt never ships.
+            return SafetyRules.apply(reply, messages);
         } catch (RuntimeException e) {
             // The provider body can carry quota and key details, and PostgREST's
             // message names columns and policies — log it, never ship it.
