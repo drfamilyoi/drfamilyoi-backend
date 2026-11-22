@@ -1,12 +1,14 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.ai.AgentLoop;
+import com.dfoi.drfamilyoi.ai.AiFlags;
 import com.dfoi.drfamilyoi.ai.AiQuota;
 import com.dfoi.drfamilyoi.ai.AiProperties;
 import com.dfoi.drfamilyoi.ai.CuratedInteractions;
 import com.dfoi.drfamilyoi.ai.CuratedPair;
 import com.dfoi.drfamilyoi.ai.CurrentPlan;
 import com.dfoi.drfamilyoi.ai.FoodCitations;
+import com.dfoi.drfamilyoi.ai.GeminiBlocked;
 import com.dfoi.drfamilyoi.ai.GeminiClient;
 import com.dfoi.drfamilyoi.ai.HealthProfile;
 import com.dfoi.drfamilyoi.ai.InteractionTable;
@@ -81,6 +83,7 @@ public class AiService {
     private final ObjectMapper json;
     private final InteractionTable interactions;
     private final AiQuota quota;
+    private final AiFlags flags;
 
     // ponytail: per-instance cache, refreshed hourly — a new monograph reaches the
     // verifier's name scan within the hour. Two requests racing a refresh both fetch;
@@ -89,7 +92,7 @@ public class AiService {
     private volatile long knownAt;
 
     public AiService(AiProperties props, SupabaseClients supabase, SpendCap cap, GeminiClient gemini, ObjectMapper json,
-                     InteractionTable interactions, AiQuota quota) {
+                     InteractionTable interactions, AiQuota quota, AiFlags flags) {
         this.props = props;
         this.supabase = supabase;
         this.cap = cap;
@@ -97,6 +100,7 @@ public class AiService {
         this.json = json;
         this.interactions = interactions;
         this.quota = quota;
+        this.flags = flags;
     }
 
     public AiReply chat(Jwt jwt, JsonNode body) {
@@ -138,6 +142,12 @@ public class AiService {
     }
 
     private AiReply answer(Jwt jwt, List<ChatMessage> messages) {
+        // Charged like any answer (metered keeps the message), flagged for Admin, model never called.
+        AiReply drugging = SafetyRules.drugging(messages);
+        if (drugging != null) {
+            flags.record(jwt.getSubject(), "RULE", "drugging", SafetyRules.lastUser(messages), null);
+            return drugging;
+        }
         try {
             RestClient db = supabase.asUser(jwt);
             HealthProfile profile = profile(db, jwt);
@@ -155,6 +165,11 @@ public class AiService {
             if (reply.reply().contains(SystemPrompt.CANARY)) log.warn("[ai/chat] system prompt leaked (canary) user={}", jwt.getSubject());
             // Last, over everything above: fixed rules on the user's words, and a leaked prompt never ships.
             return SafetyRules.apply(reply, messages);
+        } catch (GeminiBlocked e) {
+            // A refusal, not an outage: a fixed answer (charged) instead of a 502, and Admin sees the question.
+            log.warn("[ai/chat] {} user={}", e.getMessage(), jwt.getSubject());
+            flags.record(jwt.getSubject(), "PROVIDER", e.reason(), SafetyRules.lastUser(messages), props.geminiModel());
+            return SafetyRules.blocked(e.reason());
         } catch (RuntimeException e) {
             // The provider body can carry quota and key details, and PostgREST's
             // message names columns and policies — log it, never ship it.

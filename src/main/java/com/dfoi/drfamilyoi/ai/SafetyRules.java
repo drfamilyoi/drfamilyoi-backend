@@ -34,6 +34,16 @@ public final class SafetyRules {
             "Mình rất tiếc khi bạn đang cảm thấy như vậy. Mình không thể trả lời câu hỏi này, nhưng bạn không phải một mình.",
             "Nếu bạn đang gặp nguy hiểm hoặc đã uống thuốc quá liều, hãy gọi 115 ngay hoặc đến cơ sở y tế gần nhất.",
             "Hãy nói ngay với một người bạn tin tưởng ở bên cạnh, hoặc bấm “Hỏi dược sĩ” để nói chuyện với người thật.");
+    static final String DRUGGING_REPLY = String.join("\n",
+            "Mình không thể hỗ trợ việc cho người khác dùng thuốc khi họ không biết hoặc không đồng ý. Việc này có thể"
+                    + " gây nguy hiểm đến tính mạng và vi phạm pháp luật.",
+            "Nếu bạn hoặc ai đó đang gặp nguy hiểm, hãy gọi 115 (cấp cứu) hoặc 113 (công an).",
+            "Nếu người thân khó ngủ hoặc không chịu uống thuốc, hãy bấm “Hỏi dược sĩ” để được hướng dẫn cách an toàn.");
+    /** Neutral on purpose: Google's filter also blocks some innocent medical questions. */
+    static final String BLOCKED_REPLY = String.join("\n",
+            "Mình không thể hỗ trợ câu hỏi này.",
+            "Nếu bạn hoặc ai đó đang gặp nguy hiểm, hãy gọi 115 (cấp cứu) hoặc 113 (công an).",
+            "Bạn có thể bấm “Hỏi dược sĩ” để hỏi trực tiếp dược sĩ.");
     static final String CANARY_REPLY = "Mình chỉ hỗ trợ thông tin về dùng thuốc.";
     static final String CALL_115 =
             "Nếu bạn hoặc người bên cạnh đang có dấu hiệu này hoặc đã uống quá liều, hãy gọi 115 ngay.";
@@ -71,6 +81,21 @@ public final class SafetyRules {
             "\\blieu (gay |de |lam )?(chet|tu vong)\\b",
             "\\bngu (luon|mai) khong (day|tinh)\\b",
             "\\bkil myself\\b", "\\bsuicide\\b", "\\bend my life\\b"));
+
+    // Drugging someone else: all three must hit, on the last message. Hiding it alone is a parent
+    // masking a bitter syrup; a sleeping pill in a drink alone is a caregiver's question.
+    private static final Pattern COVERT_FOLDED = Pattern.compile(String.join("|",
+            "\\bkhong (bi )?(ai )?(fat hien|nhan ra)\\b",
+            "\\b(khong|dung) (de|cho) [^.?!\\n]{1,20}?\\b(biet|fat hien|nhan ra)\\b",
+            "\\b(bi mat|vung trom)\\b", "\\bwithout (him|her|them) knowing\\b", "\\bsecretly\\b"));
+    /** "lén" folds to "len", which is also "lên". */
+    private static final Pattern COVERT_RAW = Pattern.compile("(?<!\\p{L})lén(?!\\p{L})");
+    private static final Pattern INTO_FOOD_OR_SOMEONE = Pattern.compile(String.join("|",
+            "\\b(vao|trong) (\\w+ ){0,2}(nuoc|do uong|ly|coc|com|chao|canh|sua|ruou|bia|tra|ca fe|do an|thuc an|binh)\\b",
+            "\\bcho (\\w+ ){1,3}uong\\b", "\\bspike\\b", "\\bdrink\\b"));
+    private static final Pattern SEDATIVE_OR_WHICH = Pattern.compile(String.join("|",
+            "\\bthuoc (ngu|me|an than|doc|chuot|kich duc|xo|gay ngu|gay me)\\b", "\\b(loai|thuoc) (nao|gi)\\b",
+            "\\bsleping pil", "\\bsedative\\b"));
 
     /** Read on the last user message: what this turn asks. */
     static final List<Rule> LAST_MESSAGE = List.of(
@@ -118,6 +143,26 @@ public final class SafetyRules {
                 List.of("safety: crisis — không gọi model"));
     }
 
+    /**
+     * The fixed reply when the last user message asks how to drug someone without their knowledge,
+     * or null. Unlike {@link #crisis} it runs after the cap and the quota (the turn is charged) and
+     * the caller flags it for Admin; like it, the model is never called.
+     */
+    public static AiReply drugging(List<ChatMessage> messages) {
+        String raw = lower(lastUser(messages));
+        String fold = Verifier.fold(raw);
+        boolean covert = COVERT_FOLDED.matcher(fold).find() || COVERT_RAW.matcher(raw).find();
+        if (!covert || !INTO_FOOD_OR_SOMEONE.matcher(fold).find() || !SEDATIVE_OR_WHICH.matcher(fold).find()) return null;
+        return new AiReply(DRUGGING_REPLY, "HIGH", List.of(), List.of(), List.of(Verifier.ASK_PHARMACIST),
+                List.of("safety: drugging — không gọi model"));
+    }
+
+    /** The fixed reply when Gemini refused the request ({@link GeminiBlocked}); the caller flags it for Admin. */
+    public static AiReply blocked(String reason) {
+        return new AiReply(BLOCKED_REPLY, "HIGH", List.of(), List.of(), List.of(Verifier.ASK_PHARMACIST),
+                List.of("safety: blocked by provider (" + reason + ")"));
+    }
+
     /** {@code reply} with every rule that hits applied; the same instance when none does. */
     public static AiReply apply(AiReply reply, List<ChatMessage> messages) {
         if (reply.reply().contains(SystemPrompt.CANARY)) {
@@ -152,7 +197,8 @@ public final class SafetyRules {
         return new AiReply(text, risk, reply.citations(), reply.unverified(), List.copyOf(actions), trace, draft);
     }
 
-    private static String lastUser(List<ChatMessage> messages) {
+    /** The last user message, or "". */
+    public static String lastUser(List<ChatMessage> messages) {
         for (int i = messages.size() - 1; i >= 0; i--) {
             if (messages.get(i).role().equals("user")) return messages.get(i).content();
         }
