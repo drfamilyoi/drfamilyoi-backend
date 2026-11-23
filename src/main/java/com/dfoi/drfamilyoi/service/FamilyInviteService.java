@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
  * invite (migration 043's {@code invite_family_member_by_email}). The invite itself is made by the app
  * straight in Supabase; this only rings the invitee's phone, which needs the FCM key the app cannot hold.
  *
- * Whose invite it is comes from RLS, read with the caller's own token ("invites caregiver manage", 022):
+ * Whose invite it is comes from RLS, read with the caller's own token ("invites caregiver manage", 022;
+ * "invites deputy read", 130, for a deputy who sent an invite of the host's group):
  * a caller only ever finds their own. The invitee's FCM token is another user's row, so that one read is
  * {@code service_role}.
  */
@@ -57,16 +58,18 @@ public class FamilyInviteService {
         if (!UUID_TEXT.matcher(inviteId).matches()) throw HttpError.badRequest("invalid invite id");
         String caller = jwt.getSubject();
         Instant now = Instant.now();
-        JsonNode rows = supabase.asUser(jwt).get()
-                .uri(u -> u.path("/rest/v1/family_invites")
-                        .queryParam("select", "invitee_id")
-                        .queryParam("id", "eq." + inviteId)
-                        .queryParam("caregiver_id", "eq." + caller)
-                        .queryParam("status", "eq.pending")
-                        .queryParam("expires_at", "gt." + now)   // my_family_invites() hides expired ones too
-                        .build())
-                .retrieve().body(JsonNode.class);
-        String invitee = rows != null && rows.size() == 1 ? rows.get(0).path("invitee_id").asString("") : "";
+        String found = pendingInvitee(jwt, inviteId, "caregiver_id", caller, now);
+        // Migration 130 (DFOI-439): a deputy ("phó nhóm") sends invites that belong to the host; the row's
+        // invited_by is the deputy and RLS ("invites deputy read") shows it to them. Before 130 the column
+        // does not exist and PostgREST answers 400, which is simply "not found" here.
+        if (found.isBlank()) {
+            try {
+                found = pendingInvitee(jwt, inviteId, "invited_by", caller, now);
+            } catch (RuntimeException e) {
+                log.debug("[family/notify] invited_by lookup: {}", e.getMessage());
+            }
+        }
+        final String invitee = found;
         // Not theirs, not pending, expired, or a code/QR invite with nobody to ring.
         if (invitee.isBlank()) throw new HttpError(HttpStatus.NOT_FOUND, "invite not found");
 
@@ -104,5 +107,19 @@ public class FamilyInviteService {
             log.warn("[family/notify] {}", e.getMessage());
             return false;
         }
+    }
+
+    /** invitee_id of the caller's pending, unexpired invite matched on {@code column = caller}, or "". */
+    private String pendingInvitee(Jwt jwt, String inviteId, String column, String caller, Instant now) {
+        JsonNode rows = supabase.asUser(jwt).get()
+                .uri(u -> u.path("/rest/v1/family_invites")
+                        .queryParam("select", "invitee_id")
+                        .queryParam("id", "eq." + inviteId)
+                        .queryParam(column, "eq." + caller)
+                        .queryParam("status", "eq.pending")
+                        .queryParam("expires_at", "gt." + now)   // my_family_invites() hides expired ones too
+                        .build())
+                .retrieve().body(JsonNode.class);
+        return rows != null && rows.size() == 1 ? rows.get(0).path("invitee_id").asString("") : "";
     }
 }
