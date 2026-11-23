@@ -70,6 +70,8 @@ class AiControllerTest {
     @MockitoBean
     AiQuota quota;
     @MockitoBean
+    com.dfoi.drfamilyoi.ai.AiFlags flags;
+    @MockitoBean
     SupabaseClients supabase;
     @MockitoBean
     GeminiClient gemini;

@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The provider call. Gemini because the prototype masthead already says GEMINI.
@@ -103,12 +104,26 @@ public class GeminiClient {
         // Token counts per call, so the real cost shows up in the Render logs.
         if (body != null) log.info("gemini {} usage {}", props.geminiModel(), body.path("usageMetadata"));
 
+        String blocked = blockReason(body);
+        if (blocked != null) throw new GeminiBlocked(blocked);
         JsonNode content = body == null ? null : body.path("candidates").path(0).path("content");
-        // No parts means a safety block or a finish reason we did not ask about.
+        // No parts and no safety reason: a finish reason we did not ask about.
         // Treat it as a failure rather than showing the user an empty bubble.
         if (content == null || content.path("parts").isEmpty()) {
             throw new IllegalStateException("gemini returned no content: " + body);
         }
         return content;
+    }
+
+    private static final Set<String> SAFETY_FINISH = Set.of("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII");
+
+    /** Google's safety code when it refused this request, else null. */
+    static String blockReason(JsonNode body) {
+        if (body == null) return null;
+        String prompt = body.path("promptFeedback").path("blockReason").asString("");
+        if (!prompt.isEmpty()) return prompt;
+        JsonNode candidate = body.path("candidates").path(0);
+        String finish = candidate.path("finishReason").asString("");
+        return candidate.path("content").path("parts").isEmpty() && SAFETY_FINISH.contains(finish) ? finish : null;
     }
 }

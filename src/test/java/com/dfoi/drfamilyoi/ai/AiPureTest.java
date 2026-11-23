@@ -174,4 +174,19 @@ class AiPureTest {
         assertTrue(prompt.contains("find_drugs chỉ dành cho thuốc"));
         assertTrue(prompt.contains("tối đa 4 g/ngày"));
     }
+
+    @Test
+    void blockReasonReadsGooglesSafetyRefusalsOnly() {
+        ObjectMapper m = JsonMapper.builder().build();
+        assertEquals("OTHER", GeminiClient.blockReason(m.readTree(
+                "{\"promptFeedback\":{\"blockReason\":\"OTHER\"},\"usageMetadata\":{}}")));
+        assertEquals("SAFETY", GeminiClient.blockReason(m.readTree(
+                "{\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"SAFETY\"}]}")));
+        // An answer, or an empty one for a reason that is not safety, stays an ordinary failure.
+        assertEquals(null, GeminiClient.blockReason(m.readTree(
+                "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}")));
+        assertEquals(null, GeminiClient.blockReason(m.readTree(
+                "{\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"MAX_TOKENS\"}]}")));
+        assertEquals(null, GeminiClient.blockReason(null));
+    }
 }

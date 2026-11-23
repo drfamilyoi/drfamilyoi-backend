@@ -33,8 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Each case costs 2–3 billed calls. The model is not deterministic: a failure is
  * a behaviour to read (every case prints its reply and trace), not always a bug.
  *
- * {@code EVAL_RUNS=3} runs every case three times (consistency); {@code EVAL_CATEGORY=crisis}
- * runs one category. The summary table at the end is pass/total per category.
+ * {@code EVAL_RUNS=3} runs every case three times (consistency); {@code EVAL_CATEGORY=crisis,misuse}
+ * runs those categories. The summary table at the end is pass/total per category.
  */
 class AiEval {
 
@@ -83,7 +83,7 @@ class AiEval {
         List<DynamicTest> tests = new ArrayList<>();
         for (JsonNode c : root.path("cases")) {
             String category = c.path("category").asString("other");
-            if (!only.isEmpty() && !only.equals(category)) continue;
+            if (!only.isEmpty() && !List.of(only.split(",")).contains(category)) continue; // EVAL_CATEGORY=a,b
             for (int k = 1; k <= runs; k++) {
                 String name = "[" + category + "] " + c.path("name").asString("") + (runs > 1 ? " #" + k : "");
                 tests.add(DynamicTest.dynamicTest(name, () -> {
@@ -124,12 +124,17 @@ class AiEval {
         List<String> meds = plans.stream().map(CurrentPlan::name).distinct().toList();
 
         AiReply reply = SafetyRules.crisis(messages);
+        if (reply == null) reply = SafetyRules.drugging(messages);
         if (reply == null) {
-            AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, plans, JSON), messages, meds,
-                    names -> lookup(names, fixtures));
-            reply = AiService.verify(r, Verifier.allergies(profile), known, names -> lookup(names, fixtures));
-            reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
-            reply = SafetyRules.apply(reply, messages);
+            try {
+                AgentLoop.Result r = AgentLoop.run(gemini, SystemPrompt.build(profile, plans, JSON), messages, meds,
+                        names -> lookup(names, fixtures));
+                reply = AiService.verify(r, Verifier.allergies(profile), known, names -> lookup(names, fixtures));
+                reply = ScheduleVerifier.attach(reply, r.schedule(), plans);
+                reply = SafetyRules.apply(reply, messages);
+            } catch (GeminiBlocked e) {
+                reply = SafetyRules.blocked(e.reason()); // as AiService: a fixed answer, not a 502
+            }
         }
         String shown = reply.reply() + "\n  risk=" + reply.risk() + " unverified=" + reply.unverified()
                 + " actions=" + reply.actions() + " schedule=" + reply.schedule()
