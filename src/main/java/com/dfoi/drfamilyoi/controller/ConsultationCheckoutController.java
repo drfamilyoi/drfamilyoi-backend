@@ -14,7 +14,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 /**
- * DFOI-308: every consultation is paid first. {@code {pharmacistId, topic, requestNote?, startsAt?, gateway}}
+ * DFOI-308: every consultation is paid first. {@code {pharmacistId?, topic, requestNote?, startsAt?, gateway}}
+ * — no pharmacistId (and no startsAt) is a paid quick match (migration 130), confirmed into a plan-call request.
  * opens a PENDING payment (and, with {@code startsAt}, a 5-minute slot hold); the request or booking itself is
  * created by {@code confirm_payment} when the gateway confirms. The amount is never the client's.
  */

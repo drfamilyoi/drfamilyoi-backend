@@ -51,13 +51,16 @@ public class ConsultationCheckoutService {
         if (jwt == null || jwt.getSubject() == null || !UUID_TEXT.matcher(jwt.getSubject()).matches())
             throw new ConsultationFailure(401, 1101, "unauthenticated");
         String pharmacistId = text(body, "pharmacistId");
-        if (pharmacistId == null || !UUID_TEXT.matcher(pharmacistId).matches()) throw invalid("canonical UUID required");
+        // Forwarded exactly as /slots returned it; parsed only to refuse garbage before the database.
+        String startsAt = text(body, "startsAt");
+        // Migration 130: no pharmacistId = paid quick match (instant only) — every on-duty pharmacist sees the
+        // request once it is paid, the first to accept takes the payment. A booking still needs its pharmacist.
+        if (pharmacistId == null ? startsAt != null : !UUID_TEXT.matcher(pharmacistId).matches())
+            throw invalid("canonical UUID required");
         String topic = text(body, "topic");
         if (topic == null || topic.isEmpty() || length(topic) > 200) throw invalid("topic required, at most 200 characters");
         String note = text(body, "requestNote");
         if (note != null && length(note) > 2000) throw invalid("request note at most 2000 characters");
-        // Forwarded exactly as /slots returned it; parsed only to refuse garbage before the database.
-        String startsAt = text(body, "startsAt");
         if (startsAt != null) {
             try { OffsetDateTime.parse(startsAt); }
             catch (DateTimeParseException e) { throw invalid("invalid startsAt"); }
@@ -114,8 +117,22 @@ public class ConsultationCheckoutService {
      */
     private Long testCharge(PaymentGateway gateway, String pharmacistId) {
         if (!gateway.code().equals("PAYOS") || props.payosTestDivisor() == null) return null;
+        if (pharmacistId == null) {
+            Long price = platformPrice();
+            return price == null ? null : price / props.payosTestDivisor();
+        }
         JsonNode fee = fees.of(List.of(pharmacistId)).get(pharmacistId.toLowerCase());
         return fee == null ? null : fee.path("feeVnd").asLong() / props.payosTestDivisor();
+    }
+
+    /** 130: a quick match has no pharmacist yet; its price is the one platform price (106). */
+    private Long platformPrice() {
+        JsonNode rows = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/platform_settings").queryParam("select", "consultation_price_vnd")
+                        .queryParam("limit", "1").build())
+                .retrieve().body(JsonNode.class);
+        return rows != null && rows.size() == 1 && rows.get(0).hasNonNull("consultation_price_vnd")
+                ? rows.get(0).path("consultation_price_vnd").asLong() : null;
     }
 
     private JsonNode create(Map<String, Object> args) {

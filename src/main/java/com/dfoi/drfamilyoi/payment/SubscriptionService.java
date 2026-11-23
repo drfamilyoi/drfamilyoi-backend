@@ -5,6 +5,7 @@ import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.service.BookingService;
 import com.dfoi.drfamilyoi.service.ConsultationNotificationService;
+import com.dfoi.drfamilyoi.service.PlanCallService;
 import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
@@ -197,6 +198,7 @@ public class SubscriptionService {
         out.put("purpose", str(pay, "purpose"));
         out.put("sessionId", str(pay, "session_id"));
         out.put("bookingId", str(pay, "booking_id"));
+        out.put("planRequestId", str(pay, "plan_request_id"));
         out.put("refundReason", str(pay, "refund_reason"));
         out.put("refundedAt", str(pay, "refunded_at"));
         if ("SUBSCRIPTION".equals(str(pay, "purpose")) && "PAID".equals(pay.path("status").asString(""))) {
@@ -374,9 +376,11 @@ public class SubscriptionService {
             try {
                 String session = str(result, "sessionId");
                 String booking = str(result, "bookingId");
+                String request = str(result, "planRequestId");
                 // Instant request: the pharmacist's new-request push, as the old direct create sent it.
                 if (session != null) consultations.trySession(UUID.fromString(session));
                 else if (booking != null && result.hasNonNull("notify")) bookings.notifyRequested(result.get("notify"), booking);
+                else if (request != null) notifyQuickMatch(result.path("pharmacistTokens"), request);
             } catch (RuntimeException e) {
                 log.warn("[payments/notify] consultation: {}", e.toString());
             }
@@ -417,11 +421,32 @@ public class SubscriptionService {
      * DFOI-331: the patient learns the request went out even when they closed the app after paying. Instant:
      * the request is with the pharmacist now; booking: it waits for the pharmacist to confirm.
      */
+    /**
+     * Migration 130: a paid quick match is open. Every on-duty pharmacist's device gets the plan-call request push
+     * (same type, so tapping it opens p15); the first to accept takes the payment.
+     */
+    private void notifyQuickMatch(JsonNode tokens, String requestId) {
+        for (JsonNode t : tokens) {
+            String token = t.asString("");
+            if (token.isBlank()) continue;
+            try {
+                fcm.send(new Notification(token, "Yêu cầu tư vấn ngay",
+                        "Có người đã thanh toán và cần tư vấn ngay. Ai nhận trước sẽ tư vấn.",
+                        Map.of("type", PlanCallService.REQUEST, "requestId", requestId),
+                        ConsultationNotificationService.CHANNEL));
+            } catch (RuntimeException e) {
+                // The request is open either way; p15 polls.
+                log.warn("[payments/notify] quick match: {}", e.toString());
+            }
+        }
+    }
+
     private void notifyPaid(JsonNode result) {
         String paymentId = result.path("paymentId").asString("");
         String session = str(result, "sessionId");
         String booking = str(result, "bookingId");
-        if (session == null && booking == null) return;
+        String request = str(result, "planRequestId");
+        if (session == null && booking == null && request == null) return;
         try {
             String token = tokenOf(result.path("patientId").asString(""));
             if (token.isBlank()) return;
@@ -438,6 +463,8 @@ public class SubscriptionService {
                         .retrieve().body(JsonNode.class);
                 String name = users != null && users.size() == 1 ? users.get(0).path("full_name").asString("") : "";
                 body = "Yêu cầu tư vấn đã gửi tới dược sĩ" + (name.isBlank() ? "" : " " + name) + ".";
+            } else if (request != null) {
+                body = "Đang tìm dược sĩ đang trực cho bạn. Không ai nhận thì tiền được hoàn tự động.";
             } else {
                 String startsAt = result.path("notify").path("startsAt").asString("");
                 body = "Lịch hẹn" + (startsAt.isBlank() ? "" : " " + HOUR.format(OffsetDateTime.parse(startsAt)))
@@ -447,6 +474,7 @@ public class SubscriptionService {
             data.put("type", CONSULTATION_PAID);
             data.put("paymentId", paymentId);
             if (session != null) data.put("sessionId", session);
+            else if (request != null) data.put("planRequestId", request);
             else data.put("bookingId", booking);
             fcm.send(new Notification(token, amount > 0 ? "Đã thanh toán " + PayoutService.vnd(amount) : "Đã thanh toán",
                     body, data, CHANNEL));
@@ -514,7 +542,7 @@ public class SubscriptionService {
                 .uri(u -> {
                     u.path("/rest/v1/payments")
                             .queryParam("select", "id,patient_id,reference,order_code,amount,status,package,gateway,created_at,"
-                                    + "purpose,session_id,booking_id,refund_reason,refunded_at")
+                                    + "purpose,session_id,booking_id,refund_reason,refunded_at,plan_request_id")
                             .queryParam(column, "eq." + value);
                     if (userId != null) u.queryParam("patient_id", "eq." + userId);
                     return u.build();
