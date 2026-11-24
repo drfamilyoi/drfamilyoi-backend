@@ -13,16 +13,17 @@ public final class ConsultationDtos {
     /** DFOI-339: the price of one consultation with a pharmacist (086 {@code consultation_fees}); null = no price. */
     public record Fee(long feeVnd) { }
     public record Pharmacist(UUID id, String name, List<String> specialties, BigDecimal rating,
-                             int ratingCount, boolean onDuty, Integer yearsExperience, Fee fee, String avatarUrl) { }
+                             int ratingCount, boolean onDuty, Integer yearsExperience, Fee fee, String avatarUrl,
+                             String pharmacyName, String pharmacyAddress) { }
     public record PublicReview(int rating, String feedback, Instant ratedAt) { }
     public record PublicPharmacistProfile(UUID id, String name, String avatarUrl, String bio,
             String workplace, List<String> specialties, List<String> languages, Integer yearsExperience,
             boolean onDuty, BigDecimal rating, long ratingCount, Map<String, Long> histogram,
-            List<PublicReview> reviews, Integer nextOffset, Fee fee) { }
+            List<PublicReview> reviews, Integer nextOffset, Fee fee, String pharmacyName, String pharmacyAddress) { }
     public record Session(UUID id, UUID patientId, UUID pharmacistId, String patientName, String pharmacistName,
                           String topic, String requestNote, Status status, Instant createdAt, Instant acceptedAt,
                           Instant endedAt, UUID endedBy, UUID cancelledBy, Instant expiresAt,
-                          String pharmacistAvatarUrl, String patientAvatarUrl) { }
+                          String pharmacistAvatarUrl, String patientAvatarUrl, Boolean videoAllowed, Boolean autoVoice) { }
     public record Directory(List<Pharmacist> items, UUID nextAfterId, Instant serverNow) { }
     public record RankedDirectory(List<Pharmacist> items, String nextCursor, String snapshotCursor,
                                   Instant expiresAt, Instant serverNow) { }

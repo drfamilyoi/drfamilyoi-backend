@@ -100,6 +100,30 @@ class PaidQuickMatchTest {
     }
 
     @Test
+    void staleQuotedCheckoutReturnsTheNewPriceWithoutOpeningTheGateway() {
+        ConsultationCheckoutService service = new ConsultationCheckoutService(supabase, gateways, PaymentGatewaysTest.PROPS,
+                mock(ConsultationFees.class));
+        db.expect(once(), requestTo(REST + "rpc/create_quoted_consultation_payment"))
+                .andExpect(jsonPath("$.p_pharmacist").value(REQ))
+                .andExpect(jsonPath("$.p_version").value(1))
+                .andExpect(jsonPath("$.p_attempt").value(PAY))
+                .andRespond(withSuccess("""
+                        {"code":4204,"httpStatus":409,"message":"consultation price changed",
+                         "data":{"feeVnd":40000,"priceVersion":2}}
+                        """, MediaType.APPLICATION_JSON));
+        Map<String, Object> b = quickBody();
+        b.put("pharmacistId", REQ);
+        b.put("priceVersion", 1);
+        b.put("attemptId", PAY);
+        var failure = assertThrows(ConsultationFailure.class, () -> service.checkout(jwt(), b, "1.2.3.4"));
+        assertEquals(4204, failure.code());
+        assertEquals(409, failure.status());
+        assertEquals(40000, ((tools.jackson.databind.JsonNode) failure.data()).path("feeVnd").asInt());
+        verify(payos, never()).checkout(any());
+        db.verify();
+    }
+
+    @Test
     void aBookingWithoutAPharmacistIsRefusedBeforeTheDatabase() {
         ConsultationCheckoutService service = new ConsultationCheckoutService(supabase, gateways, PaymentGatewaysTest.PROPS,
                 mock(ConsultationFees.class));
@@ -112,15 +136,15 @@ class PaidQuickMatchTest {
     }
 
     @Test
-    void payosTestModeDividesThePlatformPriceWhenThereIsNoPharmacist() {
+    void payosTestModeDividesTheMatchedPriceWhenThereIsNoPharmacist() {
         PaymentProperties p = PaymentGatewaysTest.PROPS;
         PaymentProperties testMode = new PaymentProperties(p.publicBaseUrl(), p.vnpayTmnCode(), p.vnpayHashSecret(),
                 p.vnpayPayUrl(), p.vnpayApiUrl(), p.momoPartnerCode(), p.momoAccessKey(), p.momoSecretKey(), p.momoApiUrl(),
                 p.payosClientId(), p.payosApiKey(), p.payosChecksumKey(), p.payosApiUrl(), 100L, false, false);
         ConsultationFees fees = mock(ConsultationFees.class);
         ConsultationCheckoutService service = new ConsultationCheckoutService(supabase, gateways, testMode, fees);
-        db.expect(once(), requestTo(startsWith(REST + "platform_settings?"))).andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("[{\"consultation_price_vnd\":50000}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(REST + "rpc/consultation_price_quote")).andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"code\":0,\"data\":{\"feeVnd\":50000}}", MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(REST + "rpc/create_consultation_payment"))
                 .andExpect(jsonPath("$.p_charge_vnd").value(500))
                 .andRespond(withSuccess(CREATED, MediaType.APPLICATION_JSON));

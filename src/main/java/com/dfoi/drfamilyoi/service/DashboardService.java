@@ -762,18 +762,6 @@ public class DashboardService {
                 }
         ));
 
-        // DFOI-341: đề nghị đổi giá đang chờ
-        groups.add(fetchAttentionGroup(
-                "FEE_CHANGE_REQUESTS",
-                "pharmacist_fee_change_requests",
-                "id,current_fee_vnd,requested_fee_vnd,created_at",
-                Map.of("status", "eq.PENDING"),
-                "created_at.desc",
-                row -> attentionItem(str(row.get("id")),
-                        "Đề nghị đổi giá: " + str(row.get("current_fee_vnd")) + " → " + str(row.get("requested_fee_vnd")) + " ₫",
-                        str(row.get("created_at")))
-        ));
-
         // DFOI-288/383: không còn ví hay rút tiền từ 09/10/2026 (lương tháng tự chuyển, 083), nên bỏ nhóm WITHDRAW_REQUESTS.
 
         // 3. reports trạng thái PENDING

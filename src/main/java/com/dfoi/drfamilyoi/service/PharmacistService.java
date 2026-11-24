@@ -235,6 +235,7 @@ public class PharmacistService {
         }
         String pharmacyGpp = requiredPharmacyField(f.pharmacyGppNumber(), "Số GPP", 80);
         if (isEmpty(f.pharmacyLogo())) throw HttpError.badRequest("Cần tải lên logo nhà thuốc");
+        if (f.pharmacyLogo().getSize() > 5 * 1024 * 1024) throw HttpError.badRequest("Logo nhà thuốc tối đa 5 MB");
         Doc pharmacyLogo = doc("pharmacyLogo", "pharmacy-logo", f.pharmacyLogo());
         if ("pdf".equals(pharmacyLogo.ext())) throw HttpError.badRequest("Logo nhà thuốc phải là ảnh JPG, PNG hoặc WEBP");
 
@@ -387,7 +388,7 @@ public class PharmacistService {
 
     /** Uploads under {@code <uid>/} — the first path segment is what docs_own_upload (013) checks. */
     private static String upload(RestClient db, String uid, Doc doc, List<String> uploaded) {
-        String name = doc.slug() + "-" + System.currentTimeMillis() + "." + doc.ext();
+        String name = doc.slug() + "-" + java.util.UUID.randomUUID() + "." + doc.ext();
         db.post()
                 .uri(u -> u.pathSegment("storage", "v1", "object", DOCS_BUCKET, uid, name).build())
                 .contentType(MediaType.parseMediaType(doc.contentType()))

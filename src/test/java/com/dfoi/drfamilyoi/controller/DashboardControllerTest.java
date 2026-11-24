@@ -204,7 +204,7 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.paymentMethods[1].method", is("MOMO")))
                 .andExpect(jsonPath("$.paymentMethods[1].count", is(1)))
                 .andExpect(jsonPath("$.sessionsByWeekday", hasSize(7)))
-                .andExpect(jsonPath("$.needsAttention", hasSize(4)))
+                .andExpect(jsonPath("$.needsAttention", hasSize(3)))
                 .andReturn();
 
         // Kiểm tra bất biến: Tổng doanh thu trên thẻ == Tổng doanh thu trong dailySeries
@@ -297,7 +297,7 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.cards.patients").value(nullValue()))
                 .andExpect(jsonPath("$.cards.pharmacists.total", is(5)))
                 .andExpect(jsonPath("$.cards.pharmacists.onDuty", is(2)))
-                .andExpect(jsonPath("$.needsAttention", hasSize(4)));
+                .andExpect(jsonPath("$.needsAttention", hasSize(3)));
     }
 
     @Test
@@ -353,9 +353,6 @@ class DashboardControllerTest {
                           {"id":"a6","licence_number":"06/HCM-CCHN","created_at":"2026-10-05T01:00:00Z"}
                         ]
                         """, MediaType.APPLICATION_JSON).header("Content-Range", "0-4/12"));
-        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_fee_change_requests?")))
-                .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/reports?")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
@@ -379,11 +376,11 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.needsAttention[0].items", hasSize(5)))
                 .andExpect(jsonPath("$.needsAttention[0].items[0].id", is("a1")))
                 .andExpect(jsonPath("$.needsAttention[0].items[0].label", is("Hồ sơ CCHN: 01/HCM-CCHN")))
-                .andExpect(jsonPath("$.needsAttention[1].type", is("FEE_CHANGE_REQUESTS")))
-                .andExpect(jsonPath("$.needsAttention[3].type", is("EXPIRED_LICENCES")))
-                .andExpect(jsonPath("$.needsAttention[3].count", is(1)))
-                .andExpect(jsonPath("$.needsAttention[3].items[0].id", is("p1")))
-                .andExpect(jsonPath("$.needsAttention[3].items[0].label", is("CME 2025 (hết hạn 2026-10-01)")));
+                .andExpect(jsonPath("$.needsAttention[1].type", is("REPORTS")))
+                .andExpect(jsonPath("$.needsAttention[2].type", is("EXPIRED_LICENCES")))
+                .andExpect(jsonPath("$.needsAttention[2].count", is(1)))
+                .andExpect(jsonPath("$.needsAttention[2].items[0].id", is("p1")))
+                .andExpect(jsonPath("$.needsAttention[2].items[0].label", is("CME 2025 (hết hạn 2026-10-01)")));
         db.verify();
     }
 
@@ -710,9 +707,6 @@ class DashboardControllerTest {
 
     private void expectEmptyNeedsAttention(String todayIso) {
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_applications?")))
-                .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
-        db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/pharmacist_fee_change_requests?")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         db.expect(requestTo(org.hamcrest.Matchers.containsString("/rest/v1/reports?")))

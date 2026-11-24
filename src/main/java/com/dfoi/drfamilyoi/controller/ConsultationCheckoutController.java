@@ -7,7 +7,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -24,6 +26,12 @@ public class ConsultationCheckoutController {
     private final ConsultationCheckoutService checkout;
 
     public ConsultationCheckoutController(ConsultationCheckoutService checkout) { this.checkout = checkout; }
+
+    @GetMapping("/api/v1/consultations/quote")
+    public ApiResponse quote(@AuthenticationPrincipal Jwt jwt,
+                             @RequestParam(required = false) String pharmacistId) {
+        return ApiResponse.of(0, "OK", checkout.quote(jwt, pharmacistId));
+    }
 
     @PostMapping("/api/v1/consultations/checkout")
     @ResponseStatus(HttpStatus.CREATED)
