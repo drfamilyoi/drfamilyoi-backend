@@ -640,7 +640,7 @@ public class PharmacistService {
             List<Map<String, Object>> list = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
                             // Lấy trạng thái suspend, ngày cấp CCHN và join lấy thông tin từ users (CCHN không có hạn)
-                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,licence_issued_on,specialties,workplace,years_experience,consultation_fee_vnd,is_clinical_reviewer,created_at,users(full_name,email,phone,avatar_url)")
+                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,licence_issued_on,specialties,workplace,years_experience,consultation_fee_vnd,is_clinical_reviewer,created_at,users(full_name,email,phone,avatar_url),pharmacies(name,needs_admin_details)")
                             .queryParam("order", "created_at.desc")
                             .build())
                     .accept(org.springframework.http.MediaType.APPLICATION_JSON)
@@ -675,6 +675,7 @@ public class PharmacistService {
 
             for (Map<String, Object> raw : list) {
                 Map<String, Object> row = new HashMap<>(raw);
+                row.put("pharmacy", first(row.remove("pharmacies")));
                 boolean isSuspended = Boolean.TRUE.equals(row.get("suspended"));
                 boolean isClinicalReviewer = Boolean.TRUE.equals(row.get("is_clinical_reviewer"));
                 if (Boolean.TRUE.equals(row.get("on_duty"))) online++;
@@ -933,6 +934,7 @@ public class PharmacistService {
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
                             .queryParam("select", "*,"
                                     + "users(id,full_name,email,phone,avatar_url),"
+                                    + "pharmacies(name,address,phone,gpp_number,needs_admin_details),"
                                     + "pharmacist_applications(certificate_path,id_document_paths,portrait_path,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path)")
                             .queryParam("user_id", "eq." + pharmacistId)
                             .queryParam("limit", "1")
@@ -958,6 +960,7 @@ public class PharmacistService {
 
             // 3. Gắn cờ expired (chỉ cho credential không phải CCHN; CCHN không có hạn)
             Map<String, Object> detail = new HashMap<>(rows.get(0));
+            detail.put("pharmacy", first(detail.remove("pharmacies")));
             LocalDate today = LocalDate.now(VN_ZONE);
 
             // select=* vẫn trả cột cũ licence_expires_on cho tới khi cột bị drop: không đưa ra ngoài.
