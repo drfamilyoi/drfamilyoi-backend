@@ -278,6 +278,10 @@ class PharmacistControllerTest {
         p.put("yearsExperience", new String[]{"6"});
         p.put("proposedFeeVnd", new String[]{"50000"});
         p.put("termsVersion", new String[]{"v2.1"});
+        p.put("pharmacyName", new String[]{"Test Pharmacy"});
+        p.put("pharmacyAddress", new String[]{"Test Address"});
+        p.put("pharmacyPhone", new String[]{"0900000000"});
+        p.put("pharmacyGppNumber", new String[]{"GPP-TEST"});
         p.put("bankBin", new String[]{"970436"});
         p.put("bankName", new String[]{"Vietcombank"});
         p.put("accountNumber", new String[]{"0071 0004 12345"});
@@ -291,6 +295,7 @@ class PharmacistControllerTest {
         f.add(new MockMultipartFile("idDocumentFiles", "cccd-truoc.png", "image/png", PNG));
         f.add(new MockMultipartFile("idDocumentFiles", "cccd-sau.png", "image/png", PNG));
         f.add(new MockMultipartFile("portraitPhoto", "IMG_1234.heic", "image/heic", JPEG));
+        f.add(new MockMultipartFile("pharmacyLogo", "logo.png", "image/png", PNG));
         return f;
     }
 
@@ -337,6 +342,7 @@ class PharmacistControllerTest {
         }
 
         Map<String, Consumer<List<MockMultipartFile>>> fileCases = new LinkedHashMap<>();
+        fileCases.put("Cần tải lên logo nhà thuốc", f -> f.removeIf(x -> x.getName().equals("pharmacyLogo")));
         fileCases.put("certificateFile is required", f -> f.removeIf(x -> x.getName().equals("certificateFile")));
         fileCases.put("Cần ảnh CCCD cả mặt trước và mặt sau.", f -> f.removeIf(x -> x.getName().equals("idDocumentFiles")));
         fileCases.put("portraitPhoto is required", f -> f.removeIf(x -> x.getName().equals("portraitPhoto")));
@@ -406,7 +412,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+        server.expect(ExpectedCount.times(5), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.POST))
@@ -432,7 +438,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        for (String slug : List.of("cchn-", "cccd-0-", "cccd-1-", "chan-dung-", "chung-chi-0-")) {
+        for (String slug : List.of("cchn-", "cccd-0-", "cccd-1-", "chan-dung-", "chung-chi-0-", "pharmacy-logo-")) {
             server.expect(once(), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/" + slug)))
                     .andExpect(method(HttpMethod.POST))
                     .andExpect(header("Authorization", "Bearer good"))
@@ -483,7 +489,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+        server.expect(ExpectedCount.times(5), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
@@ -589,7 +595,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             server.expect(once(), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                     .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         }
@@ -601,7 +607,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(DB + "/storage/v1/object/pharmacist-docs"))
                 .andExpect(method(HttpMethod.DELETE))
                 .andExpect(header("apikey", "sb_secret_test"))
-                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.prefixes.length()").value(4))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath("$.prefixes.length()").value(5))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
 
         mvc.perform(application(validParams(), validFiles()).header("Authorization", signedIn()))
