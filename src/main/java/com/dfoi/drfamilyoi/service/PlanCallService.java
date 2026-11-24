@@ -67,6 +67,17 @@ public class PlanCallService {
      * sent to the database only when present, so requests without a topic still work before migration 110 is run.
      */
     public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds) {
+        return create(actor, pharmacist, topic, note, attachmentIds, false);
+    }
+
+    /**
+     * (132, DFOI-445) {@code free}: a free consultation — no pharmacist chosen, no quota, chat + voice only; the
+     * database answers 409 {@code no free pharmacist} when no on-duty 0₫ / "Nhận khách hàng mới" pharmacist exists.
+     */
+    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
+                           boolean free) {
+        if (free && pharmacist != null)
+            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("a free request has no pharmacistId");
         String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
         String subject = topic == null || topic.isBlank() ? null : topic.strip();
         String n = note == null || note.isBlank() ? null : note.strip();
@@ -83,16 +94,18 @@ public class PlanCallService {
             throw new com.dfoi.drfamilyoi.exception.HttpError(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
                     "too many requests");
         }
-        Map<String, Object> call = args("p_actor", actor, "p_pharmacist", chosen);
+        Map<String, Object> call = free ? args("p_actor", actor) : args("p_actor", actor, "p_pharmacist", chosen);
         if (subject != null) call.put("p_topic", subject);
         if (n != null) call.put("p_note", n);
         if (!files.isEmpty()) call.put("p_attachments", files);
-        JsonNode r = rpc.call("plan_call_create", call);
+        JsonNode r = rpc.call(free ? "free_consult_create" : "plan_call_create", call);
         String id = r.path("id").asString("");
+        String title = free ? "Yêu cầu tư vấn miễn phí" : "Yêu cầu gọi theo gói";
+        String body = free ? "Có người cần tư vấn miễn phí (nhắn tin, gọi thoại). Nhận trước khi hết giờ chờ."
+                : pharmacist == null ? "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút."
+                                     : "Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.";
         for (JsonNode t : r.path("pharmacistTokens")) {
-            push(new Notification(t.asString(""), "Yêu cầu gọi theo gói",
-                    pharmacist == null ? "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút."
-                                       : "Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.",
+            push(new Notification(t.asString(""), title, body,
                     Map.of("type", REQUEST, "requestId", id), ConsultationNotificationService.CHANNEL), REQUEST);
         }
         return strip(r, "pharmacistTokens");

@@ -28,12 +28,14 @@ public class PlanCallController {
         this.plan = plan;
     }
 
-    /** Patient: ask for a pharmacist — any on-duty one, or (106) only {@code pharmacistId}; (110) with topic, note, files. */
+    /** Patient: ask for a pharmacist — any on-duty one, or (106) only {@code pharmacistId}, or (132) {@code free: true}; (110) with topic, note, files. */
     @PostMapping
     public JsonNode create(@AuthenticationPrincipal Jwt jwt,
                            @RequestBody(required = false) Map<String, Object> body) {
         Map<String, Object> b = body == null ? Map.of() : body;
-        return plan.create(jwt.getSubject(), text(b, "pharmacistId"), text(b, "topic"), text(b, "note"), ids(b));
+        // (132) {free: true} = tư vấn miễn phí (DFOI-445); any other value of "free" is a normal plan request.
+        boolean free = Boolean.TRUE.equals(b.get("free"));
+        return plan.create(jwt.getSubject(), text(b, "pharmacistId"), text(b, "topic"), text(b, "note"), ids(b), free);
     }
 
     /** (110) The request sheet: {@code {pharmacistId?, topic?, note?, attachmentIds?: [uuid]}}. */
