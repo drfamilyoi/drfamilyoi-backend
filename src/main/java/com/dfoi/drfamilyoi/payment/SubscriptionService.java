@@ -372,6 +372,9 @@ public class SubscriptionService {
     private void notifyConfirmed(JsonNode result) {
         if ("SUBSCRIPTION".equals(str(result, "purpose"))) {
             notifyActivated(result.path("patientId").asString(""), result.path("paymentId").asString(""));
+        } else if ("ORDER".equals(str(result, "purpose"))) {
+            // 133 (DFOI-458): the pharmacy may now deliver. A late second payment is refunded silently (outbox tells the user).
+            if (!result.hasNonNull("refundReason")) notifyOrderPaid(result);
         } else {
             try {
                 String session = str(result, "sessionId");
@@ -414,6 +417,21 @@ public class SubscriptionService {
         } catch (RuntimeException e) {
             // The subscription is active either way; the app sees it on its next status poll.
             log.warn("[payments/notify] {}", e.getMessage());
+        }
+    }
+
+    private void notifyOrderPaid(JsonNode result) {
+        String order = result.path("orderId").asString("");
+        for (JsonNode t : result.path("pharmacistTokens")) {
+            String token = t.asString("");
+            if (token.isBlank()) continue;
+            try {
+                fcm.send(new Notification(token, "Đơn thuốc đã thanh toán",
+                        "Đơn " + result.path("orderCode").asString("") + " đã được thanh toán. Hãy giao hàng cho khách.",
+                        Map.of("type", "ORDER_PAID", "orderId", order), com.dfoi.drfamilyoi.service.OrderService.CHANNEL));
+            } catch (RuntimeException e) {
+                log.warn("[payments/notify] order: {}", e.getMessage());
+            }
         }
     }
 
