@@ -4,6 +4,8 @@ import com.dfoi.drfamilyoi.consultation.*;
 import com.dfoi.drfamilyoi.dto.response.ConsultationDtos.*;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import com.dfoi.drfamilyoi.cache.JsonCache;
+import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -21,16 +23,19 @@ public class ConsultationRequestService {
     private final ConsultationNotificationService notifications;
     private final ConsultationFees fees;
     private final ObjectMapper json;
+    /** Directory pages per viewer, 30 s: on_duty is toggled straight in Supabase, so only the TTL bounds staleness. */
+    static final java.time.Duration DIRECTORY_TTL = java.time.Duration.ofSeconds(30);
+    private JsonCache cache = JsonCache.OFF;
+    @Autowired(required = false) void setCache(JsonCache cache) { this.cache = cache; }
     public ConsultationRequestService(ConsultationRepository repository, ConsultationNotificationService notifications,
             ConsultationFees fees, ObjectMapper json) {
         this.repository = repository; this.notifications = notifications; this.fees = fees; this.json = json;
     }
     public Directory directory(Jwt jwt, int limit, String afterId) {
-        JsonNode data = call("directory", actor(jwt), page(limit, afterId));
-        List<String> ids = new ArrayList<>();
-        for (JsonNode item : data.path("items")) ids.add(item.path("id").asString(""));
-        Map<String, JsonNode> priced = fees.of(ids);
-        for (JsonNode item : data.path("items")) withFee(item, priced.get(item.path("id").asString("")));
+        UUID actor = actor(jwt);
+        Map<String, Object> args = page(limit, afterId);
+        JsonNode data = cache.get(JsonCache.key("dir", "directory", actor, limit, afterId), DIRECTORY_TTL,
+                () -> priced(call("directory", actor, args)));
         return convert(data, Directory.class);
     }
     public RankedDirectory rankedDirectory(Jwt jwt, int limit, String ranking, String cursor, String afterId) {
@@ -42,12 +47,17 @@ public class ConsultationRequestService {
             if (cursor.length() > 128 || cursor.isBlank()) throw invalid("invalid directory cursor");
             args.put("cursor", cursor);
         }
-        JsonNode data = call("ranked_directory", actor(jwt), args);
+        UUID actor = actor(jwt);
+        JsonNode data = cache.get(JsonCache.key("dir", "ranked", actor, limit, cursor), DIRECTORY_TTL,
+                () -> priced(call("ranked_directory", actor, args)));
+        return convert(data, RankedDirectory.class);
+    }
+    private JsonNode priced(JsonNode data) {
         List<String> ids = new ArrayList<>();
         for (JsonNode item : data.path("items")) ids.add(item.path("id").asString(""));
         Map<String, JsonNode> priced = fees.of(ids);
         for (JsonNode item : data.path("items")) withFee(item, priced.get(item.path("id").asString("")));
-        return convert(data, RankedDirectory.class);
+        return data;
     }
     public PublicPharmacistProfile pharmacistProfile(Jwt jwt, String id, int offset) {
         if (offset < 0 || offset > 10000) throw invalid("invalid review offset");

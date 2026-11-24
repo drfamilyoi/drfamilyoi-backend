@@ -16,6 +16,7 @@ import com.dfoi.drfamilyoi.ai.PrescriptionPrompt;
 import com.dfoi.drfamilyoi.ai.SafetyRules;
 import com.dfoi.drfamilyoi.ai.ScheduleVerifier;
 import com.dfoi.drfamilyoi.ai.SpendCap;
+import com.dfoi.drfamilyoi.cache.JsonCache;
 import com.dfoi.drfamilyoi.ai.SystemPrompt;
 import com.dfoi.drfamilyoi.ai.Verifier;
 import com.dfoi.drfamilyoi.dto.request.ChatMessage;
@@ -90,6 +91,12 @@ public class AiService {
     // harmless.
     private volatile List<String> knownNames;
     private volatile long knownAt;
+
+    /** find_drugs / find_foods rows are the same for every caller (public reference data). */
+    static final java.time.Duration LOOKUP_TTL = java.time.Duration.ofHours(24);
+    private JsonCache cache = JsonCache.OFF;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setCache(JsonCache cache) { this.cache = cache; }
 
     public AiService(AiProperties props, SupabaseClients supabase, SpendCap cap, GeminiClient gemini, ObjectMapper json,
                      InteractionTable interactions, AiQuota quota, AiFlags flags) {
@@ -455,12 +462,13 @@ public class AiService {
     }
 
     /** find_drugs (025/026) and find_foods (032) take the same {@code names[]}. */
+    /** Cached 24 h by the exact name list: reloading drug data (041/105) needs a FLUSHALL, docs/redis.md. */
     private JsonNode rpc(RestClient db, String fn, List<String> names) {
-        return db.post()
+        return cache.get(JsonCache.key("rx", fn, names), LOOKUP_TTL, () -> db.post()
                 .uri("/rest/v1/rpc/" + fn)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("names", names))
-                .retrieve().body(JsonNode.class);
+                .retrieve().body(JsonNode.class));
     }
 
     private List<String> monographNames(RestClient db) {

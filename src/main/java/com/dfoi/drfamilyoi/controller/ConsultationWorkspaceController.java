@@ -1,7 +1,9 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.cache.JsonCache;
 import com.dfoi.drfamilyoi.service.ComplaintService;
 import com.dfoi.drfamilyoi.service.ConsultationWorkspaceService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -35,6 +37,12 @@ public class ConsultationWorkspaceController {
 
     private final ConsultationWorkspaceService consultations;
     private final ComplaintService complaints;
+    private JsonCache cache = JsonCache.OFF;
+
+    @Autowired(required = false)
+    void setCache(JsonCache cache) {
+        this.cache = cache;
+    }
 
     public ConsultationWorkspaceController(ConsultationWorkspaceService consultations, ComplaintService complaints) {
         this.consultations = consultations;
@@ -50,13 +58,21 @@ public class ConsultationWorkspaceController {
 
     @PostMapping("/api/v1/consultations/{id}/end")
     public JsonNode end(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
-        return consultations.end(jwt.getSubject(), id);
+        return touched(jwt, consultations.end(jwt.getSubject(), id));
     }
 
     @PostMapping("/api/v1/consultations/{id}/rating")
     @ResponseStatus(HttpStatus.CREATED)
     public JsonNode rate(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @RequestBody RatingBody body) {
-        return consultations.rate(jwt.getSubject(), id, body.rating(), body.feedback());
+        return touched(jwt, consultations.rate(jwt.getSubject(), id, body.rating(), body.feedback()));
+    }
+
+    /** End and rating change S54/S58 and P28/P52: drop both sides' cached history. */
+    private JsonNode touched(Jwt jwt, JsonNode session) {
+        HistoryController.touch(cache, jwt.getSubject(),
+                session == null ? null : session.path("patientId").asString(""),
+                session == null ? null : session.path("pharmacistId").asString(""));
+        return session;
     }
 
     // ---- pharmacist note (DFOI-30) and reviews (DFOI-31) -------------------------------------

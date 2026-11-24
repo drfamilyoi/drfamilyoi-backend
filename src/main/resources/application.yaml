@@ -7,6 +7,13 @@ spring:
     # Preserve JSON/PEM backslashes; Java .properties parsing corrupts Firebase keys.
     # One KEY=value per line; optional matching quotes. Real environment variables win.
     import: optional:file:.env[.env],optional:file:/etc/secrets/.env[.env]
+  # Render Key Value drfamilyoi-cache (internal URL). Empty = cache off, every read goes to Supabase.
+  # Short timeouts: a slow Redis must cost less than the Supabase call it saves. docs/redis.md
+  data:
+    redis:
+      url: ${REDIS_URL:}
+      timeout: 500ms
+      connect-timeout: 500ms
   servlet:
     multipart:
       max-file-size: 20MB
