@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.OrderCheckoutService;
@@ -26,9 +27,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
@@ -58,6 +63,7 @@ class OrderControllerTest {
     @MockitoBean JwtDecoder jwtDecoder;
     @MockitoBean SupabaseClients supabase;
     @MockitoBean FcmClient fcm;
+    @MockitoBean Inbox inbox;
     @MockitoBean ReminderJob jobs;
     @MockitoBean OrderCheckoutService checkout;
     MockRestServiceServer db;
@@ -71,6 +77,7 @@ class OrderControllerTest {
                 builder, JsonMapper.builder().build());
         when(supabase.asAdmin()).thenAnswer(inv -> real.asAdmin());
         when(fcm.send(any())).thenReturn(true);
+        when(fcm.send(any(), anyBoolean())).thenReturn(true);
     }
 
     private String as(String uid) {
@@ -94,7 +101,7 @@ class OrderControllerTest {
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.pushes").doesNotExist());
         db.verify();
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
-        verify(fcm, times(1)).send(sent.capture());
+        verify(fcm, times(1)).send(sent.capture(), eq(true));
         assertEquals("tok-b", sent.getValue().token());
         assertEquals("ORDER_NEW", sent.getValue().data().get("type"));
         assertEquals(ORDER, sent.getValue().data().get("orderId"));
@@ -110,7 +117,7 @@ class OrderControllerTest {
                 .andExpect(status().isConflict())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.error")
                         .value("a paid order cannot be cancelled"));
-        verify(fcm, never()).send(any());
+        verify(fcm, never()).send(any(), anyBoolean());
     }
 
     @Test
@@ -128,5 +135,59 @@ class OrderControllerTest {
     void theRoutingJobNeedsTheCronSecret() throws Exception {
         when(jobs.cronAuthorised(any())).thenReturn(false);
         mvc.perform(post("/jobs/orders/routing")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void aPushReachesEveryDeviceButLandsInTheInboxOnce() throws Exception {
+        db.expect(once(), requestTo(RPC + "order_accept"))
+                .andRespond(withSuccess("{\"id\":\"" + ORDER + "\",\"status\":\"ACCEPTED\",\"pushes\":[{\"tokens\":[\"t1\",\"t2\"],"
+                        + "\"title\":\"Nhà thuốc đã nhận đơn\",\"body\":\"Đơn DH000001 đang được soạn.\",\"type\":\"ORDER_ACCEPTED\","
+                        + "\"orderId\":\"" + ORDER + "\",\"recipientId\":\"" + USER + "\",\"role\":\"PATIENT\"}]}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE + "/" + ORDER + "/accept").header("Authorization", as(PH))).andExpect(status().isOk());
+        Map<String, String> data = Map.of("type", "ORDER_ACCEPTED", "orderId", ORDER, "role", "PATIENT", "recipientId", USER);
+        verify(inbox, times(1)).record(USER, null, "Nhà thuốc đã nhận đơn", "Đơn DH000001 đang được soạn.", data);
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm, times(2)).send(sent.capture(), eq(false));
+        assertEquals("PATIENT", sent.getValue().data().get("role"));
+    }
+
+    @Test
+    void aRecipientWithNoDeviceStillGetsTheInboxRow() throws Exception {
+        db.expect(once(), requestTo(RPC + "order_price"))
+                .andRespond(withSuccess("{\"id\":\"" + ORDER + "\",\"pushes\":[{\"tokens\":[],\"title\":\"Đơn đã có giá\","
+                        + "\"body\":\"b\",\"type\":\"ORDER_PRICED\",\"orderId\":\"" + ORDER + "\",\"recipientId\":\"" + USER
+                        + "\",\"role\":\"PATIENT\"}]}", MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE + "/" + ORDER + "/price").header("Authorization", as(PH))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"items\":[]}")).andExpect(status().isOk());
+        verify(inbox, times(1)).record(eq(USER), eq(null), eq("Đơn đã có giá"), eq("b"), any());
+        verify(fcm, never()).send(any(), eq(false));
+    }
+
+    @Test
+    void proposeSubstitutePutsTheLineIdIntoTheArgs() throws Exception {
+        String item = "80000000-0000-0000-0000-000000000001";
+        db.expect(once(), requestTo(RPC + "order_substitute_propose"))
+                .andExpect(jsonPath("$.p_actor").value(PH))
+                .andExpect(jsonPath("$.p_args.itemId").value(item))
+                .andExpect(jsonPath("$.p_args.drugId").value(ORDER))
+                .andRespond(withSuccess("{\"id\":\"" + ORDER + "\",\"pushes\":[]}", MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE + "/" + ORDER + "/items/" + item + "/substitute").header("Authorization", as(PH))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"drugId\":\"" + ORDER + "\",\"quantity\":2}"))
+                .andExpect(status().isOk());
+        db.verify();
+    }
+
+    @Test
+    void answerSubstitutePassesAccept() throws Exception {
+        String item = "80000000-0000-0000-0000-000000000001";
+        db.expect(once(), requestTo(RPC + "order_substitute_answer"))
+                .andExpect(jsonPath("$.p_item").value(item))
+                .andExpect(jsonPath("$.p_accept").value(true))
+                .andRespond(withSuccess("{\"id\":\"" + ORDER + "\",\"pushes\":[]}", MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE + "/" + ORDER + "/items/" + item + "/substitute/answer").header("Authorization", as(USER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"accept\":true}"))
+                .andExpect(status().isOk());
+        db.verify();
     }
 }

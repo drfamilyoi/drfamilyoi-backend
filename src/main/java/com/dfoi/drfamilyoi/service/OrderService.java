@@ -2,6 +2,7 @@ package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
@@ -28,10 +30,12 @@ public class OrderService {
 
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
+    private final Inbox inbox;
 
-    public OrderService(ConsultationRpc rpc, FcmClient fcm) {
+    public OrderService(ConsultationRpc rpc, FcmClient fcm, Inbox inbox) {
         this.rpc = rpc;
         this.fcm = fcm;
+        this.inbox = inbox;
     }
 
     public JsonNode create(String actor, Map<String, Object> body) {
@@ -71,6 +75,17 @@ public class OrderService {
                 "p_args", body == null ? Map.of() : body)));
     }
 
+    /** DFOI-464: {@code args} = {itemId, drugId, quantity?, note?}. */
+    public JsonNode proposeSubstitute(String actor, String id, Map<String, Object> args) {
+        return send(rpc.call("order_substitute_propose", args("p_actor", actor, "p_order", uuid(id, "order id"),
+                "p_args", args)));
+    }
+
+    public JsonNode answerSubstitute(String actor, String id, String item, Boolean accept) {
+        return send(rpc.call("order_substitute_answer", args("p_actor", actor, "p_order", uuid(id, "order id"),
+                "p_item", uuid(item, "item id"), "p_accept", accept)));
+    }
+
     /** {@code POST /jobs/orders/routing}, every minute: orders nobody accepted within N minutes move on. */
     public JsonNode timeouts() {
         return send(rpc.call("claim_order_timeouts", args()));
@@ -78,12 +93,19 @@ public class OrderService {
 
     JsonNode send(JsonNode r) {
         for (JsonNode p : r.path("pushes")) {
+            String title = p.path("title").asString(""), body = p.path("body").asString("");
+            String recipient = p.path("recipientId").asString("");
+            Map<String, String> data = Map.of("type", p.path("type").asString(""), "orderId", p.path("orderId").asString(""),
+                    "role", p.path("role").asString(""), "recipientId", recipient);
+            // 138: one inbox row per person, also with no device (DFOI-460 AC3). Before 138 there is no
+            // recipientId, and FcmClient records per token as it always did.
+            boolean recorded = !recipient.isBlank();
+            if (recorded) inbox.record(recipient, null, title, body, data);
             for (JsonNode t : p.path("tokens")) {
                 String token = t.asString("");
                 if (token.isBlank()) continue;
                 try {
-                    fcm.send(new Notification(token, p.path("title").asString(""), p.path("body").asString(""),
-                            Map.of("type", p.path("type").asString(""), "orderId", p.path("orderId").asString("")), CHANNEL));
+                    fcm.send(new Notification(token, title, body, data, CHANNEL), !recorded);
                 } catch (RuntimeException e) {
                     log.warn("[orders/push] {} {}", p.path("type").asString(""), e.getClass().getSimpleName());
                 }

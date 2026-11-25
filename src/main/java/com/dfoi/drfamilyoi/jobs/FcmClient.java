@@ -75,7 +75,12 @@ public class FcmClient {
      * throws, because it means the sender is broken rather than the recipient.
      */
     public boolean send(Notification n) {
-        if (inbox != null) inbox.recordPush(n);
+        return send(n, true);
+    }
+
+    /** {@code recordInbox} false: the caller already wrote the one inbox row for this person (several devices). */
+    public boolean send(Notification n, boolean recordInbox) {
+        if (recordInbox && inbox != null) inbox.recordPush(n);
         ServiceAccount account = serviceAccount();
         String token = accessToken(account);
 
