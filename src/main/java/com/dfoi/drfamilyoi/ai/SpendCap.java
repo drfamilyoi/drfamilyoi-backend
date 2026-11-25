@@ -1,6 +1,10 @@
 package com.dfoi.drfamilyoi.ai;
 
+import com.dfoi.drfamilyoi.cache.JsonCache;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+
+import java.time.Duration;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -10,9 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * behalf of anyone with a valid token, so this is not optional — without it one
  * account in a loop is the whole month's quota.
  *
- * In-memory and per-instance, so the real ceiling is {@code MAX_PER_WINDOW ×
- * instances}. Fine on one Render instance. Move the counter into Postgres (or
- * Upstash) the day you scale past one.
+ * Counted in Redis when it is up (survives Render's sleep/redeploy and is shared
+ * across instances); in memory, per instance, when it is not.
  */
 @Component
 public class SpendCap {
@@ -24,6 +27,12 @@ public class SpendCap {
     }
 
     private final Map<String, Window> hits = new ConcurrentHashMap<>();
+    private JsonCache cache = JsonCache.OFF;
+
+    @Autowired(required = false)
+    void setCache(JsonCache cache) {
+        this.cache = cache;
+    }
 
     /** Counts this call and says whether it is over the cap. */
     public boolean overQuota(String userId, long now) {
@@ -35,6 +44,8 @@ public class SpendCap {
     }
 
     public boolean overQuota(String userId) {
+        Long n = cache.increment(JsonCache.key("aicap", userId), Duration.ofMillis(WINDOW_MS));
+        if (n != null) return n > MAX_PER_WINDOW;
         return overQuota(userId, System.currentTimeMillis());
     }
 }
