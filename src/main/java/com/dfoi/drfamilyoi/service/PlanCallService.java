@@ -67,7 +67,13 @@ public class PlanCallService {
      * sent to the database only when present, so requests without a topic still work before migration 110 is run.
      */
     public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds) {
-        return create(actor, pharmacist, topic, note, attachmentIds, false);
+        return create(actor, pharmacist, topic, note, attachmentIds, null, false, false);
+    }
+
+    /** (DFOI-443/454) Quoted-price routing, never free. */
+    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
+                           Long priceVersion, boolean autoVoice) {
+        return create(actor, pharmacist, topic, note, attachmentIds, priceVersion, autoVoice, false);
     }
 
     /**
@@ -80,11 +86,6 @@ public class PlanCallService {
                            Long priceVersion, boolean autoVoice, boolean free) {
         if (free && pharmacist != null)
             throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("a free request has no pharmacistId");
-        return create(actor, pharmacist, topic, note, attachmentIds, null, false);
-    }
-
-    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
-                           Long priceVersion, boolean autoVoice) {
         String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
         String subject = topic == null || topic.isBlank() ? null : topic.strip();
         String n = note == null || note.isBlank() ? null : note.strip();
