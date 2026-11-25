@@ -227,12 +227,23 @@ public class PharmacistService {
         for (int i = 0; i < extraFiles.size(); i++) {
             extras.add(doc("extraCertificateFiles", "chung-chi-" + i, extraFiles.get(i)));
         }
+        String pharmacyName = requiredPharmacyField(f.pharmacyName(), "Tên nhà thuốc", 150);
+        String pharmacyAddress = requiredPharmacyField(f.pharmacyAddress(), "Địa chỉ nhà thuốc", 300);
+        String pharmacyPhone = requiredPharmacyField(f.pharmacyPhone(), "Số điện thoại nhà thuốc", 25);
+        if (!pharmacyPhone.matches("\\+?[0-9][0-9 .()-]{6,24}")) {
+            throw HttpError.badRequest("Số điện thoại nhà thuốc không hợp lệ");
+        }
+        String pharmacyGpp = requiredPharmacyField(f.pharmacyGppNumber(), "Số GPP", 80);
+        if (isEmpty(f.pharmacyLogo())) throw HttpError.badRequest("Cần tải lên logo nhà thuốc");
+        if (f.pharmacyLogo().getSize() > 5 * 1024 * 1024) throw HttpError.badRequest("Logo nhà thuốc tối đa 5 MB");
+        Doc pharmacyLogo = doc("pharmacyLogo", "pharmacy-logo", f.pharmacyLogo());
+        if ("pdf".equals(pharmacyLogo.ext())) throw HttpError.badRequest("Logo nhà thuốc phải là ảnh JPG, PNG hoặc WEBP");
 
         RestClient db = supabase.asUser(jwt);
         // The unique index would catch this too, but only after the uploads.
         List<Map<String, Object>> active = db.get()
                 .uri(u -> u.path("/rest/v1/pharmacist_applications")
-                        .queryParam("select", "id,status,certificate_path,id_document_paths,portrait_path,extra_certificate_paths")
+                        .queryParam("select", "id,status,certificate_path,id_document_paths,portrait_path,extra_certificate_paths,pharmacy_logo_path")
                         .queryParam("user_id", "eq." + uid)
                         .queryParam("status", "neq.REJECTED")
                         .build())
@@ -256,6 +267,7 @@ public class PharmacistService {
             String portraitPath = upload(db, uid, portrait, uploaded);
             List<String> extraPaths = new ArrayList<>();
             for (Doc d : extras) extraPaths.add(upload(db, uid, d, uploaded));
+            String pharmacyLogoPath = upload(db, uid, pharmacyLogo, uploaded);
 
             // Not Map.of: the optional columns are sent as null.
             Map<String, Object> row = new LinkedHashMap<>();
@@ -267,7 +279,12 @@ public class PharmacistService {
             row.put("licence_issued_on", licenceIssuedOn.toString());
             row.put("licence_year", licenceYear);
             row.put("specialties", specialties);
-            row.put("workplace", trimOrNull(f.workplace()));
+            row.put("workplace", pharmacyName);
+            row.put("pharmacy_name", pharmacyName);
+            row.put("pharmacy_address", pharmacyAddress);
+            row.put("pharmacy_phone", pharmacyPhone);
+            row.put("pharmacy_gpp_number", pharmacyGpp);
+            row.put("pharmacy_logo_path", pharmacyLogoPath);
             row.put("years_experience", years);
             row.put("proposed_fee_vnd", fee);
             row.put("certificate_path", certificatePath);
@@ -352,7 +369,7 @@ public class PharmacistService {
     @SuppressWarnings("unchecked")
     private static List<String> oldPaths(Map<String, Object> row) {
         List<String> out = new ArrayList<>();
-        for (String k : List.of("certificate_path", "portrait_path")) {
+        for (String k : List.of("certificate_path", "portrait_path", "pharmacy_logo_path")) {
             if (row.get(k) instanceof String p && !p.isBlank()) out.add(p);
         }
         for (String k : List.of("id_document_paths", "extra_certificate_paths")) {
@@ -361,9 +378,17 @@ public class PharmacistService {
         return out;
     }
 
+    private static String requiredPharmacyField(String value, String label, int maxLength) {
+        String field = trimOrNull(value);
+        if (field == null || field.codePointCount(0, field.length()) > maxLength) {
+            throw HttpError.badRequest(label + " là bắt buộc và tối đa " + maxLength + " ký tự");
+        }
+        return field;
+    }
+
     /** Uploads under {@code <uid>/} — the first path segment is what docs_own_upload (013) checks. */
     private static String upload(RestClient db, String uid, Doc doc, List<String> uploaded) {
-        String name = doc.slug() + "-" + System.currentTimeMillis() + "." + doc.ext();
+        String name = doc.slug() + "-" + java.util.UUID.randomUUID() + "." + doc.ext();
         db.post()
                 .uri(u -> u.pathSegment("storage", "v1", "object", DOCS_BUCKET, uid, name).build())
                 .contentType(MediaType.parseMediaType(doc.contentType()))
@@ -539,7 +564,7 @@ public class PharmacistService {
             List<Map<String, Object>> rows = supabase.asAdmin().get()
                     .uri(u -> {
                         u.path("rest/v1/pharmacist_applications");
-                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_issued_on,licence_year,certificate_path,id_document_paths,extra_certificate_paths,portrait_path,precheck_status,precheck_detail,precheck_at,precheck_acknowledged_by,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
+                        u.queryParam("select", "id,status,created_at,years_experience,proposed_fee_vnd,workplace,specialties,licence_number,licence_issuer,licence_issued_on,licence_year,certificate_path,id_document_paths,extra_certificate_paths,portrait_path,pharmacy_name,pharmacy_address,pharmacy_phone,pharmacy_gpp_number,pharmacy_logo_path,precheck_status,precheck_detail,precheck_at,precheck_acknowledged_by,bank_name,account_number,account_holder_name,payment_qr_path,users!pharmacist_applications_user_id_fkey(full_name,email,avatar_url)");
                         if(status != null && !status.isBlank()){
                             u.queryParam("status", "eq." + status.toUpperCase());
                         }
@@ -615,7 +640,7 @@ public class PharmacistService {
             List<Map<String, Object>> list = supabase.asAdmin().get()
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
                             // Lấy trạng thái suspend, ngày cấp CCHN và join lấy thông tin từ users (CCHN không có hạn)
-                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,licence_issued_on,specialties,workplace,years_experience,consultation_fee_vnd,is_clinical_reviewer,created_at,users(full_name,email,phone,avatar_url)")
+                            .queryParam("select", "user_id,suspended,suspension_reason,on_duty,licence_number,licence_issued_on,specialties,workplace,years_experience,consultation_fee_vnd,is_clinical_reviewer,created_at,users(full_name,email,phone,avatar_url),pharmacies(name,needs_admin_details)")
                             .queryParam("order", "created_at.desc")
                             .build())
                     .accept(org.springframework.http.MediaType.APPLICATION_JSON)
@@ -650,6 +675,7 @@ public class PharmacistService {
 
             for (Map<String, Object> raw : list) {
                 Map<String, Object> row = new HashMap<>(raw);
+                row.put("pharmacy", first(row.remove("pharmacies")));
                 boolean isSuspended = Boolean.TRUE.equals(row.get("suspended"));
                 boolean isClinicalReviewer = Boolean.TRUE.equals(row.get("is_clinical_reviewer"));
                 if (Boolean.TRUE.equals(row.get("on_duty"))) online++;
@@ -908,6 +934,7 @@ public class PharmacistService {
                     .uri(u -> u.path("/rest/v1/pharmacist_profiles")
                             .queryParam("select", "*,"
                                     + "users(id,full_name,email,phone,avatar_url),"
+                                    + "pharmacies(name,address,phone,gpp_number,needs_admin_details),"
                                     + "pharmacist_applications(certificate_path,id_document_paths,portrait_path,extra_certificate_paths,bank_name,account_number,account_holder_name,payment_qr_path)")
                             .queryParam("user_id", "eq." + pharmacistId)
                             .queryParam("limit", "1")
@@ -933,6 +960,7 @@ public class PharmacistService {
 
             // 3. Gắn cờ expired (chỉ cho credential không phải CCHN; CCHN không có hạn)
             Map<String, Object> detail = new HashMap<>(rows.get(0));
+            detail.put("pharmacy", first(detail.remove("pharmacies")));
             LocalDate today = LocalDate.now(VN_ZONE);
 
             // select=* vẫn trả cột cũ licence_expires_on cho tới khi cột bị drop: không đưa ra ngoài.

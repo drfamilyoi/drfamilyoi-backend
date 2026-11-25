@@ -6,7 +6,6 @@ import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
-import com.dfoi.drfamilyoi.payment.FeeChangeService;
 import com.dfoi.drfamilyoi.payment.PayoutFailedException;
 import com.dfoi.drfamilyoi.payment.PayoutGateway;
 import com.dfoi.drfamilyoi.payment.PayoutService;
@@ -51,7 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** DFOI-16/17 admin endpoints and the payout jobs, over a scripted PostgREST. */
 @WebMvcTest(AdminFinanceController.class)
-@Import({SecurityConfig.class, PayoutService.class, AdminPaymentService.class, ConsultationRpc.class, FeeChangeService.class})
+@Import({SecurityConfig.class, PayoutService.class, AdminPaymentService.class, ConsultationRpc.class})
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",

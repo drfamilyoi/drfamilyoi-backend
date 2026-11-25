@@ -145,6 +145,10 @@ class LicenceIssuedOnAndNoExpiryTest {
         p.put("yearsExperience", new String[]{"6"});
         p.put("proposedFeeVnd", new String[]{"50000"});
         p.put("termsVersion", new String[]{"v2.1"});
+        p.put("pharmacyName", new String[]{"Test Pharmacy"});
+        p.put("pharmacyAddress", new String[]{"Test Address"});
+        p.put("pharmacyPhone", new String[]{"0900000000"});
+        p.put("pharmacyGppNumber", new String[]{"GPP-TEST"});
         p.put("bankBin", new String[]{"970436"});
         p.put("bankName", new String[]{"Vietcombank"});
         p.put("accountNumber", new String[]{"0071 0004 12345"});
@@ -158,6 +162,7 @@ class LicenceIssuedOnAndNoExpiryTest {
         f.add(new MockMultipartFile("idDocumentFiles", "cccd.png", "image/png", PNG));
         f.add(new MockMultipartFile("idDocumentFiles", "cccd-sau.png", "image/png", PNG));
         f.add(new MockMultipartFile("portraitPhoto", "portrait.jpg", "image/jpeg", JPEG));
+        f.add(new MockMultipartFile("pharmacyLogo", "logo.png", "image/png", PNG));
         return f;
     }
 
@@ -266,7 +271,7 @@ class LicenceIssuedOnAndNoExpiryTest {
             server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_profiles")))
                     .andExpect(method(HttpMethod.GET))
                     .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-            server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+            server.expect(ExpectedCount.times(5), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                     .andExpect(method(HttpMethod.POST))
                     .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
             server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
@@ -439,8 +444,6 @@ class LicenceIssuedOnAndNoExpiryTest {
         // 4 nhóm đầu của needsAttention
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications?")))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
-        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_fee_change_requests?")))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/reports?")))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Content-Range", "*/0"));
 
@@ -457,11 +460,11 @@ class LicenceIssuedOnAndNoExpiryTest {
 
         mvc.perform(get("/admin/dashboard").header("Authorization", signedInAsAdmin()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.needsAttention", hasSize(4)))
-                .andExpect(jsonPath("$.needsAttention[3].type", is("EXPIRED_LICENCES")))
-                .andExpect(jsonPath("$.needsAttention[3].count", is(1)))
-                .andExpect(jsonPath("$.needsAttention[3].items[0].id", is(ME)))
-                .andExpect(jsonPath("$.needsAttention[3].items[0].label", is("Chứng chỉ CME 2024 (hết hạn 2026-11-01)")));
+                .andExpect(jsonPath("$.needsAttention", hasSize(3)))
+                .andExpect(jsonPath("$.needsAttention[2].type", is("EXPIRED_LICENCES")))
+                .andExpect(jsonPath("$.needsAttention[2].count", is(1)))
+                .andExpect(jsonPath("$.needsAttention[2].items[0].id", is(ME)))
+                .andExpect(jsonPath("$.needsAttention[2].items[0].label", is("Chứng chỉ CME 2024 (hết hạn 2026-11-01)")));
 
         server.verify();
     }
@@ -503,7 +506,7 @@ class LicenceIssuedOnAndNoExpiryTest {
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        server.expect(ExpectedCount.times(4), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
+        server.expect(ExpectedCount.times(5), requestTo(startsWith(DB + "/storage/v1/object/pharmacist-docs/" + ME + "/")))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("{\"Key\":\"k\"}", MediaType.APPLICATION_JSON));
         server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))

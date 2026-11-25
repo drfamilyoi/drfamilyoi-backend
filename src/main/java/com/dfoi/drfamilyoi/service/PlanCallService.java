@@ -67,6 +67,11 @@ public class PlanCallService {
      * sent to the database only when present, so requests without a topic still work before migration 110 is run.
      */
     public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds) {
+        return create(actor, pharmacist, topic, note, attachmentIds, null, false);
+    }
+
+    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
+                           Long priceVersion, boolean autoVoice) {
         String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
         String subject = topic == null || topic.isBlank() ? null : topic.strip();
         String n = note == null || note.isBlank() ? null : note.strip();
@@ -83,14 +88,25 @@ public class PlanCallService {
             throw new com.dfoi.drfamilyoi.exception.HttpError(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
                     "too many requests");
         }
-        Map<String, Object> call = args("p_actor", actor, "p_pharmacist", chosen);
-        if (subject != null) call.put("p_topic", subject);
-        if (n != null) call.put("p_note", n);
-        if (!files.isEmpty()) call.put("p_attachments", files);
-        JsonNode r = rpc.call("plan_call_create", call);
+        JsonNode r;
+        if (priceVersion != null) {
+            if (chosen == null || subject == null) {
+                throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("pharmacist and topic required");
+            }
+            r = rpc.call("quoted_plan_call_create", args("p_actor", actor, "p_pharmacist", chosen,
+                    "p_version", priceVersion, "p_auto_voice", autoVoice, "p_topic", subject,
+                    "p_note", n, "p_attachments", files));
+        } else {
+            Map<String, Object> call = args("p_actor", actor, "p_pharmacist", chosen);
+            if (subject != null) call.put("p_topic", subject);
+            if (n != null) call.put("p_note", n);
+            if (!files.isEmpty()) call.put("p_attachments", files);
+            r = rpc.call("plan_call_create", call);
+        }
         String id = r.path("id").asString("");
         for (JsonNode t : r.path("pharmacistTokens")) {
-            push(new Notification(t.asString(""), "Yêu cầu gọi theo gói",
+            push(new Notification(t.asString(""), r.path("free").asBoolean(false)
+                    ? "Yêu cầu tư vấn miễn phí" : "Yêu cầu gọi theo gói",
                     pharmacist == null ? "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút."
                                        : "Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.",
                     Map.of("type", REQUEST, "requestId", id), ConsultationNotificationService.CHANNEL), REQUEST);

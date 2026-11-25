@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.common.ApiResponse;
 import com.dfoi.drfamilyoi.jobs.JobRun;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
@@ -33,8 +34,14 @@ public class BookingController {
     @PostMapping("/api/v1/bookings")
     public ResponseEntity<ApiResponse> create(@AuthenticationPrincipal Jwt jwt,
                                               @RequestBody(required = false) Map<String, Object> body) {
-        return ResponseEntity.status(201).body(ApiResponse.of(0, "OK", bookings.createWithQuota(jwt,
-                str(body, "pharmacistId"), str(body, "startsAt"), str(body, "topic"), str(body, "requestNote"))));
+        Long version = ConsultationRpc.optionalPriceVersion(body == null ? null : body.get("priceVersion"));
+        String id = str(body, "pharmacistId");
+        String startsAt = str(body, "startsAt");
+        String topic = str(body, "topic");
+        String note = str(body, "requestNote");
+        return ResponseEntity.status(201).body(ApiResponse.of(0, "OK", version == null
+                ? bookings.createWithQuota(jwt, id, startsAt, topic, note)
+                : bookings.createWithQuota(jwt, id, startsAt, topic, note, version)));
     }
 
     @GetMapping("/api/v1/bookings")

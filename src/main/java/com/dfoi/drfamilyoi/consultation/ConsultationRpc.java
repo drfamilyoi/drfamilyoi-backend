@@ -53,6 +53,14 @@ public class ConsultationRpc {
         return value;
     }
 
+    public static Long optionalPriceVersion(Object value) {
+        if (value == null) return null;
+        if ((value instanceof Integer || value instanceof Long) && ((Number) value).longValue() > 0) {
+            return ((Number) value).longValue();
+        }
+        throw HttpError.badRequest("invalid priceVersion");
+    }
+
     static RuntimeException refusal(PostgrestException e) {
         // Only a plpgsql RAISE EXCEPTION (P0001) is a deliberate refusal; any other
         // database error stays a PostgrestException (502) whatever its message says.
