@@ -326,4 +326,44 @@ class PlanCallControllerTest {
     void unauthenticatedIsRefused() throws Exception {
         mvc.perform(post(BASE)).andExpect(status().isUnauthorized());
     }
+
+    @Test
+    void aFreeRequestGoesToFreeConsultCreateWithoutAPharmacistAndPushesTheReturnedTokens() throws Exception {
+        db.expect(once(), requestTo(RPC + "free_consult_create"))
+                .andExpect(jsonPath("$.p_actor").value(PAT))
+                .andExpect(jsonPath("$.p_pharmacist").doesNotExist())
+                .andExpect(jsonPath("$.p_topic").value("Đau đầu"))
+                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"free\":true,\"source\":\"FREE\","
+                        + "\"existing\":false,\"pharmacistTokens\":[\"tok-1\"]}", MediaType.APPLICATION_JSON));
+        mvc.perform(post(BASE).header("Authorization", as(PAT)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"free\":true,\"topic\":\"Đau đầu\"}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.free").value(true))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.pharmacistTokens").doesNotExist());
+        db.verify();
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm, times(1)).send(sent.capture());
+        assertEquals("Yêu cầu tư vấn miễn phí", sent.getValue().title());
+        assertEquals(PlanCallService.REQUEST, sent.getValue().data().get("type"));
+    }
+
+    @Test
+    void aFreeRequestWithAPharmacistIs400() throws Exception {
+        mvc.perform(post(BASE).header("Authorization", as(PAT)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"free\":true,\"pharmacistId\":\"" + PH1 + "\"}"))
+                .andExpect(status().isBadRequest());
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void noFreePharmacistIs409() throws Exception {
+        db.expect(once(), requestTo(RPC + "free_consult_create"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body(refusal("conflict: no free pharmacist")));
+        mvc.perform(post(BASE).header("Authorization", as(PAT)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"free\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.error").value("no free pharmacist"));
+        verify(fcm, never()).send(any());
+    }
 }
