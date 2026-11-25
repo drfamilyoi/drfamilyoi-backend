@@ -73,11 +73,18 @@ public class PlanCallService {
     /**
      * (132, DFOI-445) {@code free}: a free consultation — no pharmacist chosen, no quota, chat + voice only; the
      * database answers 409 {@code no free pharmacist} when no on-duty 0₫ / "Nhận khách hàng mới" pharmacist exists.
+     * {@code priceVersion} / {@code autoVoice} (DFOI-443/454) are quoted-price routing and are mutually exclusive
+     * with {@code free} in practice: a free request never carries a pharmacist, so it never carries a quote either.
      */
     public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
-                           boolean free) {
+                           Long priceVersion, boolean autoVoice, boolean free) {
         if (free && pharmacist != null)
             throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("a free request has no pharmacistId");
+        return create(actor, pharmacist, topic, note, attachmentIds, null, false);
+    }
+
+    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
+                           Long priceVersion, boolean autoVoice) {
         String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
         String subject = topic == null || topic.isBlank() ? null : topic.strip();
         String n = note == null || note.isBlank() ? null : note.strip();
@@ -94,19 +101,35 @@ public class PlanCallService {
             throw new com.dfoi.drfamilyoi.exception.HttpError(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
                     "too many requests");
         }
-        Map<String, Object> call = free ? args("p_actor", actor) : args("p_actor", actor, "p_pharmacist", chosen);
-        if (subject != null) call.put("p_topic", subject);
-        if (n != null) call.put("p_note", n);
-        if (!files.isEmpty()) call.put("p_attachments", files);
-        JsonNode r = rpc.call(free ? "free_consult_create" : "plan_call_create", call);
+
+        JsonNode r;
+        if (priceVersion != null) {
+            if (free) throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("a free request has no priceVersion");
+            if (chosen == null || subject == null) {
+                throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("pharmacist and topic required");
+            }
+            r = rpc.call(
+                    "quoted_plan_call_create", 
+                    args("p_actor", actor, "p_pharmacist", chosen,
+                    "p_version", priceVersion, "p_auto_voice", autoVoice, "p_topic", subject,
+                    "p_note", n, "p_attachments", files)
+            );
+        } else {
+            Map<String, Object> call = free ? args("p_actor", actor) : args("p_actor", actor, "p_pharmacist", chosen);
+            if (subject != null) call.put("p_topic", subject);
+            if (n != null) call.put("p_note", n);
+            if (!files.isEmpty()) call.put("p_attachments", files);
+            r = rpc.call(free ? "free_consult_create" : "plan_call_create", call);
+        }
+
         String id = r.path("id").asString("");
         String title = free ? "Yêu cầu tư vấn miễn phí" : "Yêu cầu gọi theo gói";
         String body = free ? "Có người cần tư vấn miễn phí (nhắn tin, gọi thoại). Nhận trước khi hết giờ chờ."
-                : pharmacist == null ? "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút."
-                                     : "Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.";
+                    : pharmacist == null ? "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút."
+                                         : "Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.";
         for (JsonNode t : r.path("pharmacistTokens")) {
-            push(new Notification(t.asString(""), title, body,
-                    Map.of("type", REQUEST, "requestId", id), ConsultationNotificationService.CHANNEL), REQUEST);
+                push(new Notification(t.asString(""), title, body,
+                        Map.of("type", REQUEST, "requestId", id), ConsultationNotificationService.CHANNEL), REQUEST);
         }
         return strip(r, "pharmacistTokens");
     }

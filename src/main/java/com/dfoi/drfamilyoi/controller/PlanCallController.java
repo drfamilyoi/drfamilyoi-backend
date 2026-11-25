@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.controller;
 
+import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.service.PlanCallService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -33,9 +34,11 @@ public class PlanCallController {
     public JsonNode create(@AuthenticationPrincipal Jwt jwt,
                            @RequestBody(required = false) Map<String, Object> body) {
         Map<String, Object> b = body == null ? Map.of() : body;
+        Long version = ConsultationRpc.optionalPriceVersion(b.get("priceVersion"));
         // (132) {free: true} = tư vấn miễn phí (DFOI-445); any other value of "free" is a normal plan request.
         boolean free = Boolean.TRUE.equals(b.get("free"));
-        return plan.create(jwt.getSubject(), text(b, "pharmacistId"), text(b, "topic"), text(b, "note"), ids(b), free);
+        return plan.create(jwt.getSubject(), text(b, "pharmacistId"), text(b, "topic"), text(b, "note"),
+                ids(b), version, Boolean.TRUE.equals(b.get("autoVoice")), free);
     }
 
     /** (110) The request sheet: {@code {pharmacistId?, topic?, note?, attachmentIds?: [uuid]}}. */

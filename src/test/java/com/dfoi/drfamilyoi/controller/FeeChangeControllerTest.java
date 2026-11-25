@@ -6,7 +6,6 @@ import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.payment.AdminPaymentService;
-import com.dfoi.drfamilyoi.payment.FeeChangeService;
 import com.dfoi.drfamilyoi.payment.PayoutGateway;
 import com.dfoi.drfamilyoi.payment.PayoutService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
@@ -51,7 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(AdminFinanceController.class)
-@Import({SecurityConfig.class, PayoutService.class, AdminPaymentService.class, ConsultationRpc.class, FeeChangeService.class})
+@Import({SecurityConfig.class, PayoutService.class, AdminPaymentService.class, ConsultationRpc.class})
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",
@@ -125,45 +124,14 @@ class FeeChangeControllerTest {
     }
 
     @Test
-    void approveCallsTheRpcAndPushesThePharmacist() throws Exception {
-        db.expect(once(), requestTo(DB + "/rpc/admin_review_fee_change"))
-                .andExpect(content().json("{\"p_admin\":\"" + ADMIN + "\",\"p_request\":\"" + REQ + "\",\"p_approve\":true}"))
-                .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"pharmacistId\":\"" + PHARM + "\",\"status\":\"APPROVED\","
-                        + "\"currentFeeVnd\":50000,\"requestedFeeVnd\":60000}", MediaType.APPLICATION_JSON));
-        db.expect(once(), requestTo(startsWith(DB + "/users?select=fcm_token")))
-                .andRespond(withSuccess("[{\"fcm_token\":\"tok\"}]", MediaType.APPLICATION_JSON));
+    void feeRequestsAreRetired() throws Exception {
+        mvc.perform(get("/admin/fee-change-requests").header("Authorization", as(ADMIN)))
+                .andExpect(status().isGone());
         mvc.perform(post("/admin/fee-change-requests/" + REQ + "/approve").header("Authorization", as(ADMIN)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
-        verify(fcm).send(argThat(n -> "FEE_CHANGE_APPROVED".equals(n.data().get("type"))));
-        db.verify();
-    }
-
-    @Test
-    void secondAdminGets409() throws Exception {
-        db.expect(once(), requestTo(DB + "/rpc/admin_review_fee_change"))
-                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
-                        .body("{\"code\":\"P0001\",\"message\":\"conflict: Đề nghị đã được xử lý\"}"));
-        mvc.perform(post("/admin/fee-change-requests/" + REQ + "/reject").header("Authorization", as(ADMIN))
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Giá tăng quá nhanh\"}"))
-                .andExpect(status().isConflict());
+                .andExpect(status().isGone());
+        mvc.perform(post("/admin/fee-change-requests/" + REQ + "/reject").header("Authorization", as(ADMIN)))
+                .andExpect(status().isGone());
         verify(fcm, never()).send(any());
-    }
-
-    @Test
-    void rejectNeedsAReason() throws Exception {
-        mvc.perform(post("/admin/fee-change-requests/" + REQ + "/reject").header("Authorization", as(ADMIN))
-                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isBadRequest());
-        db.verify();
-    }
-
-    @Test
-    void listPassesStatusAndPaging() throws Exception {
-        db.expect(once(), requestTo(DB + "/rpc/admin_fee_change_requests"))
-                .andExpect(content().json("{\"p_status\":\"PENDING\",\"p_limit\":20,\"p_offset\":0}"))
-                .andRespond(withSuccess("{\"total\":0,\"items\":[]}", MediaType.APPLICATION_JSON));
-        mvc.perform(get("/admin/fee-change-requests?status=PENDING").header("Authorization", as(ADMIN)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
         db.verify();
     }
 }

@@ -13,7 +13,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 public class ConsultationExceptionHandler {
     @ExceptionHandler(ConsultationFailure.class)
     public ResponseEntity<ApiResponse> failed(ConsultationFailure e) {
-        return ResponseEntity.status(e.status()).body(ApiResponse.error(e.code(), e.getMessage()));
+        return ResponseEntity.status(e.status()).body(ApiResponse.of(e.code(), e.getMessage(), e.data()));
     }
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
     public ResponseEntity<ApiResponse> invalid(Exception e) {

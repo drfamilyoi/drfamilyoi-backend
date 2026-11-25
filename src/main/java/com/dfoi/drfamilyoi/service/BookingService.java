@@ -102,12 +102,18 @@ public class BookingService {
 
     /** 106: free booking with a trial/plan call; pushes BOOKING_REQUESTED to the pharmacist like a paid one. */
     public JsonNode createWithQuota(Jwt jwt, String pharmacistId, String startsAt, String topic, String note) {
+        return createWithQuota(jwt, pharmacistId, startsAt, topic, note, null);
+    }
+
+    public JsonNode createWithQuota(Jwt jwt, String pharmacistId, String startsAt, String topic, String note,
+                                    Long priceVersion) {
         UUID actor = actor(jwt);
         Map<String, Object> args = new HashMap<>();
         args.put("pharmacistId", uuid(pharmacistId).toString());
         args.put("startsAt", instant(startsAt));
         args.put("topic", text(topic, 200, true));
         args.put("requestNote", text(note, 2000, false));
+        if (priceVersion != null) args.put("priceVersion", priceVersion);
         Map<String, Object> body = new HashMap<>();
         body.put("p_actor", actor);
         body.put("p_arguments", args);
