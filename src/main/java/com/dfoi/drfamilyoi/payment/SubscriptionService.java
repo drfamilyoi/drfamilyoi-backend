@@ -422,13 +422,14 @@ public class SubscriptionService {
 
     private void notifyOrderPaid(JsonNode result) {
         String order = result.path("orderId").asString("");
+        // ponytail: one inbox row per pharmacist device here; route through OrderService.send if a pharmacist complains about duplicates.
         for (JsonNode t : result.path("pharmacistTokens")) {
             String token = t.asString("");
             if (token.isBlank()) continue;
             try {
                 fcm.send(new Notification(token, "Đơn thuốc đã thanh toán",
                         "Đơn " + result.path("orderCode").asString("") + " đã được thanh toán. Hãy giao hàng cho khách.",
-                        Map.of("type", "ORDER_PAID", "orderId", order), com.dfoi.drfamilyoi.service.OrderService.CHANNEL));
+                        Map.of("type", "ORDER_PAID", "orderId", order, "role", "PHARMACIST", "recipientId", result.path("pharmacistId").asString("")), com.dfoi.drfamilyoi.service.OrderService.CHANNEL));
             } catch (RuntimeException e) {
                 log.warn("[payments/notify] order: {}", e.getMessage());
             }

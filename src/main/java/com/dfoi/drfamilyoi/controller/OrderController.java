@@ -12,6 +12,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.Map;
 
 /** DFOI-455/458/459/463: medicine orders. User: create, list, detail, cancel, transfer, received, checkout. Pharmacist: accept, refuse, price, cancel. */
@@ -77,6 +78,23 @@ public class OrderController {
     public JsonNode price(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
                           @RequestBody(required = false) Map<String, Object> body) {
         return orders.price(jwt.getSubject(), id, body);
+    }
+
+    /** DFOI-464 {@code {drugId, quantity?, note?}}: the pharmacist offers a substitute for one line. */
+    @PostMapping("/api/v1/orders/{id}/items/{itemId}/substitute")
+    public JsonNode proposeSubstitute(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @PathVariable String itemId,
+                                      @RequestBody(required = false) Map<String, Object> body) {
+        Map<String, Object> args = new HashMap<>(body == null ? Map.of() : body);
+        args.put("itemId", itemId);
+        return orders.proposeSubstitute(jwt.getSubject(), id, args);
+    }
+
+    /** DFOI-464 {@code {accept: true|false}}: the customer answers it. */
+    @PostMapping("/api/v1/orders/{id}/items/{itemId}/substitute/answer")
+    public JsonNode answerSubstitute(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @PathVariable String itemId,
+                                     @RequestBody(required = false) Map<String, Object> body) {
+        Object accept = body == null ? null : body.get("accept");
+        return orders.answerSubstitute(jwt.getSubject(), id, itemId, accept instanceof Boolean b ? b : null);
     }
 
     /** {@code {gateway: VNPAY|MOMO|PAYOS}} → {paymentId, amount, checkoutUrl, qrCode}. The app never sends an amount. */
