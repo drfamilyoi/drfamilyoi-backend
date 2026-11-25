@@ -80,3 +80,21 @@ zego:
   app-id: ${ZEGO_APP_ID:}
   server-secret: ${ZEGO_SERVER_SECRET:}
   callback-secret: ${ZEGO_CALLBACK_SECRET:}
+
+# DFOI-451. Empty DSN = Sentry off (local runs, tests). Render sets SENTRY_DSN, SENTRY_ENVIRONMENT=prod,
+# SENTRY_TRACES_SAMPLE_RATE=0.2. RENDER_GIT_COMMIT is set by Render on every deploy.
+sentry:
+  dsn: ${SENTRY_DSN:}
+  environment: ${SENTRY_ENVIRONMENT:dev}
+  release: drfamilyoi-backend@${RENDER_GIT_COMMIT:local}
+  traces-sample-rate: ${SENTRY_TRACES_SAMPLE_RATE:1.0}
+  send-default-pii: false
+  max-request-body-size: none
+  in-app-includes: com.dfoi.drfamilyoi
+  logging:
+    minimum-event-level: error
+    minimum-breadcrumb-level: info
+# Log lines carry the Sentry trace id (SentryConfig puts it in the MDC).
+logging:
+  pattern:
+    level: "%5p [%X{traceId:-}]"
