@@ -205,6 +205,33 @@ class BookingControllerTest {
     }
 
     @Test
+    void closedPagePassesValidatedCursorAndReturnsTheNextCursor() throws Exception {
+        db.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/consultation_closed_booking_page"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_actor").value(USER))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_sort").value("createdAt"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_after").value(BOOKING))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_limit").value(24))
+                .andRespond(withSuccess(ok("{\"items\":[],\"nextCursor\":\"" + PHARMACIST + "\"}"),
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(get("/api/v1/bookings/closed").param("sort", "createdAt")
+                        .param("cursor", BOOKING).header("Authorization", signedIn()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nextCursor").value(PHARMACIST));
+        db.verify();
+    }
+
+    @Test
+    void closedPageRejectsAnOversizedLimitAndInvalidCursor() throws Exception {
+        mvc.perform(get("/api/v1/bookings/closed").param("limit", "51")
+                        .header("Authorization", signedIn()))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/bookings/closed").param("cursor", "invalid")
+                        .header("Authorization", signedIn()))
+                .andExpect(status().isBadRequest());
+        db.verify();
+    }
+
+    @Test
     void rejectReasonOver500IsRefused() throws Exception {
         mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reject").header("Authorization", signedIn())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"" + "a".repeat(501) + "\"}"))

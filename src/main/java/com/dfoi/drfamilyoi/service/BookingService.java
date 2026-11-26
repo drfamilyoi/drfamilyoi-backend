@@ -67,6 +67,18 @@ public class BookingService {
         return call("list", actor(jwt), args);
     }
 
+    public JsonNode closed(Jwt jwt, String sort, String cursor, int limit) {
+        if (!SORTS.contains(sort) || limit < 1 || limit > 50) {
+            throw invalid("invalid page");
+        }
+        Map<String, Object> args = new HashMap<>();
+        args.put("p_actor", actor(jwt));
+        args.put("p_sort", sort);
+        args.put("p_limit", limit);
+        if (cursor != null) args.put("p_after", uuid(cursor));
+        return rpc("consultation_closed_booking_page", args);
+    }
+
     public JsonNode detail(Jwt jwt, String id) {
         return call("detail", actor(jwt), Map.of("id", uuid(id).toString()));
     }

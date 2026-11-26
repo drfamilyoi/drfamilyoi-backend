@@ -50,6 +50,14 @@ public class BookingController {
         return ApiResponse.of(0, "OK", bookings.list(jwt, status, sort));
     }
 
+    @GetMapping("/api/v1/bookings/closed")
+    public ApiResponse closed(@AuthenticationPrincipal Jwt jwt,
+                              @RequestParam(defaultValue = "startsAt") String sort,
+                              @RequestParam(required = false) String cursor,
+                              @RequestParam(defaultValue = "24") int limit) {
+        return ApiResponse.of(0, "OK", bookings.closed(jwt, sort, cursor, limit));
+    }
+
     @GetMapping("/api/v1/bookings/{id}")
     public ApiResponse detail(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
         return ApiResponse.of(0, "OK", bookings.detail(jwt, id));
