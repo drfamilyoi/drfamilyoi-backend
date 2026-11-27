@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.config;
 
 import io.sentry.SentryEvent;
+import io.sentry.SentryOptions;
 import io.sentry.protocol.Request;
 import org.junit.jupiter.api.Test;
 
@@ -9,6 +10,30 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SentryConfigTest {
+
+    @Test
+    void productionDefaultsSampleRateToZeroPointTwoUnlessOverridden() {
+        SentryOptions prod = new SentryOptions();
+        prod.setEnvironment("production");
+        SentryConfig.applyEnvironmentDefaults(prod, null);
+        assertEquals(0.2, prod.getTracesSampleRate());
+
+        SentryOptions local = new SentryOptions();
+        local.setEnvironment("local");
+        SentryConfig.applyEnvironmentDefaults(local, "");
+        assertEquals(1.0, local.getTracesSampleRate());
+
+        SentryOptions dev = new SentryOptions();
+        dev.setEnvironment("dev");
+        SentryConfig.applyEnvironmentDefaults(dev, null);
+        assertEquals(1.0, dev.getTracesSampleRate());
+
+        SentryOptions overridden = new SentryOptions();
+        overridden.setEnvironment("production");
+        overridden.setTracesSampleRate(0.5);
+        SentryConfig.applyEnvironmentDefaults(overridden, "0.5");
+        assertEquals(0.5, overridden.getTracesSampleRate());
+    }
 
     @Test
     void anEventKeepsMethodAndPathButNoBodyHeaderQueryOrCookie() {

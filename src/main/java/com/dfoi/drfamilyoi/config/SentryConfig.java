@@ -28,6 +28,22 @@ import java.io.IOException;
 @Configuration
 public class SentryConfig {
 
+    private static final double DEFAULT_SAMPLE_RATE = 1.0;
+    private static final double PRODUCTION_SAMPLE_RATE = 0.2;
+
+    /** Named distinctly from starter's sentryOptionsConfiguration so Spring keeps both beans. */
+    @Bean
+    Sentry.OptionsConfiguration<SentryOptions> sentryEnvironmentDefaults() {
+        return options -> applyEnvironmentDefaults(options, System.getenv("SENTRY_TRACES_SAMPLE_RATE"));
+    }
+
+    static void applyEnvironmentDefaults(SentryOptions options, String explicitSampleRate) {
+        if (explicitSampleRate != null && !explicitSampleRate.isBlank()) return;
+        String env = options.getEnvironment();
+        boolean isProd = "production".equalsIgnoreCase(env) || "prod".equalsIgnoreCase(env);
+        options.setTracesSampleRate(isProd ? PRODUCTION_SAMPLE_RATE : DEFAULT_SAMPLE_RATE);
+    }
+
     @Bean
     SentryOptions.BeforeSendCallback sentryScrubber() {
         return (event, hint) -> scrub(event);
