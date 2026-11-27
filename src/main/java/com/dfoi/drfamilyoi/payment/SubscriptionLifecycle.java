@@ -57,20 +57,26 @@ public class SubscriptionLifecycle {
                 "bookingsCancelled", notifyBookings(r.path("bookings")));
     }
 
-    /** {@code GET /subscriptions/cancel-preview}: exactly what cancel would do, rolled back in SQL. */
+    /** {@code GET /subscriptions/cancel-preview}: shows the remaining paid period without modifying it. */
     public Map<String, Object> preview(String userId) {
         return impact(cancelRpc(userId, null, true));
     }
 
-    /** {@code POST /subscriptions/cancel}: immediate, no refund (DFOI-295 D4). */
+    /** {@code POST /subscriptions/cancel}: stops renewal while preserving the paid period. */
     public Map<String, Object> cancel(String userId, String reason) {
         if (reason != null && reason.codePointCount(0, reason.length()) > 500) throw HttpError.badRequest("reason too long");
+        JsonNode preview = cancelRpc(userId, null, true);
+        if (!preview.hasNonNull("endsAt")) {
+            throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "period-end cancellation unavailable");
+        }
         JsonNode r = cancelRpc(userId, reason, false);
-        push(r.path("token").asString(""),
-                "Đã huỷ gói " + String.join(", ", new java.util.LinkedHashSet<>(texts(r.path("subscriptions"), "packageName"))),
-                "Bạn đang dùng gói Miễn phí từ hôm nay. Gói đã huỷ không được hoàn tiền.",
-                Map.of("type", CANCELLED), SubscriptionService.CHANNEL);
-        notifyBookings(r.path("bookings"));
+        if (r.path("changed").asBoolean(false)) {
+            String expires = time(r.path("endsAt").asString(null));
+            push(r.path("token").asString(""),
+                    "Đã dừng gia hạn gói " + String.join(", ", new java.util.LinkedHashSet<>(texts(r.path("subscriptions"), "packageName"))),
+                    "Quyền lợi của gói có hiệu lực đến " + expires + ".",
+                    Map.of("type", CANCELLED), SubscriptionService.CHANNEL);
+        }
         return impact(r);
     }
 
@@ -93,6 +99,7 @@ public class SubscriptionLifecycle {
     private static Map<String, Object> impact(JsonNode r) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("packages", texts(r.path("subscriptions"), "packageName"));
+        out.put("endsAt", r.path("endsAt").asText(null));
         out.put("lockedMembers", texts(r.path("lockedMembers"), null));
         out.put("frozenGroups", texts(r.path("frozenGroups"), null));
         out.put("bookingsCancelled", r.path("bookings").size());

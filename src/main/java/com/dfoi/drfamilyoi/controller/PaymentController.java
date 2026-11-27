@@ -102,7 +102,7 @@ public class PaymentController {
         return lifecycle.preview(jwt.getSubject());
     }
 
-    /** DFOI-295: {@code {"reason": "…"}} (optional). Immediate, no refund; 409 when nothing is active. */
+    /** DFOI-295: {@code {"reason": "…"}} (optional). Access continues until the end of the paid term. */
     @PostMapping("/subscriptions/cancel")
     public Map<String, Object> cancel(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) Map<String, Object> body) {
         Object reason = body == null ? null : body.get("reason");
