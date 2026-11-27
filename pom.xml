@@ -28,6 +28,7 @@
     </scm>
     <properties>
         <java.version>21</java.version>
+        <sentry.version>8.65.1</sentry.version>
     </properties>
 
     <!--
@@ -37,6 +38,17 @@
         Postgres connection from here would bypass RLS on every query.
     -->
     <dependencies>
+        <!-- DFOI-451: errors, Logback events, tracing, cron check-ins. Off when SENTRY_DSN is empty. -->
+        <dependency>
+            <groupId>io.sentry</groupId>
+            <artifactId>sentry-spring-boot-4-starter</artifactId>
+            <version>${sentry.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.sentry</groupId>
+            <artifactId>sentry-logback</artifactId>
+            <version>${sentry.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc</artifactId>
