@@ -138,6 +138,32 @@ class OrderControllerTest {
     }
 
     @Test
+    void routingDeliversPrescriptionNoticesAndKeepsTheExistingInboxEntry() throws Exception {
+        when(jobs.cronAuthorised("secret")).thenReturn(true);
+        db.expect(once(), requestTo(RPC + "claim_order_timeouts"))
+                .andRespond(withSuccess("{\"pushes\":[]}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(RPC + "prescription_purchase_claim_pushes"))
+                .andRespond(withSuccess("""
+                        [{"id":"notice","leaseId":"lease","tokens":["token1","token2"],
+                          "type":"PRESCRIPTION_PURCHASE_NEW","prescriptionId":"rx1",
+                          "title":"Có toa thuốc cần tư vấn","body":"Mở hàng đợi",
+                          "recipientId":"pharmacist"}]
+                        """, MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(RPC + "prescription_purchase_ack_push"))
+                .andExpect(jsonPath("$.p_notification").value("notice"))
+                .andExpect(jsonPath("$.p_lease").value("lease"))
+                .andRespond(withSuccess("null", MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/jobs/orders/routing").header("X-Cron-Secret", "secret"))
+                .andExpect(status().isOk());
+        db.verify();
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm, times(2)).send(sent.capture(), eq(false));
+        assertEquals("PRESCRIPTION_PURCHASE_NEW", sent.getValue().data().get("type"));
+        assertEquals("rx1", sent.getValue().data().get("prescriptionId"));
+    }
+
+    @Test
     void aPushReachesEveryDeviceButLandsInTheInboxOnce() throws Exception {
         db.expect(once(), requestTo(RPC + "order_accept"))
                 .andRespond(withSuccess("{\"id\":\"" + ORDER + "\",\"status\":\"ACCEPTED\",\"pushes\":[{\"tokens\":[\"t1\",\"t2\"],"
