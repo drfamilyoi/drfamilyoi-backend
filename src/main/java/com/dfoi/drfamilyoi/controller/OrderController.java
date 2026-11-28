@@ -35,10 +35,16 @@ public class OrderController {
         return orders.create(jwt.getSubject(), body);
     }
 
+    /**
+     * DFOI-472 (migration 144): {@code status} = comma-separated statuses (+ {@code GONE} for a pharmacist),
+     * {@code limit} 1–100, {@code before} = {@code next} of the previous page. Returns {@code {items, next}}.
+     */
     @GetMapping("/api/v1/orders")
     public JsonNode list(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue = "USER") String role,
-                         @RequestParam(required = false) String status) {
-        return orders.list(jwt.getSubject(), role, status);
+                         @RequestParam(required = false) String status,
+                         @RequestParam(required = false) Integer limit,
+                         @RequestParam(required = false) String before) {
+        return orders.list(jwt.getSubject(), role, status, limit, before);
     }
 
     @GetMapping("/api/v1/orders/{id}")
