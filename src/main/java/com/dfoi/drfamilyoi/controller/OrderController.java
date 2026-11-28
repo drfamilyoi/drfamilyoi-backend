@@ -36,7 +36,7 @@ public class OrderController {
     }
 
     /**
-     * DFOI-472 (migration 144): {@code status} = comma-separated statuses (+ {@code GONE} for a pharmacist),
+     * DFOI-472 (migration 155): {@code status} = comma-separated statuses (+ {@code GONE} for a pharmacist),
      * {@code limit} 1–100, {@code before} = {@code next} of the previous page. Returns {@code {items, next}}.
      */
     @GetMapping("/api/v1/orders")
