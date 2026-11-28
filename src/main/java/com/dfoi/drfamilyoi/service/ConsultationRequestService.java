@@ -25,6 +25,7 @@ public class ConsultationRequestService {
     private final ObjectMapper json;
     /** Directory pages per viewer, 30 s: on_duty is toggled straight in Supabase, so only the TTL bounds staleness. */
     static final java.time.Duration DIRECTORY_TTL = java.time.Duration.ofSeconds(30);
+    static final String DIRECTORY_GENERATION = "dir:generation";
     private JsonCache cache = JsonCache.OFF;
     @Autowired(required = false) void setCache(JsonCache cache) { this.cache = cache; }
     public ConsultationRequestService(ConsultationRepository repository, ConsultationNotificationService notifications,
@@ -34,7 +35,7 @@ public class ConsultationRequestService {
     public Directory directory(Jwt jwt, int limit, String afterId) {
         UUID actor = actor(jwt);
         Map<String, Object> args = page(limit, afterId);
-        JsonNode data = cache.get(JsonCache.key("dir", "directory", actor, limit, afterId), DIRECTORY_TTL,
+        JsonNode data = cache.get(JsonCache.key("dir", "directory", cache.generation(DIRECTORY_GENERATION), actor, limit, afterId), DIRECTORY_TTL,
                 () -> priced(call("directory", actor, args)));
         return convert(data, Directory.class);
     }
@@ -48,7 +49,7 @@ public class ConsultationRequestService {
             args.put("cursor", cursor);
         }
         UUID actor = actor(jwt);
-        JsonNode data = cache.get(JsonCache.key("dir", "ranked", actor, limit, cursor), DIRECTORY_TTL,
+        JsonNode data = cache.get(JsonCache.key("dir", "ranked", cache.generation(DIRECTORY_GENERATION), actor, limit, cursor), DIRECTORY_TTL,
                 () -> priced(call("ranked_directory", actor, args)));
         return convert(data, RankedDirectory.class);
     }

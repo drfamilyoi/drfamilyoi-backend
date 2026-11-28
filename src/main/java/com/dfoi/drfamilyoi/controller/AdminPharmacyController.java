@@ -1,0 +1,109 @@
+package com.dfoi.drfamilyoi.controller;
+
+import com.dfoi.drfamilyoi.exception.HttpError;
+import com.dfoi.drfamilyoi.service.AdminPharmacyService;
+import com.dfoi.drfamilyoi.service.PharmacistService;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+import tools.jackson.databind.JsonNode;
+
+import java.time.LocalDate;
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/admin")
+public class AdminPharmacyController {
+    private final AdminPharmacyService service;
+    private final PharmacistService pharmacists;
+
+    public AdminPharmacyController(AdminPharmacyService service, PharmacistService pharmacists) {
+        this.service = service;
+        this.pharmacists = pharmacists;
+    }
+
+    @GetMapping("/pharmacies")
+    public AdminPharmacyService.Page pharmacies(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam(required = false) Boolean active, @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        admin(jwt);
+        return service.pharmacies(active, page, size);
+    }
+
+    @GetMapping("/pharmacies/summary")
+    public JsonNode pharmacySummary(@AuthenticationPrincipal Jwt jwt) {
+        admin(jwt);
+        return service.pharmacySummary();
+    }
+
+    @GetMapping("/pharmacies/{id}")
+    public JsonNode pharmacy(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        admin(jwt);
+        return service.pharmacy(id);
+    }
+
+    @PutMapping(path = "/pharmacies/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public JsonNode update(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id, @RequestParam(required = false) String name,
+            @RequestParam(required = false) String address, @RequestParam(required = false) String phone, @RequestParam(required = false) String gppNumber,
+            @RequestParam(required = false) MultipartFile logo) {
+        admin(jwt);
+        return service.update(id, name, address, phone, gppNumber, logo);
+    }
+
+    @PatchMapping("/pharmacies/{id}/deactivate")
+    public JsonNode deactivate(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        admin(jwt);
+        return service.deactivate(id);
+    }
+
+    @PutMapping("/pharmacists/{id}/pharmacy")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void move(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id, @RequestBody PharmacyMove body) {
+        admin(jwt);
+        if (body.pharmacyId() == null) throw HttpError.badRequest("Cần chọn nhà thuốc đích");
+        service.move(id, body.pharmacyId());
+    }
+
+    @GetMapping("/orders")
+    public AdminPharmacyService.Page orders(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String status,
+            @RequestParam(required = false) UUID pharmacyId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        admin(jwt);
+        return service.orders(status, pharmacyId, from, to, page, size);
+    }
+
+    @GetMapping("/orders/summary")
+    public JsonNode orderSummary(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) UUID pharmacyId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        admin(jwt);
+        return service.orderSummary(pharmacyId, from, to);
+    }
+
+    @GetMapping("/orders/{id}")
+    public JsonNode order(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        admin(jwt);
+        return service.order(id);
+    }
+
+    private void admin(Jwt jwt) {
+        if (jwt == null) throw new HttpError(HttpStatus.UNAUTHORIZED, "Unauthorized");
+        if (!pharmacists.isAdmin(jwt.getSubject())) throw new HttpError(HttpStatus.FORBIDDEN, "Admin role only");
+    }
+
+    public record PharmacyMove(UUID pharmacyId) { }
+}
