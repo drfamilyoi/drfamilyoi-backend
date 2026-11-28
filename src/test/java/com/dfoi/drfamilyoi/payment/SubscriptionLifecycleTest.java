@@ -80,36 +80,79 @@ class SubscriptionLifecycleTest {
         db.verify();
     }
 
-    @Test
-    void previewIsADryRunAndNeverReturnsTokensOrOtherPeoplesBookings() {
+    private static final String END = "2026-11-01T02:00:00Z";
+
+    private static String renewalImpact(String subscriptions) {
+        return """
+                {"subscriptions":%s,"endsAt":"%s","changed":true,"lockedMembers":[],"frozenGroups":[],
+                 "bookings":[],"token":"tok-u"}
+                """.formatted(subscriptions, END);
+    }
+
+    private void expectCancel(String reason, String response) {
         db.expect(requestTo(RPC + "cancel_subscription"))
-                .andExpect(content().json("{\"p_user\":\"U\",\"p_reason\":null,\"p_dry_run\":true}"))
-                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gold Health\"}],\"lockedMembers\":[\"An\"],"
-                        + "\"frozenGroups\":[\"Nhà Quận 3\"],\"bookings\":[" + BOOKING + "],\"token\":\"tok-u\"}",
-                        MediaType.APPLICATION_JSON));
+                .andExpect(content().json("""
+                        {"p_user":"U","p_reason":null,"p_dry_run":true}
+                        """))
+                .andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(RPC + "cancel_subscription"))
+                .andExpect(content().json("""
+                        {"p_user":"U","p_reason":%s,"p_dry_run":false}
+                        """.formatted(reason)))
+                .andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void previewReturnsThePaidThroughDateAndNeverReturnsTokens() {
+        db.expect(requestTo(RPC + "cancel_subscription"))
+                .andExpect(content().json("""
+                        {"p_user":"U","p_reason":null,"p_dry_run":true}
+                        """))
+                .andRespond(withSuccess(renewalImpact("[{\"packageName\":\"Gold Health\"}]"), MediaType.APPLICATION_JSON));
         Map<String, Object> out = lifecycle.preview("U");
-        assertEquals(Map.of("packages", List.of("Gold Health"), "lockedMembers", List.of("An"),
-                "frozenGroups", List.of("Nhà Quận 3"), "bookingsCancelled", 1), out);
+        assertEquals(Map.of("packages", List.of("Gold Health"), "endsAt", END, "lockedMembers", List.of(),
+                "frozenGroups", List.of(), "bookingsCancelled", 0), out);
         assertFalse(out.toString().contains("tok-"));
         verify(fcm, never()).send(any());
     }
 
     @Test
-    void cancelPushesTheUserAndTheBookingsThenReturnsTheImpact() {
-        db.expect(requestTo(RPC + "cancel_subscription"))
-                .andExpect(content().json("{\"p_user\":\"U\",\"p_reason\":\"đổi ý\",\"p_dry_run\":false}"))
-                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gold Health\"}],\"lockedMembers\":[],"
-                        + "\"frozenGroups\":[],\"bookings\":[" + BOOKING + "],\"token\":\"tok-u\"}", MediaType.APPLICATION_JSON));
-        assertEquals(1, lifecycle.cancel("U", "đổi ý").get("bookingsCancelled"));
+    void cancellationKeepsThePaidPeriodAndOnlyNotifiesTheSubscriber() {
+        expectCancel("\"đổi ý\"", renewalImpact("[{\"packageName\":\"Gold Health\"}]"));
+        Map<String, Object> out = lifecycle.cancel("U", "đổi ý");
+        assertEquals(END, out.get("endsAt"));
+        assertEquals(0, out.get("bookingsCancelled"));
         ArgumentCaptor<Notification> n = ArgumentCaptor.forClass(Notification.class);
-        verify(fcm, times(3)).send(n.capture());
-        assertEquals("Đã huỷ gói Gold Health", n.getAllValues().get(0).title());
-        assertEquals("tok-p", n.getAllValues().get(1).token());
-        assertEquals("bookings", n.getAllValues().get(1).channel());
-        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1", "role", "PATIENT"), n.getAllValues().get(1).data());
-        assertEquals("tok-ph", n.getAllValues().get(2).token());
-        assertEquals(Map.of("type", "BOOKING_CANCELLED", "bookingId", "B1", "role", "PHARMACIST"), n.getAllValues().get(2).data());
-        assertEquals(Map.of("type", "SUBSCRIPTION_CANCELLED"), n.getAllValues().get(0).data());
+        verify(fcm).send(n.capture());
+        assertEquals("tok-u", n.getValue().token());
+        assertEquals("Đã dừng gia hạn gói Gold Health", n.getValue().title());
+        assertEquals("Quyền lợi của gói có hiệu lực đến 09:00 01/11.", n.getValue().body());
+        assertEquals(Map.of("type", "SUBSCRIPTION_CANCELLED"), n.getValue().data());
+        db.verify();
+    }
+
+    @Test
+    void cancellationWithTheOldMigrationRunsPreviewOnly() {
+        db.expect(requestTo(RPC + "cancel_subscription"))
+                .andExpect(content().json("""
+                        {"p_user":"U","p_reason":null,"p_dry_run":true}
+                        """))
+                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gold Health\"}]}",
+                        MediaType.APPLICATION_JSON));
+        HttpError error = assertThrows(HttpError.class, () -> lifecycle.cancel("U", null));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatus());
+        verify(fcm, never()).send(any());
+        db.verify();
+    }
+
+    @Test
+    void repeatedCancellationDoesNotSendAnotherPush() {
+        expectCancel("null", renewalImpact("""
+                [{"packageName":"Gold Health"}]
+                """).replace("\"changed\":true", "\"changed\":false"));
+        assertEquals(END, lifecycle.cancel("U", null).get("endsAt"));
+        verify(fcm, never()).send(any());
+        db.verify();
     }
 
     @Test
@@ -130,26 +173,25 @@ class SubscriptionLifecycleTest {
     }
 
     @Test
-    void aFailingPushAfterTheCancelCommittedStillReturnsTheImpact() {
+    void aFailingPushAfterCancellationStillReturnsThePaidThroughDate() {
         when(fcm.send(any())).thenThrow(new RuntimeException("fcm down"));
-        db.expect(requestTo(RPC + "cancel_subscription"))
-                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gold Health\"}],\"lockedMembers\":[],"
-                        + "\"frozenGroups\":[],\"bookings\":[" + BOOKING + "],\"token\":\"tok-u\"}", MediaType.APPLICATION_JSON));
+        expectCancel("null", renewalImpact("""
+                [{"packageName":"Gold Health"}]
+                """));
         Map<String, Object> out = lifecycle.cancel("U", null);
         assertEquals(List.of("Gold Health"), out.get("packages"));
-        assertEquals(1, out.get("bookingsCancelled"));
+        assertEquals(END, out.get("endsAt"));
     }
 
     @Test
     void cancelTitleJoinsDistinctPackageNames() {
-        db.expect(requestTo(RPC + "cancel_subscription"))
-                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gia đình\"},{\"packageName\":\"Gold Health\"},"
-                        + "{\"packageName\":\"Gold Health\"}],\"lockedMembers\":[],\"frozenGroups\":[],\"bookings\":[],"
-                        + "\"token\":\"tok-u\"}", MediaType.APPLICATION_JSON));
+        expectCancel("null", renewalImpact("""
+                [{"packageName":"Gia đình"},{"packageName":"Gold Health"},{"packageName":"Gold Health"}]
+                """));
         lifecycle.cancel("U", null);
         ArgumentCaptor<Notification> n = ArgumentCaptor.forClass(Notification.class);
         verify(fcm).send(n.capture());
-        assertEquals("Đã huỷ gói Gia đình, Gold Health", n.getValue().title());
+        assertEquals("Đã dừng gia hạn gói Gia đình, Gold Health", n.getValue().title());
     }
 
     @Test

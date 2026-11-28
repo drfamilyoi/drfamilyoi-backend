@@ -736,15 +736,26 @@ class PaymentControllerTest {
 
     @Test
     void cancelSendsTheReasonAsTyped() throws Exception {
+        String response = """
+                {"subscriptions":[{"packageName":"Gold Health"}],"endsAt":"2026-11-01T02:00:00Z",
+                 "changed":true,"lockedMembers":[],"frozenGroups":[],"bookings":[],"token":null}
+                """;
         db.expect(once(), requestTo(DB + "/rpc/cancel_subscription"))
-                .andExpect(MockRestRequestMatchers.content().json(
-                        "{\"p_user\":\"" + USER + "\",\"p_reason\":\"Đổi ý\",\"p_dry_run\":false}"))
-                .andRespond(withSuccess("{\"subscriptions\":[{\"packageName\":\"Gold Health\"}],\"lockedMembers\":[],"
-                        + "\"frozenGroups\":[],\"bookings\":[],\"token\":null}", MediaType.APPLICATION_JSON));
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_user").value(USER))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_dry_run").value(true))
+                .andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(DB + "/rpc/cancel_subscription"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_user").value(USER))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_reason").value("Đổi ý"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_dry_run").value(false))
+                .andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
         mvc.perform(post("/subscriptions/cancel").header("Authorization", signedIn())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Đổi ý\"}"))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"reason":"Đổi ý"}
+                                """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.packages[0]").value("Gold Health"));
+                .andExpect(jsonPath("$.packages[0]").value("Gold Health"))
+                .andExpect(jsonPath("$.endsAt").value("2026-11-01T02:00:00Z"));
         db.verify();
     }
 
