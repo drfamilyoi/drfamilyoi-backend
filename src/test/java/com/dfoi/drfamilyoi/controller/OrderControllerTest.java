@@ -132,6 +132,31 @@ class OrderControllerTest {
     }
 
     @Test
+    void listPassesPageOnlyWhenGiven() throws Exception {
+        db.expect(once(), requestTo(RPC + "order_list"))
+                .andExpect(jsonPath("$.p_limit").doesNotExist())
+                .andExpect(jsonPath("$.p_before").doesNotExist())
+                .andRespond(withSuccess("{\"items\":[]}", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(RPC + "order_list"))
+                .andExpect(jsonPath("$.p_status").value("CANCELLED,CANNOT_FULFIL,GONE"))
+                .andExpect(jsonPath("$.p_limit").value(20))
+                .andExpect(jsonPath("$.p_before").value("2026-11-28T03:00:00.123456+00:00"))
+                .andRespond(withSuccess("{\"items\":[],\"next\":null}", MediaType.APPLICATION_JSON));
+        mvc.perform(get(BASE).header("Authorization", as(USER))).andExpect(status().isOk());
+        mvc.perform(get(BASE).param("role", "PHARMACIST").param("status", "CANCELLED,CANNOT_FULFIL,GONE")
+                        .param("limit", "20").param("before", "2026-11-28T03:00:00.123456+00:00")
+                        .header("Authorization", as(PH)))
+                .andExpect(status().isOk());
+        db.verify();
+    }
+
+    @Test
+    void listRejectsABadCursor() throws Exception {
+        mvc.perform(get(BASE).param("before", "yesterday").header("Authorization", as(USER)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void theRoutingJobNeedsTheCronSecret() throws Exception {
         when(jobs.cronAuthorised(any())).thenReturn(false);
         mvc.perform(post("/jobs/orders/routing")).andExpect(status().isUnauthorized());

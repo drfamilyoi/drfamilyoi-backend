@@ -1,6 +1,7 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
+import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
@@ -10,6 +11,8 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -42,8 +45,19 @@ public class OrderService {
         return send(rpc.call("order_create", args("p_actor", actor, "p_args", body == null ? Map.of() : body)));
     }
 
-    public JsonNode list(String actor, String role, String status) {
-        return rpc.call("order_list", args("p_actor", actor, "p_role", role, "p_status", status));
+    public JsonNode list(String actor, String role, String status, Integer limit, String before) {
+        Map<String, Object> a = args("p_actor", actor, "p_role", role, "p_status", status);
+        // Only sent when given: the 3-argument call still matches order_list before migration 155.
+        if (limit != null) a.put("p_limit", limit);
+        if (before != null) {
+            try {
+                OffsetDateTime.parse(before);
+            } catch (DateTimeParseException e) {
+                throw HttpError.badRequest("invalid before");
+            }
+            a.put("p_before", before);
+        }
+        return rpc.call("order_list", a);
     }
 
     public JsonNode detail(String actor, String id) {
