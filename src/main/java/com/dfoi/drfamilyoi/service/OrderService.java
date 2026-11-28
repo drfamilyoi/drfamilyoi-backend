@@ -88,7 +88,38 @@ public class OrderService {
 
     /** {@code POST /jobs/orders/routing}, every minute: orders nobody accepted within N minutes move on. */
     public JsonNode timeouts() {
-        return send(rpc.call("claim_order_timeouts", args()));
+        JsonNode result = send(rpc.call("claim_order_timeouts", args()));
+        deliverPrescriptionNotices();
+        return result;
+    }
+
+    private void deliverPrescriptionNotices() {
+        try {
+            JsonNode batch = rpc.call("prescription_purchase_claim_pushes", args());
+            for (JsonNode notice : batch) {
+                try {
+                    Map<String, String> data = Map.of(
+                            "type", notice.path("type").asString(),
+                            "prescriptionId", notice.path("prescriptionId").asString(),
+                            "recipientId", notice.path("recipientId").asString(),
+                            "role", "PHARMACIST");
+                    for (JsonNode device : notice.path("tokens")) {
+                        String token = device.asString("");
+                        if (token.isBlank()) continue;
+                        // The submission trigger already wrote the inbox entry.
+                        fcm.send(new Notification(token, notice.path("title").asString(),
+                                notice.path("body").asString(), data, CHANNEL), false);
+                    }
+                    rpc.call("prescription_purchase_ack_push",
+                            args("p_notification", notice.path("id").asString(),
+                                    "p_lease", notice.path("leaseId").asString()));
+                } catch (RuntimeException failure) {
+                    log.warn("Prescription notification deferred: {}", failure.getClass().getSimpleName());
+                }
+            }
+        } catch (RuntimeException failure) {
+            log.warn("Prescription notification queue unavailable: {}", failure.getClass().getSimpleName());
+        }
     }
 
     JsonNode send(JsonNode r) {
