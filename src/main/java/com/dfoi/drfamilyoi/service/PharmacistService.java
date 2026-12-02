@@ -516,7 +516,7 @@ public class PharmacistService {
             throw HttpError.badRequest("approve must be true or false");
         }
 
-        if (approve && Boolean.TRUE.equals(body.acknowledged())) acknowledgePrecheck(applicationId, adminId);
+        boolean confirmed = approve && Boolean.TRUE.equals(body.acknowledged());
 
         // Map.of() refuses null values, and p_notes is nullable.
         Map<String, Object> args = new HashMap<>();
@@ -524,12 +524,14 @@ public class PharmacistService {
         // The reviewer is the verified token holder. The SQL function checks
         // their ADMIN role; this endpoint never takes an admin id from the body.
         args.put("p_admin", adminId);
-        args.put("p_approve", approve);
+        if (!confirmed) args.put("p_approve", approve);
         args.put("p_notes", body.notes());
 
         try {
             JsonNode status = supabase.asAdmin().post()
-                    .uri("/rest/v1/rpc/review_pharmacist_application")
+                    .uri(confirmed
+                            ? "/rest/v1/rpc/confirm_pharmacist_application_approval"
+                            : "/rest/v1/rpc/review_pharmacist_application")
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(args)
                     .retrieve().body(JsonNode.class);
@@ -542,21 +544,6 @@ public class PharmacistService {
             }
             throw new HttpError(status, e.getMessage());
         }
-    }
-
-    /**
-     * DFOI-336: the approval gate (118) accepts NEEDS_REVIEW once an Admin is on record as having looked. A new
-     * pre-check result clears it again (118's guard), so a stamp left by a review that then failed cannot leak.
-     */
-    private void acknowledgePrecheck(String applicationId, String adminId) {
-        supabase.asAdmin().patch()
-                .uri(u -> u.path("/rest/v1/pharmacist_applications")
-                        .queryParam("id", "eq." + applicationId)
-                        .queryParam("precheck_status", "eq.NEEDS_REVIEW")
-                        .build())
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("precheck_acknowledged_by", adminId))
-                .retrieve().toBodilessEntity();
     }
 
     public List<Map<String, Object>> getApplications(String status){

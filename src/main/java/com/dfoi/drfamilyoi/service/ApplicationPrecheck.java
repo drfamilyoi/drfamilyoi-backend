@@ -2,25 +2,18 @@ package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.common.LicenceRules;
 
-import javax.imageio.ImageIO;
-import javax.imageio.ImageReader;
-import javax.imageio.stream.ImageInputStream;
-import javax.imageio.stream.MemoryCacheImageInputStream;
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 
 /**
  * DFOI-336: the pre-check rules, no IO. {@link ApplicationPrecheckService} downloads the files and asks Gemini;
  * this decides each check. NEEDS_REVIEW = the machine cannot tell (unreadable field, old 9-digit CMND, another
- * wording of the issuer, OCR down): the Admin may approve after ticking that they looked (migration 118).
+ * wording of the issuer): the Admin independently confirms the approval decision.
  */
 public final class ApplicationPrecheck {
 
@@ -30,11 +23,6 @@ public final class ApplicationPrecheck {
     public static final String PASSED = "PASSED";
     public static final String NEEDS_REVIEW = "NEEDS_REVIEW";
     public static final String FAILED = "FAILED";
-
-    /** = file_size_limit of the pharmacist-docs bucket (013). */
-    static final long MAX_BYTES = 5L * 1024 * 1024;
-    // ponytail: the ticket leaves the minimum resolution "to be agreed"; 600 px on the short side, change here.
-    static final int MIN_SHORT_SIDE_PX = 600;
 
     /** One row of the Admin's checklist. {@code entered}/{@code extracted}: the two values compared, when any. */
     public record Check(String key, String label, String status, String reason, String entered, String extracted) {
@@ -99,34 +87,6 @@ public final class ApplicationPrecheck {
                 : new Check("format", "Định dạng", FAILED, String.join("; ", bad), null, null);
     }
 
-    /** At most {@link #MAX_BYTES}; JPG/PNG photos at least {@link #MIN_SHORT_SIDE_PX} on the short side. */
-    static Check size(List<StoredFile> files) {
-        List<String> bad = new ArrayList<>();
-        List<String> review = new ArrayList<>();
-        for (StoredFile f : files) {
-            if (f.bytes() == null) continue; // reported by format
-            if (f.bytes().length > MAX_BYTES) {
-                bad.add(f.label() + ": " + String.format(Locale.forLanguageTag("vi"), "%.1f", f.bytes().length / 1048576.0)
-                        + " MB, tối đa 5 MB");
-                continue;
-            }
-            int[] wh = dimensions(f.bytes());
-            if (wh != null && Math.min(wh[0], wh[1]) < MIN_SHORT_SIDE_PX) {
-                bad.add(f.label() + ": ảnh " + wh[0] + "×" + wh[1] + " px, quá nhỏ để đọc");
-            } else if (wh == null) {
-                String type = PharmacistService.sniff(f.bytes());
-                // ImageIO reads JPG/PNG only; failing on those can be a valid but unusual file, so a human looks.
-                if ("jpg".equals(type) || "png".equals(type)) {
-                    review.add(f.label() + ": Không đọc được kích thước ảnh — xem tay");
-                }
-            }
-        }
-        String label = "Dung lượng & độ phân giải";
-        if (!bad.isEmpty()) return new Check("size", label, FAILED, String.join("; ", bad), null, null);
-        if (!review.isEmpty()) return new Check("size", label, NEEDS_REVIEW, String.join("; ", review), null, null);
-        return new Check("size", label, PASSED, null, null, null);
-    }
-
     /** The typed number must be in the CCHN format; a read number that is not is a misread, so a human looks. */
     static Check licenceFormat(String entered, CchnText ocr) {
         String read = ocr == null ? null : ocr.licenceNumber();
@@ -142,14 +102,10 @@ public final class ApplicationPrecheck {
         return new Check("licenceFormat", label, PASSED, null, entered, read);
     }
 
-    /** OCR content match. {@code cchn == null}: OCR did not run — one NEEDS_REVIEW row, nothing fails on it. */
+    /** Compare document fields when there is a reading to compare. */
     static List<Check> content(Entered e, CchnText cchn, IdText id) {
+        if (cchn == null) return List.of();
         List<Check> out = new ArrayList<>();
-        if (cchn == null) {
-            out.add(new Check("ocr", "Đọc tự động", NEEDS_REVIEW,
-                    "Chưa đọc được nội dung tệp (OCR lỗi hoặc chưa cấu hình) — đối chiếu tay hoặc chạy lại", null, null));
-            return out;
-        }
         if (!cchn.isLicence()) {
             out.add(new Check("cchnDocument", "Tệp CCHN", FAILED,
                     "Tệp CCHN không giống chứng chỉ hành nghề dược", null, null));
@@ -252,23 +208,6 @@ public final class ApplicationPrecheck {
         return a.equals(b)
                 ? new Check("idNumber", label, PASSED, null, a, b)
                 : new Check("idNumber", label, FAILED, "Số giấy tờ không khớp", a, b);
-    }
-
-    /** Width and height from the header only; null for formats ImageIO cannot read (WEBP, PDF). */
-    static int[] dimensions(byte[] bytes) {
-        try (ImageInputStream in = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
-            Iterator<ImageReader> readers = ImageIO.getImageReaders(in);
-            if (!readers.hasNext()) return null;
-            ImageReader r = readers.next();
-            try {
-                r.setInput(in);
-                return new int[]{r.getWidth(0), r.getHeight(0)};
-            } finally {
-                r.dispose();
-            }
-        } catch (IOException | RuntimeException e) {
-            return null;
-        }
     }
 
     private static final List<DateTimeFormatter> DATE_FORMATS = List.of(

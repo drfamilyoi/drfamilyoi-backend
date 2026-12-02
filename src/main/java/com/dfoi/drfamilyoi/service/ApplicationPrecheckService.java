@@ -168,7 +168,6 @@ public class ApplicationPrecheckService {
         List<Check> checks = new ArrayList<>();
         checks.add(ApplicationPrecheck.count(certificatePath, idPaths, portraitPath));
         checks.add(ApplicationPrecheck.format(files));
-        checks.add(ApplicationPrecheck.size(files));
         checks.add(ApplicationPrecheck.licenceFormat(entered.licenceNumber(), cchn));
         checks.addAll(ApplicationPrecheck.content(entered, cchn, id));
 

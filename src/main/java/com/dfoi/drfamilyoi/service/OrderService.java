@@ -112,15 +112,16 @@ public class OrderService {
             JsonNode batch = rpc.call("prescription_purchase_claim_pushes", args());
             for (JsonNode notice : batch) {
                 try {
+                    String type = notice.path("type").asString();
                     Map<String, String> data = Map.of(
-                            "type", notice.path("type").asString(),
+                            "type", type,
                             "prescriptionId", notice.path("prescriptionId").asString(),
                             "recipientId", notice.path("recipientId").asString(),
-                            "role", "PHARMACIST");
+                            "role", "PRESCRIPTION_PURCHASE_REVIEWED".equals(type) ? "PATIENT" : "PHARMACIST");
                     for (JsonNode device : notice.path("tokens")) {
                         String token = device.asString("");
                         if (token.isBlank()) continue;
-                        // The submission trigger already wrote the inbox entry.
+                        // The transaction that enqueued this push also wrote the inbox entry.
                         fcm.send(new Notification(token, notice.path("title").asString(),
                                 notice.path("body").asString(), data, CHANNEL), false);
                     }

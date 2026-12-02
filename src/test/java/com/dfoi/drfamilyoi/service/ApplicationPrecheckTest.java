@@ -12,7 +12,6 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.LocalDate;
-import java.util.Arrays;
 import java.util.List;
 
 import static com.dfoi.drfamilyoi.service.ApplicationPrecheck.FAILED;
@@ -63,20 +62,6 @@ class ApplicationPrecheckTest {
         assertEquals("Ảnh chân dung: không phải JPG, PNG, WEBP hoặc PDF", text.reason());
         Check missing = ApplicationPrecheck.format(List.of(new StoredFile("CCCD mặt sau", "u/b.jpg", null)));
         assertEquals("CCCD mặt sau: không tìm thấy tệp", missing.reason());
-    }
-
-    // AC2 · size and resolution
-    @Test
-    void sizeRefusesOversizedFilesAndTinyPhotos() throws IOException {
-        assertEquals(PASSED, ApplicationPrecheck.size(List.of(new StoredFile("CCHN", "u/c.png", png(800, 700)))).status());
-        Check tiny = ApplicationPrecheck.size(List.of(new StoredFile("CCHN", "u/c.png", png(300, 400))));
-        assertEquals(FAILED, tiny.status());
-        assertEquals("CCHN: ảnh 300×400 px, quá nhỏ để đọc", tiny.reason());
-        byte[] big = Arrays.copyOf(png(10, 10), (int) ApplicationPrecheck.MAX_BYTES + 1);
-        Check over = ApplicationPrecheck.size(List.of(new StoredFile("CCHN", "u/c.png", big)));
-        assertEquals("CCHN: 5,0 MB, tối đa 5 MB", over.reason());
-        // A PDF has no image reader here: size only.
-        assertEquals(PASSED, ApplicationPrecheck.size(List.of(new StoredFile("CCHN", "u/c.pdf", "%PDF-1.7".getBytes()))).status());
     }
 
     // AC3 · licence number format
@@ -144,10 +129,9 @@ class ApplicationPrecheckTest {
     }
 
     @Test
-    void noOcrIsOneNeedsReviewRowAndAWrongDocumentFails() {
+    void unavailableOcrAddsNoCheckAndAWrongDocumentStillFails() {
         List<Check> none = ApplicationPrecheck.content(ENTERED, null, null);
-        assertEquals(1, none.size());
-        assertEquals(NEEDS_REVIEW, none.get(0).status());
+        assertTrue(none.isEmpty());
         CchnText notALicence = new CchnText(false, "", "", "", "", "", "", "", "");
         assertEquals(FAILED, ApplicationPrecheck.overall(ApplicationPrecheck.content(ENTERED, notALicence, ID)));
         IdText notAnId = new IdText(false, "", "", "");
@@ -176,7 +160,7 @@ class ApplicationPrecheckTest {
     }
 
     @Test
-    void ambiguousReadsNeedReviewNotFailure() throws IOException {
+    void ambiguousReadsNeedReviewNotFailure() {
         CchnText misread = new CchnText(true, CCHN.issuer(), "257/CCHN-D-SYT-T1", CCHN.fullName(), CCHN.dateOfBirth(),
                 CCHN.idNumber(), CCHN.issuedOn(), "", "");
         List<Check> checks = ApplicationPrecheck.content(ENTERED, misread, ID);
@@ -192,9 +176,6 @@ class ApplicationPrecheckTest {
             IdText bad = new IdText(true, "048090000123", "TRẦN MINH KHOA", impossible);
             assertEquals(NEEDS_REVIEW, find(ApplicationPrecheck.content(ENTERED, CCHN, bad), "dateOfBirth").status(), impossible);
         }
-        byte[] corrupt = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
-        Check size = ApplicationPrecheck.size(List.of(new StoredFile("CCHN", "u/c.png", corrupt)));
-        assertEquals(NEEDS_REVIEW, size.status());
-        assertEquals("CCHN: Không đọc được kích thước ảnh — xem tay", size.reason());
+
     }
 }

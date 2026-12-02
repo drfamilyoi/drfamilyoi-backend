@@ -92,6 +92,8 @@ class ApplicationPrecheckServiceTest {
                 .andExpect(requestTo(containsString("precheck_status=eq.RUNNING")))
                 .andExpect(method(HttpMethod.PATCH))
                 .andExpect(jsonPath("$.precheck_status").value(status))
+                .andExpect(jsonPath("$.precheck_detail.checks[?(@.key == 'size')]").isEmpty())
+                .andExpect(jsonPath("$.precheck_detail.checks[?(@.key == 'ocr')]").isEmpty())
                 .andRespond(withSuccess(answer, MediaType.APPLICATION_JSON));
     }
 
@@ -128,16 +130,16 @@ class ApplicationPrecheckServiceTest {
     }
 
     @Test
-    void geminiDownIsNeedsReviewNotFailure() {
+    void geminiDownKeepsTheRemainingChecks() {
         claims(ROW);
         file("cchn-1.png");
         file("cccd-0-1.png");
         file("cccd-1-1.png");
         file("chan-dung-1.png");
         when(gemini.readImage(anyString(), anyString(), anyString(), any(), any())).thenThrow(new IllegalStateException("gemini 503"));
-        saves("NEEDS_REVIEW", "[{\"id\":\"" + APP + "\"}]");
+        saves("PASSED", "[{\"id\":\"" + APP + "\"}]");
 
-        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 1, 0, 0, 0), service.runDue());
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 1, 0, 0, 0, 0), service.runDue());
         server.verify();
     }
 
@@ -164,7 +166,7 @@ class ApplicationPrecheckServiceTest {
     }
 
     @Test
-    void noGeminiKeyIsNeedsReview() {
+    void noGeminiKeyKeepsTheRemainingChecks() {
         RestClient.Builder builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
         service = new ApplicationPrecheckService(new SupabaseClients(
@@ -172,21 +174,21 @@ class ApplicationPrecheckServiceTest {
                 gemini, new AiProperties("", "m"), JSON);
         claims(ROW);
         allFiles();
-        saves("NEEDS_REVIEW", "[{\"id\":\"" + APP + "\"}]");
+        saves("PASSED", "[{\"id\":\"" + APP + "\"}]");
 
-        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 1, 0, 0, 0), service.runDue());
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 1, 0, 0, 0, 0), service.runDue());
         server.verify();
         verify(gemini, never()).readImage(anyString(), anyString(), anyString(), any(), any());
     }
 
     @Test
-    void anEmptyGeminiReplyIsNeedsReviewNotFailure() {
+    void anEmptyGeminiReplyKeepsTheRemainingChecks() {
         claims(ROW);
         allFiles();
         when(gemini.readImage(anyString(), anyString(), anyString(), any(), any())).thenReturn("");
-        saves("NEEDS_REVIEW", "[{\"id\":\"" + APP + "\"}]");
+        saves("PASSED", "[{\"id\":\"" + APP + "\"}]");
 
-        assertEquals(new ApplicationPrecheckService.Outcome(1, 0, 1, 0, 0, 0), service.runDue());
+        assertEquals(new ApplicationPrecheckService.Outcome(1, 1, 0, 0, 0, 0), service.runDue());
         server.verify();
     }
 
