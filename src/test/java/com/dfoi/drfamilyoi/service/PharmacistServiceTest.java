@@ -139,4 +139,18 @@ class PharmacistServiceTest {
         // Anything the function did not raise on purpose is our problem, not theirs.
         assertEquals(HttpStatus.BAD_GATEWAY, PharmacistService.classifyReviewError("deadlock detected"));
     }
+
+    @Test
+    void approvedPortraitGoesToTheAppsAvatarKey() {
+        assertEquals("png", PharmacistService.avatarExt("u1/chan-dung-abc.PNG"));
+        assertEquals("jpeg", PharmacistService.avatarExt("u1/chan-dung-abc.jpeg"));
+        assertEquals("jpg", PharmacistService.avatarExt("u1/chan-dung-abc.heic"));
+        assertEquals("jpg", PharmacistService.avatarExt("u1/chan-dung"));
+        assertEquals("https://x.supabase.co/storage/v1/object/public/avatars/u1/avatar.jpg?v=7",
+                PharmacistService.avatarUrl("https://x.supabase.co/", "u1", "avatar.jpg", 7));
+        // The catch-up leaves a photo in our bucket alone; no photo or a Google photo is replaced.
+        assertFalse(PharmacistService.uploadedAvatar(null));
+        assertFalse(PharmacistService.uploadedAvatar("https://lh3.googleusercontent.com/a/ACg8oc=s96-c"));
+        assertTrue(PharmacistService.uploadedAvatar(PharmacistService.avatarUrl("https://x.supabase.co", "u1", "avatar.png", 1)));
+    }
 }

@@ -120,8 +120,107 @@ public class PharmacistService {
             default -> null;
         };
         String email = text(user.get("email"));
+        String avatar = text(user.get("avatar_url"));
+        // DFOI-490: pharmacists approved before the fix (or in the SQL editor) get their portrait on the next session
+        // read. Once the avatar is a photo in our bucket (the portrait, or one they chose later) this never runs again.
+        if (!uploadedAvatar(avatar) && ("APPROVED".equals(status) || "SUSPENDED".equals(status))) {
+            String adopted = adoptPortraitAsAvatar("user_id", jwt.getSubject(), false);
+            if (adopted != null) avatar = adopted;
+        }
         return new PharmacistSession(jwt.getSubject(), role, status, text(user.get("full_name")),
-                email != null ? email : jwt.getClaimAsString("email"), text(user.get("avatar_url")), reason);
+                email != null ? email : jwt.getClaimAsString("email"), avatar, reason);
+    }
+
+    static final String AVATARS_BUCKET = "avatars";
+    private static final String AVATARS_PATH = "/storage/v1/object/public/" + AVATARS_BUCKET + "/";
+
+    /** A photo in our avatars bucket: an adopted portrait, or one uploaded in the app. Google photos are not. */
+    static boolean uploadedAvatar(String url) {
+        return url != null && url.contains(AVATARS_PATH);
+    }
+
+    /**
+     * DFOI-490: the portrait the Admin approved becomes {@code users.avatar_url} — on approval always, whatever
+     * avatar was there (team decision 03/12/2026). Copied from the private {@code pharmacist-docs} bucket to the
+     * public {@code avatars/<uid>/avatar.<ext>}, the same key the app's {@code uploadAvatarBytes} writes, with a
+     * cache-bust query as the app does. Best effort: approval never fails because of the avatar.
+     *
+     * @param column {@code id} (one application) or {@code user_id} (the user's approved application)
+     * @param always true on approval; false for the catch-up, which leaves a photo already in our bucket alone
+     * @return the new avatar URL, or null when nothing was set
+     */
+    String adoptPortraitAsAvatar(String column, String value, boolean always) {
+        try {
+            RestClient admin = supabase.asAdmin();
+            List<Map<String, Object>> apps = admin.get()
+                    .uri(u -> u.path("/rest/v1/pharmacist_applications")
+                            .queryParam("select", "user_id,portrait_path,"
+                                    + "users!pharmacist_applications_user_id_fkey(avatar_url)")
+                            .queryParam(column, "eq." + value)
+                            .queryParam("status", "eq.APPROVED")
+                            .queryParam("portrait_path", "not.is.null")
+                            .queryParam("order", "created_at.desc")
+                            .queryParam("limit", "1")
+                            .build())
+                    .retrieve().body(ROWS);
+            if (apps == null || apps.isEmpty()) return null;
+            String uid = text(apps.get(0).get("user_id"));
+            String portrait = text(apps.get(0).get("portrait_path"));
+            if (uid == null || portrait == null) return null;
+            // Check before uploading: the upload writes the app's own avatars/<uid>/avatar.<ext> key.
+            String current = text(first(apps.get(0).get("users")).get("avatar_url"));
+            if (!always && uploadedAvatar(current)) return null;
+
+            var file = admin.get()
+                    .uri(u -> u.pathSegment("storage", "v1", "object", DOCS_BUCKET).pathSegment(portrait.split("/")).build())
+                    .retrieve().toEntity(byte[].class);
+            byte[] bytes = file.getBody();
+            if (bytes == null || bytes.length == 0) return null;
+            MediaType type = file.getHeaders().getContentType() != null
+                    ? file.getHeaders().getContentType() : MediaType.IMAGE_JPEG;
+            String name = "avatar." + avatarExt(portrait);
+            admin.post()
+                    .uri(u -> u.pathSegment("storage", "v1", "object", AVATARS_BUCKET, uid, name).build())
+                    .header("x-upsert", "true")
+                    .contentType(type)
+                    .body(bytes)
+                    .retrieve().toBodilessEntity();
+
+            String url = avatarUrl(supabase.url(), uid, name, System.currentTimeMillis());
+            Map<String, Object> patch = new HashMap<>();
+            patch.put("avatar_url", url);
+            patch.put("updated_at", Instant.now().toString());
+            List<Map<String, Object>> updated = admin.patch()
+                    .uri(u -> {
+                        var b = u.path("/rest/v1/users").queryParam("id", "eq." + uid).queryParam("select", "id");
+                        // Catch-up: only over the value checked above, the user may pick a photo meanwhile.
+                        if (!always) b = b.queryParam("avatar_url", current == null ? "is.null" : "eq." + current);
+                        return b.build();
+                    })
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header("Prefer", "return=representation")
+                    .body(patch)
+                    .retrieve().body(ROWS);
+            return updated == null || updated.isEmpty() ? null : url;
+        } catch (RuntimeException e) {
+            log.warn("[pharmacist/avatar] could not use the portrait of {}={} as avatar: {}", column, value, e.getMessage());
+            return null;
+        }
+    }
+
+    /** jpg/jpeg/png/webp from the stored name; anything else is saved as jpg. */
+    static String avatarExt(String path) {
+        int dot = path.lastIndexOf('.');
+        String ext = dot < 0 ? "" : path.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return switch (ext) {
+            case "jpeg", "png", "webp" -> ext;
+            default -> "jpg";
+        };
+    }
+
+    static String avatarUrl(String base, String uid, String name, long version) {
+        String root = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+        return root + "/storage/v1/object/public/" + AVATARS_BUCKET + "/" + uid + "/" + name + "?v=" + version;
     }
 
     /** The status gate (BR-07): consultation endpoints call this before doing anything. */
@@ -535,7 +634,10 @@ public class PharmacistService {
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(args)
                     .retrieve().body(JsonNode.class);
-            return status == null ? null : status.asString();
+            String result = status == null ? null : status.asString();
+            // DFOI-490: approving the application approves the portrait, which always becomes the avatar.
+            if ("APPROVED".equals(result)) adoptPortraitAsAvatar("id", applicationId, true);
+            return result;
         } catch (PostgrestException e) {
             HttpStatus status = classifyReviewError(e.getMessage());
             if (status == HttpStatus.BAD_GATEWAY) {
