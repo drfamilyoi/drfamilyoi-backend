@@ -121,15 +121,12 @@ class PharmacistControllerTest {
     // DFOI-336 · pre-check
 
     @Test
-    void approvingWithAcknowledgementStampsTheAdminThenReviews() throws Exception {
+    void confirmedApprovalUsesTheVerifiedAdminInTheAtomicRpc() throws Exception {
         MockRestServiceServer server = adminServer(true);
-        server.expect(requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
-                .andExpect(method(HttpMethod.PATCH))
-                .andExpect(requestTo(containsString("precheck_status=eq.NEEDS_REVIEW")))
+        server.expect(requestTo(DB + "/rest/v1/rpc/confirm_pharmacist_application_approval"))
+                .andExpect(method(HttpMethod.POST))
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
-                        .json("{\"precheck_acknowledged_by\":\"" + ME + "\"}"))
-                .andRespond(withSuccess());
-        server.expect(requestTo(DB + "/rest/v1/rpc/review_pharmacist_application"))
+                        .json("{\"p_application\":\"" + ME + "\",\"p_admin\":\"" + ME + "\",\"p_notes\":null}", true))
                 .andRespond(withSuccess("\"APPROVED\"", MediaType.APPLICATION_JSON));
         mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedInAsAdmin())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true,\"acknowledged\":true}"))
