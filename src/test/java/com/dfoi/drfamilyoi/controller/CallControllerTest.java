@@ -6,6 +6,7 @@ import com.dfoi.drfamilyoi.call.ZegoTokenTest;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.jobs.ReminderJob;
 import com.dfoi.drfamilyoi.service.CallService;
@@ -78,6 +79,8 @@ class CallControllerTest {
     FcmClient fcm;
     @MockitoBean
     ReminderJob jobs;
+    @MockitoBean
+    Inbox inbox;
 
     MockRestServiceServer db;
 
@@ -141,11 +144,17 @@ class CallControllerTest {
                 .andExpect(status().isOk());
         db.verify();
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
-        verify(fcm, org.mockito.Mockito.times(4)).send(sent.capture());
-        assertTrue(sent.getAllValues().stream().anyMatch(n -> "CALL_ENDED".equals(n.data().get("type"))));
+        // CALL_ENDED is data-only (no inbox); CONSULT_ENDED pushes skip the inbox, which gets one row per side.
+        verify(fcm, org.mockito.Mockito.times(2)).send(sent.capture());
+        assertTrue(sent.getAllValues().stream().allMatch(n -> "CALL_ENDED".equals(n.data().get("type"))));
+        ArgumentCaptor<Notification> ended = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm, org.mockito.Mockito.times(2)).send(ended.capture(), org.mockito.ArgumentMatchers.eq(false));
         for (String role : new String[] {"PATIENT", "PHARMACIST"}) {
-            assertTrue(sent.getAllValues().stream().anyMatch(n -> "CONSULT_ENDED".equals(n.data().get("type"))
+            assertTrue(ended.getAllValues().stream().anyMatch(n -> "CONSULT_ENDED".equals(n.data().get("type"))
                     && role.equals(n.data().get("role")) && n.body().contains("5 phút không có cuộc gọi")));
+            verify(inbox).record(org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                    anyString(), org.mockito.ArgumentMatchers.contains("5 phút không có cuộc gọi"),
+                    org.mockito.ArgumentMatchers.argThat(d -> role.equals(d.get("role"))));
         }
     }
 
