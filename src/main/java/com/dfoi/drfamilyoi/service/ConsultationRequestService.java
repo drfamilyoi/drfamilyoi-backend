@@ -23,7 +23,7 @@ public class ConsultationRequestService {
     private final ConsultationNotificationService notifications;
     private final ConsultationFees fees;
     private final ObjectMapper json;
-    /** Directory pages per viewer, 30 s: on_duty is toggled straight in Supabase, so only the TTL bounds staleness. */
+    /** Directory pages per viewer, 30 s. on_duty is toggled straight in Supabase; the app re-reads with {@code fresh} when the 167 broadcast says so. */
     static final java.time.Duration DIRECTORY_TTL = java.time.Duration.ofSeconds(30);
     static final String DIRECTORY_GENERATION = "dir:generation";
     private JsonCache cache = JsonCache.OFF;
@@ -40,6 +40,14 @@ public class ConsultationRequestService {
         return convert(data, Directory.class);
     }
     public RankedDirectory rankedDirectory(Jwt jwt, int limit, String ranking, String cursor, String afterId) {
+        return rankedDirectory(jwt, limit, ranking, cursor, afterId, false);
+    }
+    /**
+     * DFOI-491: {@code fresh} skips the cached page and stores the new one. S31 asks for it right after the
+     * {@code pharmacist-directory} Realtime broadcast (167) says a card changed (went on/off duty, new fee), so the
+     * 30 s cache cannot hide the change it was just told about.
+     */
+    public RankedDirectory rankedDirectory(Jwt jwt, int limit, String ranking, String cursor, String afterId, boolean fresh) {
         if (!"ranked-v1".equals(ranking) || afterId != null || limit < 1 || limit > 100)
             throw invalid("invalid ranked directory query");
         Map<String, Object> args = new HashMap<>();
@@ -49,8 +57,9 @@ public class ConsultationRequestService {
             args.put("cursor", cursor);
         }
         UUID actor = actor(jwt);
-        JsonNode data = cache.get(JsonCache.key("dir", "ranked", cache.generation(DIRECTORY_GENERATION), actor, limit, cursor), DIRECTORY_TTL,
-                () -> priced(call("ranked_directory", actor, args)));
+        String key = JsonCache.key("dir", "ranked", cache.generation(DIRECTORY_GENERATION), actor, limit, cursor);
+        java.util.function.Supplier<JsonNode> load = () -> priced(call("ranked_directory", actor, args));
+        JsonNode data = fresh ? cache.refresh(key, DIRECTORY_TTL, load) : cache.get(key, DIRECTORY_TTL, load);
         return convert(data, RankedDirectory.class);
     }
     private JsonNode priced(JsonNode data) {
