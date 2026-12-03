@@ -167,14 +167,23 @@ public class ConsultationCheckoutService {
     }
 
     public JsonNode quote(Jwt jwt, String pharmacistId) {
-        if (jwt == null || jwt.getSubject() == null || !UUID_TEXT.matcher(jwt.getSubject()).matches()) {
-            throw new ConsultationFailure(401, 1101, "unauthenticated");
-        }
+        String actor = quoteActor(jwt);
         if (pharmacistId != null && !UUID_TEXT.matcher(pharmacistId).matches()) {
             throw invalid("canonical UUID required");
         }
         return consultRpc("consultation_price_quote",
-                ConsultationRpc.args("p_actor", jwt.getSubject(), "p_pharmacist", pharmacistId));
+                ConsultationRpc.args("p_actor", actor, "p_pharmacist", pharmacistId));
+    }
+
+    public JsonNode paidFallbackQuote(Jwt jwt) {
+        return consultRpc("consultation_paid_fallback_quote", Map.of("p_actor", quoteActor(jwt)));
+    }
+
+    private static String quoteActor(Jwt jwt) {
+        if (jwt == null || jwt.getSubject() == null || !UUID_TEXT.matcher(jwt.getSubject()).matches()) {
+            throw new ConsultationFailure(401, 1101, "unauthenticated");
+        }
+        return jwt.getSubject();
     }
 
     private JsonNode consultRpc(String function, Map<String, Object> args) {
