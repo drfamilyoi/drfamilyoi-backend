@@ -29,8 +29,9 @@ public class ConsultationCheckoutController {
 
     @GetMapping("/api/v1/consultations/quote")
     public ApiResponse quote(@AuthenticationPrincipal Jwt jwt,
-                             @RequestParam(required = false) String pharmacistId) {
-        return ApiResponse.of(0, "OK", checkout.quote(jwt, pharmacistId));
+                             @RequestParam(required = false) String pharmacistId,
+                             @RequestParam(defaultValue = "false") boolean paidOnly) {
+        return ApiResponse.of(0, "OK", paidOnly ? checkout.paidFallbackQuote(jwt) : checkout.quote(jwt, pharmacistId));
     }
 
     @PostMapping("/api/v1/consultations/checkout")
