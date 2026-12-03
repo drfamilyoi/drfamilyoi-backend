@@ -151,8 +151,8 @@ public class CallService {
 
     /**
      * {@code POST /jobs/plan-calls}, every minute: calls past their plan limit are closed at the limit and both sides
-     * told CALL_ENDED; plan consultations that are over (time used, or idle 2 minutes) are COMPLETED and both sides
-     * told CONSULT_ENDED. Never throws per push.
+     * told CALL_ENDED. Free and plan consultations that reach an idle or plan timeout are completed
+     * and both sides are told CONSULT_ENDED. Never throws per push.
      */
     public Map<String, Object> timeouts() {
         JsonNode r = rpc.call("claim_plan_call_timeouts", args());
@@ -166,9 +166,12 @@ public class CallService {
         for (JsonNode s : r.path("endedSessions")) {
             sessions++;
             String id = s.path("sessionId").asString();
+            String body = "FREE_IDLE_TIMEOUT".equals(s.path("reason").asString())
+                    ? "Phiên tư vấn tự động kết thúc sau 5 phút không có cuộc gọi."
+                    : "Đã hết thời gian của lượt gọi.";
             for (String side : new String[] {"patientTokens", "pharmacistTokens"}) {
                 for (JsonNode t : s.path(side)) {
-                    push(new Notification(t.asString(""), "Phiên tư vấn đã kết thúc", "Đã hết thời gian của lượt gọi.",
+                    push(new Notification(t.asString(""), "Phiên tư vấn đã kết thúc", body,
                             Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", id,
                                     "role", side.startsWith("patient") ? "PATIENT" : "PHARMACIST"),
                             ConsultationWorkspaceService.CHANNEL), ConsultationWorkspaceService.ENDED);

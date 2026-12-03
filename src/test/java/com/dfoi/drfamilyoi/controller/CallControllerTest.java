@@ -130,19 +130,23 @@ class CallControllerTest {
     }
 
     @Test
-    void planCallJobNeedsTheCronSecretAndPushesEndedCallsAndSessions() throws Exception {
+    void planCallJobNeedsTheCronSecretAndNotifiesBothSidesForFreeIdleTimeout() throws Exception {
         mvc.perform(post("/jobs/plan-calls")).andExpect(status().isUnauthorized());
         db.expect(once(), requestTo(RPC + "claim_plan_call_timeouts"))
                 .andRespond(withSuccess("{\"endedCalls\":[{\"callId\":\"" + CALL + "\",\"sessionId\":\"" + SESSION
                         + "\",\"tokens\":[\"tok-a\",\"tok-b\"]}],\"endedSessions\":[{\"sessionId\":\"" + SESSION
-                        + "\",\"patientTokens\":[\"tok-a\"],\"pharmacistTokens\":[\"tok-b\"]}]}", MediaType.APPLICATION_JSON));
+                        + "\",\"reason\":\"FREE_IDLE_TIMEOUT\",\"patientTokens\":[\"tok-a\"],\"pharmacistTokens\":[\"tok-b\"]}]}",
+                        MediaType.APPLICATION_JSON));
         mvc.perform(post("/jobs/plan-calls").header("X-Cron-Secret", "s3cret"))
                 .andExpect(status().isOk());
         db.verify();
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
         verify(fcm, org.mockito.Mockito.times(4)).send(sent.capture());
         assertTrue(sent.getAllValues().stream().anyMatch(n -> "CALL_ENDED".equals(n.data().get("type"))));
-        assertTrue(sent.getAllValues().stream().anyMatch(n -> "CONSULT_ENDED".equals(n.data().get("type"))));
+        for (String role : new String[] {"PATIENT", "PHARMACIST"}) {
+            assertTrue(sent.getAllValues().stream().anyMatch(n -> "CONSULT_ENDED".equals(n.data().get("type"))
+                    && role.equals(n.data().get("role")) && n.body().contains("5 phút không có cuộc gọi")));
+        }
     }
 
     @Test
