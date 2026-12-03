@@ -67,7 +67,7 @@ class ApplicationPrecheckServiceTest {
         server = MockRestServiceServer.bindTo(builder).build();
         SupabaseClients supabase = new SupabaseClients(
                 new SupabaseProperties(DB, "sb_publishable_test", "sb_secret_test"), builder, JSON);
-        service = new ApplicationPrecheckService(supabase, gemini, new AiProperties("key", "m"), JSON);
+        service = new ApplicationPrecheckService(supabase, gemini, new AiProperties("key", "m", null, null), JSON);
         photo = ApplicationPrecheckTest.png(800, 800);
     }
 
@@ -171,7 +171,7 @@ class ApplicationPrecheckServiceTest {
         server = MockRestServiceServer.bindTo(builder).build();
         service = new ApplicationPrecheckService(new SupabaseClients(
                 new SupabaseProperties(DB, "sb_publishable_test", "sb_secret_test"), builder, JSON),
-                gemini, new AiProperties("", "m"), JSON);
+                gemini, new AiProperties("", "m", null, null), JSON);
         claims(ROW);
         allFiles();
         saves("PASSED", "[{\"id\":\"" + APP + "\"}]");

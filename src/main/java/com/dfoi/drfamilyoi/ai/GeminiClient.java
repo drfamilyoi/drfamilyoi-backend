@@ -37,8 +37,12 @@ public class GeminiClient {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory();
         factory.setReadTimeout(TIMEOUT);
         this.http = builder.clone()
-                .baseUrl("https://generativelanguage.googleapis.com")
+                .baseUrl(props.geminiBaseUrl())
                 .requestFactory(factory)
+                .defaultHeaders(h -> {
+                    String secret = props.geminiProxySecret();
+                    if (secret != null && !secret.isBlank()) h.set("x-proxy-secret", secret);
+                })
                 .build();
     }
 

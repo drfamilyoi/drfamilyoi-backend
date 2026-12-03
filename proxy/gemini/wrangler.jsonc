@@ -1,0 +1,8 @@
+{
+  "name": "drfamilyoi-gemini-proxy",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  // Run next to GCP Tokyo: close to Render Singapore, and Japan is a Gemini-supported country.
+  "placement": { "region": "gcp:asia-northeast1" },
+  "observability": { "enabled": true }
+}
