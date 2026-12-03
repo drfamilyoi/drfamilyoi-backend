@@ -53,6 +53,11 @@ public class SupabaseClients {
         this.json = json;
     }
 
+    /** The project URL, for public storage links ({@code /storage/v1/object/public/...}). */
+    public String url() {
+        return props.url();
+    }
+
     /** A PostgREST client scoped to the calling user. RLS decides what it can see. */
     public RestClient asUser(Jwt jwt) {
         return client(props.publishableKey(), jwt.getTokenValue());
