@@ -187,6 +187,30 @@ class PaidQuickMatchTest {
     }
 
     @Test
+    void aRankedPaidRequestClaimsItsOfferBeforeNotifyingThePatient() {
+        SubscriptionService service = subscriptions();
+        PlanCallService plans = mock(PlanCallService.class);
+        service.setPlanCalls(plans);
+        db.expect(once(), requestTo(REST + "rpc/confirm_payment"))
+                .andRespond(withSuccess("""
+                        {"outcome":"CONFIRMED","purpose":"CONSULTATION","paymentId":"%s",
+                         "patientId":"%s","planRequestId":"%s","quickOffer":true,"pharmacistTokens":["legacy"]}
+                        """.formatted(PAY, USER, REQ), MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(REST + "users?")))
+                .andRespond(withSuccess("[{\"fcm_token\":\"tok-patient\"}]", MediaType.APPLICATION_JSON));
+        db.expect(once(), requestTo(startsWith(REST + "payments?")))
+                .andRespond(withSuccess("[{\"amount\":50000}]", MediaType.APPLICATION_JSON));
+
+        assertEquals(PaymentGateway.Ack.OK, service.settle(new Callback("DFOI5", 50000, "t1", Callback.Outcome.PAID)));
+
+        verify(plans).claimAndPushQuickOffer(REQ);
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertEquals("tok-patient", sent.getValue().token());
+        db.verify();
+    }
+
+    @Test
     void thePaymentStatusCarriesThePlanRequest() {
         SubscriptionService service = subscriptions();
         db.expect(once(), requestTo(startsWith(REST + "payments?"))).andExpect(method(HttpMethod.GET))

@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.ExpectedCount.once;
@@ -296,7 +297,7 @@ class PlanCallControllerTest {
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.error").value("already taken"));
         db.verify();
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
-        verify(fcm, times(1)).send(sent.capture());
+        verify(fcm, timeout(1000).times(1)).send(sent.capture());
         assertEquals(PlanCallService.ACCEPTED, sent.getValue().data().get("type"));
         assertEquals(SESSION, sent.getValue().data().get("sessionId"));
     }

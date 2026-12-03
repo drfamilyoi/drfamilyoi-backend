@@ -6,6 +6,7 @@ import com.dfoi.drfamilyoi.jobs.Notification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Scheduled;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -14,18 +15,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
 import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.uuid;
 
 /**
- * DFOI-376: quick match on plan quota (migration 103, Flutter repo). It only creates a consultation: the patient
- * asks, every on-duty pharmacist sees it at once, the first to accept becomes the session's pharmacist. After that
- * it is an ordinary plan consultation (098/099 count it).
- *
- * Every rule is in the database: the source order (trial → own plan → host's pot), one open request per patient,
- * the 3-minute wait, FIFO, per-pharmacist rejects, and "first accept wins" under a row lock. Reject, cancel and
- * expiry never touch the quota ledger. Push is best effort; the waiting screen and p15 poll.
+ * Creates consultation requests and dispatches pushes. The database owns ranking, offer deadlines and acceptance.
  */
 @Service
 public class PlanCallService {
@@ -42,18 +38,24 @@ public class PlanCallService {
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
     private final Clock clock;
+    private final Executor pushExecutor;
     /** When each patient last cancelled a request. One Render instance, so memory is enough; a restart forgets. */
     private final Map<String, Instant> lastCancelled = new ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired
     public PlanCallService(ConsultationRpc rpc, FcmClient fcm) {
-        this(rpc, fcm, Clock.systemUTC());
+        this(rpc, fcm, Clock.systemUTC(), Thread::startVirtualThread);
     }
 
     public PlanCallService(ConsultationRpc rpc, FcmClient fcm, Clock clock) {
+        this(rpc, fcm, clock, Runnable::run);
+    }
+
+    private PlanCallService(ConsultationRpc rpc, FcmClient fcm, Clock clock, Executor pushExecutor) {
         this.rpc = rpc;
         this.fcm = fcm;
         this.clock = clock;
+        this.pushExecutor = pushExecutor;
     }
 
     /** 200 with the open request (an already open one comes back with {@code existing: true}); 409 with no calls left
@@ -89,8 +91,7 @@ public class PlanCallService {
 
     /**
      * (168, DFOI-492) {@code quick}: "Tư vấn ngay" — the pharmacist is the server's own quote, not the patient's
-     * choice. The database gives each pharmacist 60 s and moves the same request to the next one on a timeout or a
-     * decline; {@link #detail} and {@link #reject} push whoever it moved to.
+     * choice. The database gives each pharmacist 30 seconds and passes the request along on timeout or decline.
      */
     public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
                            Long priceVersion, boolean autoVoice, boolean free, boolean quick) {
@@ -133,10 +134,15 @@ public class PlanCallService {
             r = rpc.call(free ? "free_consult_create" : "plan_call_create", call);
         }
 
+        if (quick) {
+            String id = r.path("id").asString("");
+            if (r.hasNonNull("offerExpiresAt")) claimAndPushQuickOffer(id);
+            else pushQuickOffer(r, id);
+            return strip(r, "pharmacistTokens");
+        }
         String id = r.path("id").asString("");
         String title = free ? "Yêu cầu tư vấn miễn phí" : "Yêu cầu gọi theo gói";
         String body = free ? "Có người cần tư vấn miễn phí (nhắn tin, gọi thoại). Nhận trước khi hết giờ chờ."
-                    : quick ? QUICK_BODY
                     : pharmacist == null ? "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút."
                                          : "Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.";
         for (JsonNode t : r.path("pharmacistTokens")) {
@@ -153,29 +159,49 @@ public class PlanCallService {
 
     public JsonNode detail(String actor, String request) {
         JsonNode r = rpc.call("plan_call_detail", args("p_actor", actor, "p_request", uuid(request, "request id")));
-        if (r.path("quick").asBoolean(false) && r.path("handoffs").asInt(0) > 0) pushHandoff(r.path("id").asString(""));
-        return r;
+        if (r.path("quick").asBoolean(false) && "OPEN".equals(r.path("status").asString(""))
+                && r.path("offerPushPending").asBoolean(r.path("handoffs").asInt(0) > 0)) {
+            claimAndPushQuickOffer(r.path("id").asString(""));
+        }
+        return strip(r, "offerPushPending");
     }
 
-    private static final String QUICK_BODY = "Có người cần tư vấn ngay. Bạn có 60 giây để nhận.";
+    private static final String QUICK_BODY = "Có người cần tư vấn ngay. Mở yêu cầu để nhận.";
 
     /**
-     * (168) The request just moved to another pharmacist (timeout seen by {@link #detail}, or a decline): push them
-     * once. {@code claim_quick_offer_push} answers with tokens only the first time per move, so polling every few
-     * seconds does not repeat it. Best effort: p15 polls too.
+     * Paid confirmation, polling and rejection can send immediately. The server also processes due offers
+     * independently, including when the patient is offline.
      */
-    private void pushHandoff(String request) {
+    public void claimAndPushQuickOffer(String request) {
         if (request.isBlank()) return;
-        JsonNode r;
         try {
-            r = rpc.call("claim_quick_offer_push", args("p_request", request));
+            JsonNode offer = rpc.call("claim_quick_offer_push", args("p_request", request));
+            if (offer != null) pushQuickOffer(offer, request);
         } catch (RuntimeException e) {
             log.warn("[plan-call/handoff] {}", e.getClass().getSimpleName());
-            return;
         }
-        for (JsonNode t : r.path("pharmacistTokens")) {
-            push(new Notification(t.asString(""), "Yêu cầu tư vấn ngay", QUICK_BODY,
-                    Map.of("type", REQUEST, "requestId", request), ConsultationNotificationService.CHANNEL), REQUEST);
+    }
+
+    @Scheduled(fixedDelayString = "${consultations.quick-offer-poll-ms:2000}", initialDelay = 10000)
+    public void processQuickOffers() {
+        try {
+            for (JsonNode offer : rpc.call("process_quick_offers", Map.of())) {
+                pushQuickOffer(offer, offer.path("requestId").asString(""));
+            }
+        } catch (RuntimeException e) {
+            log.warn("[plan-call/worker] {}", e.getClass().getSimpleName());
+        }
+    }
+
+    private void pushQuickOffer(JsonNode offer, String request) {
+        if (request.isBlank()) return;
+        String deadline = offer.path("offerExpiresAt").asString("");
+        Instant expiresAt = deadline.isBlank() ? clock.instant().plusSeconds(30) : Instant.parse(deadline);
+        for (JsonNode t : offer.path("pharmacistTokens")) {
+            Notification notification = new Notification(t.asString(""), "Yêu cầu tư vấn ngay", QUICK_BODY,
+                    Map.of("type", REQUEST, "requestId", request, "offerExpiresAt", expiresAt.toString()),
+                    ConsultationNotificationService.CHANNEL, expiresAt);
+            pushExecutor.execute(() -> push(notification, REQUEST));
         }
     }
 
@@ -200,9 +226,10 @@ public class PlanCallService {
         if (r.path("accepted").asBoolean(false)) {
             String session = r.path("sessionId").asString("");
             for (JsonNode t : r.path("patientTokens")) {
-                push(new Notification(t.asString(""), "Đã có dược sĩ nhận", "Mở phiên tư vấn để bắt đầu.",
+                Notification notification = new Notification(t.asString(""), "Đã có dược sĩ nhận", "Mở phiên tư vấn để bắt đầu.",
                         Map.of("type", ACCEPTED, "requestId", request, "sessionId", session, "role", "PATIENT"),
-                        ConsultationNotificationService.CHANNEL), ACCEPTED);
+                        ConsultationNotificationService.CHANNEL);
+                pushExecutor.execute(() -> push(notification, ACCEPTED));
             }
         }
         return strip(r, "patientTokens");
@@ -211,7 +238,7 @@ public class PlanCallService {
     public JsonNode reject(String actor, String request) {
         String id = uuid(request, "request id");
         JsonNode r = rpc.call("plan_call_reject", args("p_actor", actor, "p_request", id));
-        pushHandoff(id); // (168) a quick request moves on instead of closing; nothing to push otherwise.
+        if (r.path("rejected").asBoolean(false)) claimAndPushQuickOffer(id);
         return r;
     }
 
