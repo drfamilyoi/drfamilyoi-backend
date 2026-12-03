@@ -66,6 +66,9 @@ payments:
 ai:
   gemini-api-key: ${GEMINI_API_KEY:}
   gemini-model: ${GEMINI_MODEL:gemini-4-hydrogen}
+  # Empty = Google directly. The Tokyo proxy (proxy/gemini/) when Google geo-blocks Render.
+  gemini-base-url: ${GEMINI_BASE_URL:}
+  gemini-proxy-secret: ${GEMINI_PROXY_SECRET:}
 
 # Reminder job. CRON_SECRET must be set or POST /jobs/reminders refuses every
 # call — it fails closed on purpose.
