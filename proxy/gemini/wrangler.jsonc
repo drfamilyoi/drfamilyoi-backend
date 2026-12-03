@@ -4,5 +4,14 @@
   "compatibility_date": "2026-11-01",
   // Run next to GCP Tokyo: close to Render Singapore, and Japan is a Gemini-supported country.
   "placement": { "region": "gcp:asia-northeast1" },
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  "env": {
+    // GEMINI_FALLBACK_URL: the app's retry after a 502 goes here, a different region on purpose.
+    // Deploy: wrangler deploy --env us; secret: wrangler secret put PROXY_SECRET --env us
+    "us": {
+      "name": "drfamilyoi-gemini-proxy-us",
+      "placement": { "region": "gcp:us-central1" },
+      "observability": { "enabled": true }
+    }
+  }
 }

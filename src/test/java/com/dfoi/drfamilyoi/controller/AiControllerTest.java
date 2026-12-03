@@ -119,6 +119,20 @@ class AiControllerTest {
     }
 
     @Test
+    void theRetryHeaderSendsGeminiOverTheFallbackRoute() throws Exception {
+        GeminiClient other = org.mockito.Mockito.mock(GeminiClient.class);
+        when(gemini.fallback()).thenReturn(other);
+        MockRestServiceServer server = postgrest();
+        readsBeforeTheLoop(server, "[]");   // the fallback is a bare mock too: 502, but via `other`
+        mvc.perform(post("/ai/chat").header("Authorization", signedIn("route-" + System.nanoTime()))
+                        .header("X-AI-Route", "fallback")
+                        .contentType(MediaType.APPLICATION_JSON).content(OK_BODY))
+                .andExpect(status().isBadGateway());
+        verify(other).generate(any(), any(), any(), any());
+        verify(gemini, never()).generate(any(), any(), any(), any());
+    }
+
+    @Test
     void quotaServiceDownIsA502AndNoGeminiCall() throws Exception {
         when(quota.reserve(anyString())).thenThrow(new IllegalStateException("PGRST202 ai_quota_reserve not found"));
         mvc.perform(post("/ai/chat").header("Authorization", signedIn("down-" + System.nanoTime()))
