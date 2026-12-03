@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -29,7 +31,7 @@ class PlanCallHandoffTest {
     final JsonMapper json = JsonMapper.builder().build();
     final ConsultationRpc rpc = mock(ConsultationRpc.class);
     final FcmClient fcm = mock(FcmClient.class);
-    final PlanCallService service = new PlanCallService(rpc, fcm);
+    final PlanCallService service = new PlanCallService(rpc, fcm, Clock.systemUTC());
 
     @Test
     void quickCreateSendsPQuick() {
@@ -37,7 +39,7 @@ class PlanCallHandoffTest {
                 json.readTree("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"pharmacistTokens\":[\"t1\"]}"));
         service.create(PAT, PHARM, "Đau đầu", null, List.of(), 3L, false, false, true);
         verify(rpc).call(eq("quoted_plan_call_create"), argThat((Map<String, Object> m) -> Boolean.TRUE.equals(m.get("p_quick"))));
-        verify(fcm).send(argThat(n -> n.token().equals("t1") && n.body().contains("60 giây")));
+        verify(fcm).send(argThat(n -> n.token().equals("t1") && n.expiresAt() != null));
     }
 
     @Test
@@ -68,6 +70,18 @@ class PlanCallHandoffTest {
                 json.readTree("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"quick\":false,\"handoffs\":0}"));
         service.detail(PAT, REQ);
         verify(rpc, never()).call(eq("claim_quick_offer_push"), any());
+    }
+
+    @Test
+    void workerDispatchesClaimedOffersWithTheirOriginalDeadline() {
+        when(rpc.call("process_quick_offers", Map.of())).thenReturn(json.readTree("""
+                [{"requestId":"%s","offerExpiresAt":"2026-12-03T06:00:30Z","pharmacistTokens":["t4"]}]
+                """.formatted(REQ)));
+        service.processQuickOffers();
+        ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
+        verify(fcm).send(sent.capture());
+        assertEquals("t4", sent.getValue().token());
+        assertEquals(Instant.parse("2026-12-03T06:00:30Z"), sent.getValue().expiresAt());
     }
 
     @Test

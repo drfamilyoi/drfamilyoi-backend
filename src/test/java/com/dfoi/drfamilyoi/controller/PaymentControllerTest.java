@@ -17,6 +17,7 @@ import com.dfoi.drfamilyoi.payment.SubscriptionLifecycle;
 import com.dfoi.drfamilyoi.payment.SubscriptionService;
 import com.dfoi.drfamilyoi.service.BookingService;
 import com.dfoi.drfamilyoi.service.ConsultationNotificationService;
+import com.dfoi.drfamilyoi.service.PlanCallService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
 import org.junit.jupiter.api.BeforeEach;
@@ -105,6 +106,8 @@ class PaymentControllerTest {
     ReminderJob jobs;
     @MockitoBean
     ConsultationNotificationService notifications;
+    @MockitoBean
+    PlanCallService planCalls;
     @MockitoBean
     ConsultationFees fees;
     @MockitoBean

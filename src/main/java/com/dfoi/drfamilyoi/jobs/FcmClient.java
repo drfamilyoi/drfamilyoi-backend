@@ -23,6 +23,7 @@ import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
@@ -80,15 +81,28 @@ public class FcmClient {
 
     /** {@code recordInbox} false: the caller already wrote the one inbox row for this person (several devices). */
     public boolean send(Notification n, boolean recordInbox) {
-        if (recordInbox && inbox != null) inbox.recordPush(n);
+        boolean timed = n.expiresAt() != null;
+        if (timed && !Instant.now().isBefore(n.expiresAt())) return true;
+        boolean writeInbox = recordInbox && inbox != null;
+        if (writeInbox && !timed) inbox.recordPush(n);
+        try {
+            return sendMessage(n);
+        } finally {
+            if (writeInbox && timed) inbox.recordPush(n);
+        }
+    }
+
+    private boolean sendMessage(Notification n) {
         ServiceAccount account = serviceAccount();
         String token = accessToken(account);
+        Instant now = Instant.now();
+        if (n.expiresAt() != null && !now.isBefore(n.expiresAt())) return true;
 
         var response = http.post()
                 .uri("https://fcm.googleapis.com/v1/projects/{project}/messages:send", account.projectId())
                 .header("Authorization", "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(n.toMessage())
+                .body(n.toMessage(now))
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> { /* handled below by status */ })
                 .toEntity(String.class);

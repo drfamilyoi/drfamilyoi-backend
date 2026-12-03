@@ -81,6 +81,7 @@ public class SubscriptionService {
     private final ConsultationNotificationService consultations;
     private final BookingService bookings;
     private final PaymentNotices notices;
+    private PlanCallService planCalls;
     // ponytail: per-instance memory of the last status query per payment; a restart only means one early query.
     private final Map<String, Instant> lastQuery = new ConcurrentHashMap<>();
 
@@ -94,6 +95,11 @@ public class SubscriptionService {
         this.consultations = consultations;
         this.bookings = bookings;
         this.notices = notices;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setPlanCalls(PlanCallService planCalls) {
+        this.planCalls = planCalls;
     }
 
     /** {@code POST /subscriptions/checkout}: a PENDING payment and where to pay it. No period = MONTHLY. */
@@ -418,7 +424,13 @@ public class SubscriptionService {
                 // Instant request: the pharmacist's new-request push, as the old direct create sent it.
                 if (session != null) consultations.trySession(UUID.fromString(session));
                 else if (booking != null && result.hasNonNull("notify")) bookings.notifyRequested(result.get("notify"), booking);
-                else if (request != null) notifyQuickMatch(result.path("pharmacistTokens"), request);
+                else if (request != null) {
+                    if (result.path("quickOffer").asBoolean(false) && planCalls != null) {
+                        planCalls.claimAndPushQuickOffer(request);
+                    } else {
+                        notifyQuickMatch(result.path("pharmacistTokens"), request);
+                    }
+                }
             } catch (RuntimeException e) {
                 log.warn("[payments/notify] consultation: {}", e.toString());
             }
