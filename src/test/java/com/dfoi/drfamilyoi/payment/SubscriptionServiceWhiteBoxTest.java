@@ -213,6 +213,50 @@ class SubscriptionServiceWhiteBoxTest {
     }
 
     @Test
+    void aFailingQueryStillClosesAnAbandonedSubscription() {
+        // DFOI-494: VNPay's query failed on every run and left unpaid checkouts PENDING forever.
+        get("payments", subscription("PENDING", Instant.now().minusSeconds(3 * 3600)));
+        when(vnpay.query(any())).thenThrow(new IllegalStateException("vnpay querydr 99"));
+        rpc("fail_payment", "\"CANCELLED\"");
+        get("payments", "[]");
+
+        Map<String, Object> out = service.reconcile();
+
+        assertEquals(1, out.get("expired"));
+        assertEquals(1, out.get("errors"));
+        assertEquals("VNPAY DFOI88: vnpay querydr 99", out.get("lastError"));
+        db.verify();
+    }
+
+    @Test
+    void aFailingQueryLeavesARecentCheckoutOpen() {
+        get("payments", subscription("PENDING", Instant.now().minusSeconds(30 * 60)));
+        when(vnpay.query(any())).thenThrow(new IllegalStateException("timeout"));
+        get("payments", "[]");
+
+        Map<String, Object> out = service.reconcile();
+
+        assertEquals(0, out.get("expired"));
+        assertEquals(1, out.get("errors"));
+        db.verify(); // fail_payment was not called
+    }
+
+    @Test
+    void aCheckoutOlderThanTheWindowIsClosedWithoutAskingTheGateway() {
+        get("payments", subscription("PENDING", Instant.now().minus(java.time.Duration.ofDays(20))));
+        rpc("fail_payment", "\"CANCELLED\"");
+        get("payments", "[]");
+
+        Map<String, Object> out = service.reconcile();
+
+        assertEquals(1, out.get("expired"));
+        assertEquals(0, out.get("checked"));
+        verify(vnpay, never()).query(any());
+        verify(fcm, never()).send(any());
+        db.verify();
+    }
+
+    @Test
     void reconcileCountsPaidFailedAndErrors() {
         Instant old = Instant.now().minusSeconds(60);
         String three = "[" + String.join(",",

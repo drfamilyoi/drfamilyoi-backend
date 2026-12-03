@@ -259,32 +259,42 @@ public class SubscriptionService {
                 .uri(u -> u.path("/rest/v1/payments")
                         .queryParam("select", "id,patient_id,reference,order_code,amount,status,purpose,package,gateway,created_at")
                         .queryParam("status", "eq.PENDING")
-                        .queryParam("created_at", "gte." + now.minus(RECONCILE_WINDOW))
+                        // DFOI-494: no lower bound — a PENDING row older than the window used to be skipped for good.
                         .queryParam("order", "created_at")
+                        .queryParam("limit", "200")
                         .build())
                 .retrieve().body(JsonNode.class);
         int checked = 0, paid = 0, failed = 0, expired = 0, pending = 0, errors = 0;
+        String lastError = null;
         for (JsonNode pay : rows == null ? List.<JsonNode>of() : rows) {
             PaymentGateway gateway = gateways.get(str(pay, "gateway")).orElse(null);
             Instant created = OffsetDateTime.parse(pay.path("created_at").asString()).toInstant();
             if (gateway == null || !gateway.configured() || created.plus(QUERY_AFTER).isAfter(now)) continue;
             String ref = pay.path("reference").asString("");
+            Duration abandonedAfter = "CONSULTATION".equals(str(pay, "purpose"))
+                    ? CONSULTATION_ABANDONED_AFTER : ABANDONED_AFTER;
+            // DFOI-494: past the window the gateway page expired long ago — close without asking (and without a
+            // push about a checkout from days ago). A late success still settles through confirm_payment.
+            if (created.plus(RECONCILE_WINDOW).isBefore(now)) {
+                try {
+                    if (closeAbandoned(pay, ref, false)) expired++;
+                } catch (RuntimeException e) {
+                    log.warn("[payments/reconcile] {} close failed: {}", ref, e.getMessage());
+                    errors++;
+                }
+                continue;
+            }
             checked++;
             try {
                 Callback c = gateway.query(order(pay, "127.0.0.1"));
                 log.info("[payments/reconcile] {} {} -> {}", gateway.code(), ref, c.outcome());
                 if (c.outcome() == Callback.Outcome.PENDING) {
-                    Duration abandoned = "CONSULTATION".equals(str(pay, "purpose"))
-                            ? CONSULTATION_ABANDONED_AFTER : ABANDONED_AFTER;
-                    if (created.plus(abandoned).isAfter(now)) {
+                    if (created.plus(abandonedAfter).isAfter(now)) {
                         pending++;
                         continue;
                     }
-                    JsonNode closedAs = rpc("fail_payment", Map.of("p_reference", ref, "p_status", "CANCELLED", "p_reason", NEVER_PAID));
+                    closeAbandoned(pay, ref, true);
                     expired++;
-                    // fail_payment answers the row's status: anything but CANCELLED means a callback settled it first.
-                    if ("CONSULTATION".equals(str(pay, "purpose")) && closedAs != null && "CANCELLED".equals(closedAs.asString("")))
-                        notifyExpired(str(pay, "patient_id"), str(pay, "id"));
                     continue;
                 }
                 PaymentGateway.Ack ack = settle(c);
@@ -294,6 +304,17 @@ public class SubscriptionService {
             } catch (RuntimeException e) {
                 log.warn("[payments/reconcile] {} {} query failed: {}", gateway.code(), ref, e.getMessage());
                 errors++;
+                lastError = gateway.code() + " " + ref + ": " + e.getMessage();
+                // DFOI-494: the VNPay query has failed on every run, which left every unpaid VNPay checkout
+                // PENDING forever. Past the abandon time the gateway page has expired, so close it anyway.
+                if (created.plus(abandonedAfter).isBefore(now)) {
+                    try {
+                        closeAbandoned(pay, ref, true);
+                        expired++;
+                    } catch (RuntimeException closeError) {
+                        log.warn("[payments/reconcile] {} close failed: {}", ref, closeError.getMessage());
+                    }
+                }
             }
         }
         int latePaid = 0;
@@ -331,7 +352,21 @@ public class SubscriptionService {
         out.put("pending", pending);
         out.put("latePaid", latePaid);
         out.put("errors", errors);
+        // Shows up in net._http_response of the cron, so a failing gateway is visible without Render's logs.
+        out.put("lastError", lastError);
         return out;
+    }
+
+    /**
+     * Closes an unpaid checkout as CANCELLED {@link #NEVER_PAID}. Only the patient of a consultation that this call
+     * really closed (fail_payment answers CANCELLED, not a status a callback set first) is told, when {@code notify}.
+     */
+    private boolean closeAbandoned(JsonNode pay, String ref, boolean notify) {
+        JsonNode closedAs = rpc("fail_payment", Map.of("p_reference", ref, "p_status", "CANCELLED", "p_reason", NEVER_PAID));
+        boolean closed = closedAs != null && "CANCELLED".equals(closedAs.asString(""));
+        if (notify && closed && "CONSULTATION".equals(str(pay, "purpose")))
+            notifyExpired(str(pay, "patient_id"), str(pay, "id"));
+        return closed;
     }
 
     /** One verified gateway report, whichever way it arrived. */

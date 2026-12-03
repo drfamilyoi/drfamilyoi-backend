@@ -562,7 +562,7 @@ class PaymentControllerTest {
                 .andRespond(withSuccess(confirmed("CONFIRMED", "SUBSCRIPTION", ""), MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(startsWith(DB + "/users")))
                 .andRespond(withSuccess("[{\"fcm_token\":\"\"}]", MediaType.APPLICATION_JSON));
-        // DFOI43: days old and still unpaid → closed, so it stops showing as waiting
+        // DFOI43: days old and still unpaid → closed without asking the gateway (DFOI-494), so it stops showing as waiting
         db.expect(once(), requestTo(DB + "/rpc/fail_payment"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_reference").value("DFOI43"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_status").value("CANCELLED"))
@@ -572,11 +572,12 @@ class PaymentControllerTest {
 
         mvc.perform(post("/jobs/payments/reconcile").header("X-Cron-Secret", "s3cret"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.checked").value(4))
+                .andExpect(jsonPath("$.checked").value(3))   // DFOI43 is past the window: not asked
                 .andExpect(jsonPath("$.paid").value(1))
                 .andExpect(jsonPath("$.expired").value(1))
                 .andExpect(jsonPath("$.pending").value(1))
-                .andExpect(jsonPath("$.errors").value(1));
+                .andExpect(jsonPath("$.errors").value(1))
+                .andExpect(jsonPath("$.lastError").value("VNPAY DFOI44: vnpay querydr 99"));
         db.verify();
     }
 
