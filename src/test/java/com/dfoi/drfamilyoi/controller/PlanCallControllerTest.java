@@ -253,6 +253,10 @@ class PlanCallControllerTest {
                 .andExpect(jsonPath("$.p_actor").value(PH1))
                 .andExpect(jsonPath("$.p_request").value(REQ))
                 .andRespond(withSuccess("{\"id\":\"" + REQ + "\",\"rejected\":true}", MediaType.APPLICATION_JSON));
+        // 168: a quick request would have moved on; this one did not, so nobody is pushed.
+        db.expect(once(), requestTo(RPC + "claim_quick_offer_push"))
+                .andExpect(jsonPath("$.p_request").value(REQ))
+                .andRespond(withSuccess("{\"pharmacistTokens\":[]}", MediaType.APPLICATION_JSON));
         mvc.perform(post(BASE + "/" + REQ + "/reject").header("Authorization", as(PH1))).andExpect(status().isOk());
         db.verify();
         verify(fcm, never()).send(any());
