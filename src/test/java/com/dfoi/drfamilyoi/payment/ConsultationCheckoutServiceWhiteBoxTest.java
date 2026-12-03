@@ -120,6 +120,38 @@ class ConsultationCheckoutServiceWhiteBoxTest {
     }
 
     @Test
+    void paidFallbackQuoteUsesThePriorSearchExclusions() {
+        String previous = "50000000-0000-4000-8000-000000000001";
+        db.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/consultation_paid_fallback_quote"))
+                .andExpect(jsonPath("$.p_actor").value(USER))
+                .andExpect(jsonPath("$.p_previous").value(previous))
+                .andRespond(withSuccess("""
+                        {"code":0,"data":{"pharmacistId":"%s","feeVnd":10000}}
+                        """.formatted(PHARMACIST), MediaType.APPLICATION_JSON));
+        assertEquals(PHARMACIST, service.paidFallbackQuote(jwt(USER), previous).path("pharmacistId").asString());
+        db.verify();
+    }
+
+    @Test
+    void continuedQuickSearchStoresTheOriginalRequestBeforeOpeningCheckout() {
+        String previous = "50000000-0000-4000-8000-000000000001";
+        Map<String, Object> b = body();
+        b.put("priceVersion", 3);
+        b.put("quick", true);
+        b.put("previousQuickSearchId", previous);
+        db.expect(once(), requestTo("https://example.supabase.co/rest/v1/rpc/continue_quoted_consultation_payment"))
+                .andExpect(jsonPath("$.p_actor").value(USER))
+                .andExpect(jsonPath("$.p_previous").value(previous))
+                .andExpect(jsonPath("$.p_starts_at").doesNotExist())
+                .andRespond(withSuccess("""
+                        {"code":4004,"httpStatus":409,"message":"pharmacist unavailable"}
+                        """, MediaType.APPLICATION_JSON));
+        assertEquals(4004, refused(jwt(USER), b).code());
+        verify(payos, never()).checkout(any());
+        db.verify();
+    }
+
+    @Test
     void boundaryValuesAreAccepted() {
         Map<String, Object> b = body();
         b.put("topic", "a".repeat(200));

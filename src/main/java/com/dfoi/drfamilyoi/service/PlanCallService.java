@@ -95,6 +95,14 @@ public class PlanCallService {
      */
     public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
                            Long priceVersion, boolean autoVoice, boolean free, boolean quick) {
+        return create(actor, pharmacist, topic, note, attachmentIds, priceVersion, autoVoice, free, quick, null);
+    }
+
+    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
+                           Long priceVersion, boolean autoVoice, boolean free, boolean quick, String previousQuickSearchId) {
+        if (previousQuickSearchId != null && (!quick || priceVersion == null || free)) {
+            throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("previousQuickSearchId requires quoted quick search");
+        }
         if (free && pharmacist != null)
             throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("a free request has no pharmacistId");
         String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
@@ -124,8 +132,13 @@ public class PlanCallService {
                     "p_version", priceVersion, "p_auto_voice", autoVoice, "p_topic", subject,
                     "p_note", n, "p_attachments", files);
             // Sent only when set, so this build still runs against a database without migration 168.
-            if (quick) call.put("p_quick", true);
-            r = rpc.call("quoted_plan_call_create", call);
+            if (previousQuickSearchId != null) {
+                call.put("p_previous", uuid(previousQuickSearchId, "previous quick search id"));
+                r = rpc.call("continue_quoted_plan_call", call);
+            } else {
+                if (quick) call.put("p_quick", true);
+                r = rpc.call("quoted_plan_call_create", call);
+            }
         } else {
             Map<String, Object> call = free ? args("p_actor", actor) : args("p_actor", actor, "p_pharmacist", chosen);
             if (subject != null) call.put("p_topic", subject);

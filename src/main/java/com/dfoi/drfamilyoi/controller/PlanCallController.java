@@ -39,7 +39,8 @@ public class PlanCallController {
         boolean free = Boolean.TRUE.equals(b.get("free"));
         // (168, DFOI-492) {quick: true} = "Tư vấn ngay": the quoted pharmacist gets 60 s, then the request moves on.
         return plan.create(jwt.getSubject(), text(b, "pharmacistId"), text(b, "topic"), text(b, "note"),
-                ids(b), version, Boolean.TRUE.equals(b.get("autoVoice")), free, Boolean.TRUE.equals(b.get("quick")));
+                ids(b), version, Boolean.TRUE.equals(b.get("autoVoice")), free, Boolean.TRUE.equals(b.get("quick")),
+                text(b, "previousQuickSearchId"));
     }
 
     /** (110) The request sheet: {@code {pharmacistId?, topic?, note?, attachmentIds?: [uuid]}}. */
