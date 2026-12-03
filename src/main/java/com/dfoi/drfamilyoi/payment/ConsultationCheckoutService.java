@@ -66,6 +66,12 @@ public class ConsultationCheckoutService {
         if (attempt != null && !UUID_TEXT.matcher(attempt).matches()) throw invalid("invalid attemptId");
         // Forwarded exactly as /slots returned it; parsed only to refuse garbage before the database.
         String startsAt = text(body, "startsAt");
+        boolean quick = startsAt == null && body != null && Boolean.TRUE.equals(body.get("quick"));
+        String previousQuickSearchId = text(body, "previousQuickSearchId");
+        if (previousQuickSearchId != null &&
+                (!quick || version == null || !UUID_TEXT.matcher(previousQuickSearchId).matches())) {
+            throw invalid("previousQuickSearchId requires a quoted instant quick search");
+        }
         // Migration 130: no pharmacistId = paid quick match (instant only) — every on-duty pharmacist sees the
         // request once it is paid, the first to accept takes the payment. A booking still needs its pharmacist.
         if (pharmacistId == null ? startsAt != null : !UUID_TEXT.matcher(pharmacistId).matches())
@@ -98,11 +104,18 @@ public class ConsultationCheckoutService {
             args.put("p_auto_voice", Boolean.TRUE.equals(body.get("autoVoice")));
             args.put("p_attempt", attempt);
             // (168, DFOI-492) "Tư vấn ngay" paid for: the request moves on to pharmacists at or below this price.
-            if (startsAt == null && body != null && Boolean.TRUE.equals(body.get("quick"))) args.put("p_quick", true);
+            if (previousQuickSearchId != null) {
+                args.remove("p_starts_at");
+                args.put("p_previous", previousQuickSearchId);
+            } else if (quick) {
+                args.put("p_quick", true);
+            }
         }
         JsonNode data;
         try {
-            data = consultRpc(version == null ? "create_consultation_payment" : "create_quoted_consultation_payment", args);
+            String function = previousQuickSearchId != null ? "continue_quoted_consultation_payment"
+                    : version == null ? "create_consultation_payment" : "create_quoted_consultation_payment";
+            data = consultRpc(function, args);
         } finally {
             if (startsAt != null && bookings != null) bookings.slotsChanged();
         }
@@ -175,8 +188,14 @@ public class ConsultationCheckoutService {
                 ConsultationRpc.args("p_actor", actor, "p_pharmacist", pharmacistId));
     }
 
-    public JsonNode paidFallbackQuote(Jwt jwt) {
-        return consultRpc("consultation_paid_fallback_quote", Map.of("p_actor", quoteActor(jwt)));
+    public JsonNode paidFallbackQuote(Jwt jwt, String previousQuickSearchId) {
+        String actor = quoteActor(jwt);
+        if (previousQuickSearchId == null) {
+            return consultRpc("consultation_paid_fallback_quote", Map.of("p_actor", actor));
+        }
+        if (!UUID_TEXT.matcher(previousQuickSearchId).matches()) throw invalid("invalid previousQuickSearchId");
+        return consultRpc("consultation_paid_fallback_quote",
+                Map.of("p_actor", actor, "p_previous", previousQuickSearchId));
     }
 
     private static String quoteActor(Jwt jwt) {

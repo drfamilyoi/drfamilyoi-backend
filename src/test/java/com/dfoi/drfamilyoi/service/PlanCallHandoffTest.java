@@ -51,6 +51,17 @@ class PlanCallHandoffTest {
     }
 
     @Test
+    void continuedSearchPassesTheOriginalRequestToTheDatabase() {
+        when(rpc.call(eq("continue_quoted_plan_call"), any())).thenReturn(json.readTree("""
+                {"id":"%s","status":"OPEN","waitedSeconds":42,"pharmacistTokens":[]}
+                """.formatted(PHARM)));
+        var result = service.create(PAT, PHARM, "Đau đầu", null, List.of(), 3L, false, false, true, REQ);
+        verify(rpc).call(eq("continue_quoted_plan_call"), argThat(args ->
+                PAT.equals(args.get("p_actor")) && REQ.equals(args.get("p_previous")) && !args.containsKey("p_quick")));
+        assertEquals(42, result.path("waitedSeconds").asInt());
+    }
+
+    @Test
     void detailOfAMovedQuickRequestPushesTheNewPharmacist() {
         when(rpc.call(eq("plan_call_detail"), any())).thenReturn(
                 json.readTree("{\"id\":\"" + REQ + "\",\"status\":\"OPEN\",\"quick\":true,\"handoffs\":1}"));
