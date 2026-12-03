@@ -25,9 +25,9 @@ public class ConsultationController {
     @GetMapping("/pharmacists")
     public ApiResponse directory(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue="20") int limit,
             @RequestParam(required=false) String afterId, @RequestParam(required=false) String ranking,
-            @RequestParam(required=false) String cursor) {
+            @RequestParam(required=false) String cursor, @RequestParam(defaultValue="false") boolean fresh) {
         if (ranking == null && cursor == null) return ApiResponse.of(0, "OK", service.directory(jwt, limit, afterId));
-        return ApiResponse.of(0, "OK", service.rankedDirectory(jwt, limit, ranking, cursor, afterId));
+        return ApiResponse.of(0, "OK", service.rankedDirectory(jwt, limit, ranking, cursor, afterId, fresh));
     }
     @GetMapping("/pharmacists/{id}")
     public ApiResponse pharmacistProfile(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,

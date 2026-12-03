@@ -63,6 +63,18 @@ public class JsonCache {
         return value;
     }
 
+    /** {@code load}'s result, written over whatever is cached at {@code key} (a caller that knows the entry is stale). */
+    public JsonNode refresh(String key, Duration ttl, Supplier<JsonNode> load) {
+        JsonNode value = load.get();
+        if (redis == null || value == null) return value;
+        try {
+            redis.opsForValue().set(key, json.writeValueAsString(value), ttl);
+        } catch (RuntimeException e) {
+            log.warn("[cache] write {} failed: {}", key, e.toString());
+        }
+        return value;
+    }
+
     /** INCR with the TTL set on the first hit (a fixed window); null when Redis is off or failing. */
     public Long increment(String key, Duration window) {
         if (redis == null) return null;
