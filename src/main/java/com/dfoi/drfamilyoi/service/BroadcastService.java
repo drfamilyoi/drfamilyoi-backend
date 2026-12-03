@@ -540,7 +540,8 @@ public class BroadcastService {
 
         try {
             boolean ok = fcm.send(new Notification(token, title, body,
-                    Map.of("type", "BROADCAST", "broadcast_id", broadcastId, "category", "SYSTEM_ANNOUNCEMENT")));
+                    Map.of("type", "BROADCAST", "broadcast_id", broadcastId, "category", "SYSTEM_ANNOUNCEMENT"),
+                    "general"));
             // FcmClient.send trả false khi và chỉ khi mã lỗi Firebase là UNREGISTERED
             return ok
                     ? new SendResult(userId, token, "SUCCESS", null)

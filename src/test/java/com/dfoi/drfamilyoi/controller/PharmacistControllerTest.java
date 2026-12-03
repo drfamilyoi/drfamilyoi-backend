@@ -108,6 +108,15 @@ class PharmacistControllerTest {
         return server;
     }
 
+    private void expectNoApprovedPortrait(MockRestServiceServer server, String lookup) {
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications?")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(requestTo(containsString(lookup + "=eq." + ME)))
+                .andExpect(requestTo(containsString("status=eq.APPROVED")))
+                .andExpect(requestTo(containsString("portrait_path=not.is.null")))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+    }
+
     private MockRestServiceServer adminServer(boolean isAdmin) {
         MockRestServiceServer server = supabaseServer();
         server.expect(ExpectedCount.manyTimes(), requestTo(startsWith(DB + "/rest/v1/users")))
@@ -128,6 +137,7 @@ class PharmacistControllerTest {
                 .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
                         .json("{\"p_application\":\"" + ME + "\",\"p_admin\":\"" + ME + "\",\"p_notes\":null}", true))
                 .andRespond(withSuccess("\"APPROVED\"", MediaType.APPLICATION_JSON));
+        expectNoApprovedPortrait(server, "id");
         mvc.perform(post("/admin/pharmacist-applications/" + ME + "/review").header("Authorization", signedInAsAdmin())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true,\"acknowledged\":true}"))
                 .andExpect(status().isOk())
@@ -231,6 +241,7 @@ class PharmacistControllerTest {
         server.expect(once(), requestTo(DB + "/rest/v1/rpc/my_suspension_reason"))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("\"Khiếu nại đang xử lý\"", MediaType.APPLICATION_JSON));
+        expectNoApprovedPortrait(server, "user_id");
         mvc.perform(get("/api/v1/auth/pharmacist/session").header("Authorization", signedIn()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.user.pharmacistStatus").value("SUSPENDED"))
@@ -243,7 +254,7 @@ class PharmacistControllerTest {
     void sessionForAnApprovedPharmacist() throws Exception {
         MockRestServiceServer server = supabaseServer();
         session(server, """
-                [{"full_name":"A","email":"a@x.vn","avatar_url":null,"role":"PHARMACIST",
+                [{"full_name":"A","email":"a@x.vn","avatar_url":"https://example.supabase.co/storage/v1/object/public/avatars/approved/avatar.jpg","role":"PHARMACIST",
                   "pharmacist_applications":[],"pharmacist_profiles":[{"suspended":false}]}]""")
                 .andExpect(jsonPath("$.user.pharmacistStatus").value("APPROVED"))
                 .andExpect(jsonPath("$.user.reason").isEmpty());
