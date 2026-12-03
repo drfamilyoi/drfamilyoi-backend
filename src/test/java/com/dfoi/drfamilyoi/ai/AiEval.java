@@ -62,7 +62,7 @@ class AiEval {
         // Loud, not skipped: -Pevals runs nothing else, so "0 tests, green" would lie.
         assertTrue(key != null && !key.isBlank(), "set GEMINI_API_KEY to run the evals");
         String model = System.getenv().getOrDefault("GEMINI_MODEL", "gemini-4-hydrogen");
-        GeminiClient gemini = new GeminiClient(new AiProperties(key, model, null, null), RestClient.builder());
+        GeminiClient gemini = new GeminiClient(new AiProperties(key, model, null, null, null), RestClient.builder());
 
         JsonNode root;
         try (InputStream in = AiEval.class.getResourceAsStream("/ai-evals.json")) {

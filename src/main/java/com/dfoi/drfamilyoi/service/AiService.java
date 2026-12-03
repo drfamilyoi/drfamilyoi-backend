@@ -111,6 +111,11 @@ public class AiService {
     }
 
     public AiReply chat(Jwt jwt, JsonNode body) {
+        return chat(jwt, body, false);
+    }
+
+    /** @param fallback the app's one retry after a 502: Gemini over {@code GEMINI_FALLBACK_URL}. */
+    public AiReply chat(Jwt jwt, JsonNode body, boolean fallback) {
         // Checked per request, not at boot: a missing LLM key must not stop the
         // service from coming up and answering /health.
         if (!props.configured()) throw new HttpError(HttpStatus.SERVICE_UNAVAILABLE, "ai is not configured");
@@ -121,7 +126,9 @@ public class AiService {
         if (crisis != null) return crisis;
         if (cap.overQuota(jwt.getSubject())) throw new HttpError(HttpStatus.TOO_MANY_REQUESTS, "too many requests");
 
-        return metered(jwt.getSubject(), () -> answer(jwt, messages));
+        if (fallback) log.info("[ai/chat] fallback route user={}", jwt.getSubject());
+        GeminiClient route = fallback ? gemini.fallback() : gemini;
+        return metered(jwt.getSubject(), () -> answer(jwt, messages, route));
     }
 
     /**
@@ -148,7 +155,7 @@ public class AiService {
         }
     }
 
-    private AiReply answer(Jwt jwt, List<ChatMessage> messages) {
+    private AiReply answer(Jwt jwt, List<ChatMessage> messages, GeminiClient gemini) {
         // Charged like any answer (metered keeps the message), flagged for Admin, model never called.
         AiReply drugging = SafetyRules.drugging(messages);
         if (drugging != null) {

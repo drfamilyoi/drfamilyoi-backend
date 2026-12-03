@@ -2,6 +2,7 @@ package com.dfoi.drfamilyoi.ai;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -31,18 +32,34 @@ public class GeminiClient {
 
     private final AiProperties props;
     private final RestClient http;
+    /** The other route ({@code GEMINI_FALLBACK_URL}); null on the fallback client itself. */
+    private final GeminiClient fallback;
 
+    @Autowired
     public GeminiClient(AiProperties props, RestClient.Builder builder) {
+        this(props, client(builder, props.geminiBaseUrl(), props.geminiProxySecret()),
+                new GeminiClient(props, client(builder, props.geminiFallbackUrl(), props.geminiProxySecret()), null));
+    }
+
+    private GeminiClient(AiProperties props, RestClient http, GeminiClient fallback) {
         this.props = props;
+        this.http = http;
+        this.fallback = fallback;
+    }
+
+    /** The same client over the second route, for the app's one retry after a 502. */
+    public GeminiClient fallback() {
+        return fallback == null ? this : fallback;
+    }
+
+    private static RestClient client(RestClient.Builder builder, String baseUrl, String secret) {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory();
         factory.setReadTimeout(TIMEOUT);
-        this.http = builder.clone()
-                .baseUrl(props.geminiBaseUrl())
+        boolean proxy = !AiProperties.GOOGLE.equals(baseUrl) && secret != null && !secret.isBlank();
+        return builder.clone()
+                .baseUrl(baseUrl)
                 .requestFactory(factory)
-                .defaultHeaders(h -> {
-                    String secret = props.geminiProxySecret();
-                    if (secret != null && !secret.isBlank()) h.set("x-proxy-secret", secret);
-                })
+                .defaultHeaders(h -> { if (proxy) h.set("x-proxy-secret", secret); })
                 .build();
     }
 

@@ -8,6 +8,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
@@ -29,9 +30,11 @@ public class AiController {
         this.ai = ai;
     }
 
+    /** {@code X-AI-Route: fallback} = the app's one retry after a 502, over the second Gemini route. */
     @PostMapping("/ai/chat")
-    public AiReply chat(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) JsonNode body) {
-        return ai.chat(jwt, body);
+    public AiReply chat(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) JsonNode body,
+                        @RequestHeader(value = "X-AI-Route", required = false) String route) {
+        return ai.chat(jwt, body, "fallback".equals(route));
     }
 
     /** DFOI-42 / DFOI-60: {@code {"name": "Augmentin"}} → conflicts with the profile and the active plans. */

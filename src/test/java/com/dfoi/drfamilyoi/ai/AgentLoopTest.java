@@ -47,7 +47,7 @@ class AgentLoopTest {
         final List<List<JsonNode>> sent = new ArrayList<>();
 
         ScriptedGemini(JsonNode... script) {
-            super(new AiProperties("test-key", "test-model", null, null), RestClient.builder());
+            super(new AiProperties("test-key", "test-model", null, null, null), RestClient.builder());
             this.script = new ArrayList<>(List.of(script));
         }
 

@@ -69,6 +69,8 @@ ai:
   # Empty = Google directly. The Tokyo proxy (proxy/gemini/) when Google geo-blocks Render.
   gemini-base-url: ${GEMINI_BASE_URL:}
   gemini-proxy-secret: ${GEMINI_PROXY_SECRET:}
+  # Second route for the app's retry after a 502 (X-AI-Route: fallback). Empty = Google directly.
+  gemini-fallback-url: ${GEMINI_FALLBACK_URL:}
 
 # Reminder job. CRON_SECRET must be set or POST /jobs/reminders refuses every
 # call — it fails closed on purpose.
