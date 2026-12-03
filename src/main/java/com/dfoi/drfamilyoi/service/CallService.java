@@ -6,6 +6,7 @@ import com.dfoi.drfamilyoi.call.ZegoToken;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,14 +46,18 @@ public class CallService {
     public static final String ANSWERED = "CALL_ANSWERED";
     private static final Pattern DEVICE = Pattern.compile("[A-Za-z0-9_-]{8,64}");
 
+    static final String SESSION_ENDED_TITLE = "Phiên tư vấn đã kết thúc";
+
     private final ConsultationRpc rpc;
     private final FcmClient fcm;
     private final ZegoProperties zego;
+    private final Inbox inbox;
 
-    public CallService(ConsultationRpc rpc, FcmClient fcm, ZegoProperties zego) {
+    public CallService(ConsultationRpc rpc, FcmClient fcm, ZegoProperties zego, Inbox inbox) {
         this.rpc = rpc;
         this.fcm = fcm;
         this.zego = zego;
+        this.inbox = inbox;
     }
 
     /** Caller starts a call: a token for them, a push for the other side. */
@@ -170,11 +175,14 @@ public class CallService {
                     ? "Phiên tư vấn tự động kết thúc sau 5 phút không có cuộc gọi."
                     : "Đã hết thời gian của lượt gọi.";
             for (String side : new String[] {"patientTokens", "pharmacistTokens"}) {
+                Map<String, String> data = Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", id,
+                        "role", side.startsWith("patient") ? "PATIENT" : "PHARMACIST");
+                // One inbox row per person (089 finds them from sessionId + role), not one per device,
+                // and also for someone with no registered device. The pushes below then skip the inbox.
+                inbox.record(null, null, SESSION_ENDED_TITLE, body, data);
                 for (JsonNode t : s.path(side)) {
-                    push(new Notification(t.asString(""), "Phiên tư vấn đã kết thúc", body,
-                            Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", id,
-                                    "role", side.startsWith("patient") ? "PATIENT" : "PHARMACIST"),
-                            ConsultationWorkspaceService.CHANNEL), ConsultationWorkspaceService.ENDED);
+                    push(new Notification(t.asString(""), SESSION_ENDED_TITLE, body, data,
+                            ConsultationWorkspaceService.CHANNEL), ConsultationWorkspaceService.ENDED, false);
                 }
             }
         }
@@ -254,9 +262,15 @@ public class CallService {
     }
 
     private void push(Notification n, String type) {
+        push(n, type, true);
+    }
+
+    /** {@code recordInbox} false: the caller already wrote the one inbox row for this person. */
+    private void push(Notification n, String type, boolean recordInbox) {
         if (n.token().isBlank()) return;
         try {
-            fcm.send(n);
+            if (recordInbox) fcm.send(n);
+            else fcm.send(n, false);
         } catch (RuntimeException e) {
             log.warn("[call/push] {} {}", type, e.getClass().getSimpleName());
         }

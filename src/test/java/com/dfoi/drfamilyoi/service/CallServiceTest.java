@@ -5,6 +5,7 @@ import com.dfoi.drfamilyoi.call.ZegoProperties;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
+import com.dfoi.drfamilyoi.jobs.Inbox;
 import com.dfoi.drfamilyoi.jobs.Notification;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -39,7 +40,7 @@ class CallServiceTest {
     void unconfiguredAnswers503AndWritesNothing() {
         ConsultationRpc rpc = mock(ConsultationRpc.class);
         FcmClient fcm = mock(FcmClient.class);
-        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, null));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, null), mock(Inbox.class));
 
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertThrows(HttpError.class,
                 () -> calls.start(PAT, ID, "VOICE")).getStatus());
@@ -61,7 +62,7 @@ class CallServiceTest {
             when(rpc.call(eq("call_start"), any())).thenReturn(JSON.readTree(
                     "{\"call_id\":\"" + ID + "\",\"session_id\":\"" + ID + "\",\"type\":\"VOICE\",\"callee_token\":" + token + "}"));
             when(fcm.send(any())).thenReturn(false);
-            CallService calls = new CallService(rpc, fcm, zego);
+            CallService calls = new CallService(rpc, fcm, zego, mock(Inbox.class));
 
             assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, assertThrows(HttpError.class,
                     () -> calls.start(PAT, ID, "VOICE")).getStatus());
@@ -73,7 +74,7 @@ class CallServiceTest {
         when(rpc.call(eq("call_start"), any())).thenReturn(JSON.readTree(
                 "{\"call_id\":\"" + ID + "\",\"session_id\":\"" + ID + "\",\"type\":\"VOICE\",\"callee_token\":\"tok\"}"));
         when(fcm.send(any())).thenThrow(new IllegalStateException("FCM down"));
-        assertEquals(ID, new CallService(rpc, fcm, zego).start(PAT, ID, "VOICE").get("callId"));
+        assertEquals(ID, new CallService(rpc, fcm, zego, mock(Inbox.class)).start(PAT, ID, "VOICE").get("callId"));
         verify(rpc, never()).call(eq("call_end"), any());
     }
 
@@ -88,7 +89,7 @@ class CallServiceTest {
                 + "\",\"type\":\"VIDEO\",\"callee_id\":\"" + PH + "\",\"callee_token\":\"tok-old\","
                 + "\"callee_tokens\":[\"tok-a\",\"tok-dead\",\"tok-b\",\"tok-a\"]}"));
         when(fcm.send(any())).thenAnswer(i -> !((Notification) i.getArgument(0)).token().equals("tok-dead"));
-        CallService calls = new CallService(rpc, fcm, zego);
+        CallService calls = new CallService(rpc, fcm, zego, mock(Inbox.class));
         calls.start(PAT, ID, "VIDEO");
         // Registered devices: data only, with the callee so a signed-out device stays silent.
         verify(fcm, times(3)).send(argThat(n -> n != null && n.isDataOnly() && "INCOMING_CALL".equals(n.data().get("type"))
@@ -128,7 +129,7 @@ class CallServiceTest {
         ConsultationRpc rpc = mock(ConsultationRpc.class);
         FcmClient fcm = mock(FcmClient.class);
         when(rpc.call(eq("call_event"), any())).thenReturn(JSON.readTree("{\"other_token\":\"tok-ph\"}"));
-        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET), mock(Inbox.class));
 
         assertEquals(HttpStatus.OK, calls.callback(logout()));
         verify(fcm).send(Notification.dataOnly("tok-ph", Map.of("type", CallService.ENDED, "callId", ID)));
@@ -141,7 +142,7 @@ class CallServiceTest {
         when(rpc.call(eq("call_event"), any())).thenReturn(JSON.readTree("{\"other_token\":null}"));
         when(rpc.call(eq("call_end"), any())).thenReturn(JSON.readTree(
                 "{\"call_id\":\"" + ID + "\",\"ended\":false,\"other_token\":null}"));
-        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET), mock(Inbox.class));
 
         calls.callback(logout());
         calls.end(PAT, ID, null);
@@ -154,7 +155,7 @@ class CallServiceTest {
         FcmClient fcm = mock(FcmClient.class);
         when(rpc.call(eq("call_end"), any())).thenReturn(JSON.readTree(
                 "{\"call_id\":\"" + ID + "\",\"ended\":false,\"other_token\":\"tok-ph\"}"));
-        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, null));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, null), mock(Inbox.class));
 
         calls.end(PAT, ID, null);
         verify(fcm).send(Notification.dataOnly("tok-ph", Map.of("type", CallService.ENDED, "callId", ID)));
@@ -165,12 +166,45 @@ class CallServiceTest {
         ConsultationRpc rpc = mock(ConsultationRpc.class);
         FcmClient fcm = mock(FcmClient.class);
         when(rpc.call(eq("call_event"), any())).thenReturn(JSON.readTree("{}"));
-        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, SECRET), mock(Inbox.class));
 
         Map<String, String> fields = new java.util.HashMap<>(logout());
         fields.put("event", "room_login");
         calls.callback(fields);
         verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void idleEndWritesOneInboxRowPerPersonNotPerDevice() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        Inbox inbox = mock(Inbox.class);
+        // Patient on one device, pharmacist on two (the 03/12 duplicate), plus a session whose patient has none.
+        when(rpc.call(eq("claim_plan_call_timeouts"), any())).thenReturn(JSON.readTree("""
+                {"endedCalls": [], "endedSessions": [
+                  {"sessionId": "%s", "reason": "FREE_IDLE_TIMEOUT",
+                   "patientTokens": ["tok-pat"], "pharmacistTokens": ["tok-ph-1", "tok-ph-2"]},
+                  {"sessionId": "%s", "patientTokens": [], "pharmacistTokens": ["tok-ph-1"]}]}
+                """.formatted(ID, PAT)));
+        CallService calls = new CallService(rpc, fcm, new ZegoProperties(null, null, null), inbox);
+
+        calls.timeouts();
+
+        String idle = "Phiên tư vấn tự động kết thúc sau 5 phút không có cuộc gọi.";
+        String quota = "Đã hết thời gian của lượt gọi.";
+        verify(inbox).record(null, null, CallService.SESSION_ENDED_TITLE, idle,
+                Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", ID, "role", "PATIENT"));
+        verify(inbox).record(null, null, CallService.SESSION_ENDED_TITLE, idle,
+                Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", ID, "role", "PHARMACIST"));
+        // No device still gets the inbox row.
+        verify(inbox).record(null, null, CallService.SESSION_ENDED_TITLE, quota,
+                Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", PAT, "role", "PATIENT"));
+        verify(inbox).record(null, null, CallService.SESSION_ENDED_TITLE, quota,
+                Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", PAT, "role", "PHARMACIST"));
+        verify(inbox, times(4)).record(any(), any(), any(), any(), any());
+        // Every device still gets its push, none of them writes a second inbox row.
+        verify(fcm, times(4)).send(argThat(n -> n != null && !n.isDataOnly()), eq(false));
+        verify(fcm, never()).send(argThat(n -> n != null && !n.isDataOnly()));
     }
 
     private static Map<String, String> logout() {
