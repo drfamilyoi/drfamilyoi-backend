@@ -1,5 +1,6 @@
 package com.dfoi.drfamilyoi.service;
 
+import com.dfoi.drfamilyoi.cache.JsonCache;
 import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
 import com.dfoi.drfamilyoi.consultation.ConsultationFees;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
@@ -8,12 +9,14 @@ import com.dfoi.drfamilyoi.jobs.Notification;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -39,6 +42,26 @@ public class BookingService {
     private final ConsultationFees fees;
     private final Inbox inbox;
 
+    /**
+     * DFOI-491: {@code GET /slots} is cached per pharmacist for {@link #SLOTS_TTL} (S55 reads it on open, on resume
+     * and after every refusal). Every booking change this service sees bumps {@link #SLOTS_GENERATION}, which drops
+     * all cached slots; changes made elsewhere (schedule edits in Supabase, hold expiry, the expiry job) are bounded
+     * by the TTL. A stale slot only costs a 409/4101 when booking it, which S55 already handles by reloading.
+     */
+    public static final Duration SLOTS_TTL = Duration.ofSeconds(15);
+    public static final String SLOTS_GENERATION = JsonCache.key("slotsgen", "all");
+    private JsonCache cache = JsonCache.OFF;
+
+    @Autowired(required = false)
+    void setCache(JsonCache cache) {
+        this.cache = cache;
+    }
+
+    /** Drops every cached {@code /slots} answer. */
+    public void slotsChanged() {
+        cache.bump(SLOTS_GENERATION);
+    }
+
     public BookingService(SupabaseClients clients, FcmClient fcm, ConsultationFees fees, Inbox inbox) {
         this.clients = clients; this.fcm = fcm; this.fees = fees; this.inbox = inbox;
     }
@@ -46,7 +69,11 @@ public class BookingService {
     /** The free slots (068) plus, DFOI-308, the {@code fee} one of them costs (null: the pharmacist has no price). */
     public JsonNode slots(Jwt jwt, String pharmacistId) {
         String id = uuid(pharmacistId).toString();
-        JsonNode data = call("slots", actor(jwt), Map.of("pharmacistId", id));
+        UUID actor = actor(jwt);
+        // The free slots do not depend on the viewer (068 only checks the account exists, which the JWT and the
+        // revoked-session filter already did), so one entry serves every patient looking at this pharmacist.
+        String key = JsonCache.key("slots", cache.generation(SLOTS_GENERATION), id);
+        JsonNode data = cache.get(key, SLOTS_TTL, () -> call("slots", actor, Map.of("pharmacistId", id)));
         if (data instanceof ObjectNode obj) {
             JsonNode fee = fees.of(List.of(id)).get(id);
             if (fee == null) obj.putNull("fee"); else obj.set("fee", fee);
@@ -84,7 +111,11 @@ public class BookingService {
     }
 
     public JsonNode accept(Jwt jwt, String id) {
-        return withPush(call("accept", actor(jwt), Map.of("id", uuid(id).toString())));
+        try {
+            return withPush(call("accept", actor(jwt), Map.of("id", uuid(id).toString())));
+        } finally {
+            slotsChanged();
+        }
     }
 
     public JsonNode reject(Jwt jwt, String id, String reason) {
@@ -92,7 +123,11 @@ public class BookingService {
         Map<String, Object> args = new HashMap<>();
         args.put("id", uuid(id).toString());
         args.put("reason", text(reason, 500, false));
-        return withPush(call("reject", actor, args));
+        try {
+            return withPush(call("reject", actor, args));
+        } finally {
+            slotsChanged();
+        }
     }
 
     public JsonNode join(Jwt jwt, String id) {
@@ -102,6 +137,7 @@ public class BookingService {
     /** Cron: expires unanswered requests, then pushes the patient once per expired booking. */
     public Map<String, Object> sweep() {
         JsonNode data = call("sweep", null, Map.of());
+        if (data.path("expired").asInt(0) > 0) slotsChanged();
         int notified = 0;
         for (JsonNode n : data.path("notify")) {
             String time = time(n.path("startsAt").asString(null));
@@ -129,7 +165,13 @@ public class BookingService {
         Map<String, Object> body = new HashMap<>();
         body.put("p_actor", actor);
         body.put("p_arguments", args);
-        JsonNode data = rpc("plan_booking_create", body);
+        JsonNode data;
+        try {
+            data = rpc("plan_booking_create", body);
+        } finally {
+            // Also on a 409/4101: the slot S55 showed was taken, so its next read must not come from the cache.
+            slotsChanged();
+        }
         JsonNode notify = data.path("notify");
         if (data instanceof ObjectNode obj) obj.remove("notify");
         JsonNode booking = data.path("booking");
@@ -143,6 +185,7 @@ public class BookingService {
      * this sends the pharmacist the BOOKING_REQUESTED push.
      */
     public void notifyRequested(JsonNode notify, String bookingId) {
+        slotsChanged();
         pushRequested(notify.path("token").asString(null), notify.path("patientName").asString("Bệnh nhân"),
                 notify.path("startsAt").asString(null), bookingId);
     }

@@ -1,11 +1,13 @@
 package com.dfoi.drfamilyoi.payment;
 
+import com.dfoi.drfamilyoi.service.BookingService;
 import com.dfoi.drfamilyoi.consultation.ConsultationFailure;
 import com.dfoi.drfamilyoi.consultation.ConsultationFees;
 import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
@@ -38,6 +40,7 @@ public class ConsultationCheckoutService {
     private final Gateways gateways;
     private final PaymentProperties props;
     private final ConsultationFees fees;
+    private BookingService bookings;
 
     public ConsultationCheckoutService(SupabaseClients supabase, Gateways gateways, PaymentProperties props,
                                        ConsultationFees fees) {
@@ -45,6 +48,12 @@ public class ConsultationCheckoutService {
         this.gateways = gateways;
         this.props = props;
         this.fees = fees;
+    }
+
+    /** DFOI-491: a booking checkout holds (or fails to hold) a slot, so cached {@code /slots} answers are dropped. */
+    @Autowired(required = false)
+    void setBookings(BookingService bookings) {
+        this.bookings = bookings;
     }
 
     /** The {@code data} of the 201: the PENDING payment and where to pay it. */
@@ -89,7 +98,12 @@ public class ConsultationCheckoutService {
             args.put("p_auto_voice", Boolean.TRUE.equals(body.get("autoVoice")));
             args.put("p_attempt", attempt);
         }
-        JsonNode data = consultRpc(version == null ? "create_consultation_payment" : "create_quoted_consultation_payment", args);
+        JsonNode data;
+        try {
+            data = consultRpc(version == null ? "create_consultation_payment" : "create_quoted_consultation_payment", args);
+        } finally {
+            if (startsAt != null && bookings != null) bookings.slotsChanged();
+        }
 
         // ponytail: the RPC answers camelCase; order() reads a payments row, so hand it one.
         // Built inside the try: the row is already committed, so a malformed one must fail it too.

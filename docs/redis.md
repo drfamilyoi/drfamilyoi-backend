@@ -24,6 +24,7 @@ so no user id or text is readable in Redis.
 | `rx` | `find_drugs` / `find_foods` RPC result by exact name list (AI chat agent, `/ai/medication-check`) | 24 h | no — see "drug data reload" |
 | `aicap` | the 30 messages/hour anti-abuse counter of `/ai/chat` and OCR (`SpendCap`) | 1 h window | — |
 | `hist` | `POST /api/v1/history/{rpc}`: `consultation_history`, `consultation_history_item`, `consultation_history_totals` (084), per user | 30 s | `histgen` generation bump on `POST …/consultations/{id}/end` and `…/rating`, for both patient and pharmacist |
+| `slots` | `GET /api/v1/bookings/slots` (068 `slots`), per pharmacist, shared by every viewer (the free slots do not depend on who asks; the `fee` is added after the cache) | 15 s | `slotsgen` generation bump on every booking change the BE sees: quota booking create (also on 409/4101), paid booking created, accept, reject, sweep that expired something, and a booking checkout (slot hold). Changes made elsewhere (schedule edits, hold expiry, subscription expiry job) are bounded by the TTL; a stale slot only costs a 409/4101 that S55 handles by reloading. DFOI-491 |
 
 Not cached: Gemini answers (each reply depends on the whole conversation, the profile and the safety
 rules), payments, quota (`ai_quota_reserve`), anything written.
