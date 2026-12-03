@@ -277,9 +277,9 @@ public class PharmacistService {
         if (!isValidLicenceNumber(f.licenceNumber())) {
             throw HttpError.badRequest(LICENCE_NUMBER_INVALID);
         }
+        // Chuyên môn không xác minh được nên app không còn hỏi; vẫn nhận nếu client cũ gửi. Rỗng → [].
         List<String> specialties = f.specialties() == null ? List.of()
                 : f.specialties().stream().filter(s -> !isBlank(s)).map(String::trim).toList();
-        if (specialties.isEmpty()) throw HttpError.badRequest("at least one specialty is required");
         LocalDate licenceIssuedOn = licenceIssuedOn(f.licenceIssuedOn(), LocalDate.now(VN_ZONE));
         // licence_year (deprecated) chỉ còn được suy ra từ ngày cấp, không nhận từ client.
         Integer licenceYear = licenceIssuedOn.getYear();

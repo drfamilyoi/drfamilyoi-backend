@@ -315,7 +315,6 @@ class PharmacistControllerTest {
         Map<String, Consumer<Map<String, String[]>>> paramCases = new LinkedHashMap<>();
         paramCases.put("certificateName is required", p -> p.remove("certificateName"));
         paramCases.put(LICENCE_INVALID, p -> p.put("licenceNumber", new String[]{"1198"}));
-        paramCases.put("at least one specialty is required", p -> p.remove("specialties"));
         paramCases.put("yearsExperience must be a whole number of years", p -> p.put("yearsExperience", new String[]{"6.5"}));
         paramCases.put("proposedFeeVnd phải từ 50000 và chia hết cho 1000", p -> p.put("proposedFeeVnd", new String[]{"49000"}));
         paramCases.put("licenceIssuedOn is required (yyyy-MM-dd)", p -> p.remove("licenceIssuedOn"));
@@ -354,6 +353,13 @@ class PharmacistControllerTest {
                     .andExpect(status().isBadRequest())
                     .andExpect(content().json("{\"error\":\"" + c.getKey() + "\"}"));
         }
+        // Chuyên môn không còn bắt buộc (không xác minh được): thiếu specialties vẫn đi tiếp tới kiểm tra sau nó.
+        Map<String, String[]> noSpecialty = validParams();
+        noSpecialty.remove("specialties");
+        noSpecialty.put("yearsExperience", new String[]{"6.5"});
+        mvc.perform(application(noSpecialty, validFiles()).header("Authorization", auth))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().json("{\"error\":\"yearsExperience must be a whole number of years\"}"));
         verifyNoInteractions(supabase);
     }
 
