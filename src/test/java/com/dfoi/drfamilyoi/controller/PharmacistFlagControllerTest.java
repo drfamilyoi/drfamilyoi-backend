@@ -188,6 +188,7 @@ class PharmacistFlagControllerTest {
                         [{
                           "full_name": "DS. Nguyễn Văn A",
                           "email": "ph@drfamilyoi.vn",
+                          "avatar_url": "https://example.supabase.co/storage/v1/object/public/avatars/ph/avatar.jpg",
                           "role": "PHARMACIST",
                           "pharmacist_applications": [{"status": "APPROVED"}],
                           "pharmacist_profiles": [{"suspended": false}]
