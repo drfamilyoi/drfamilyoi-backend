@@ -84,6 +84,16 @@ public class PlanCallService {
      */
     public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
                            Long priceVersion, boolean autoVoice, boolean free) {
+        return create(actor, pharmacist, topic, note, attachmentIds, priceVersion, autoVoice, free, false);
+    }
+
+    /**
+     * (168, DFOI-492) {@code quick}: "Tư vấn ngay" — the pharmacist is the server's own quote, not the patient's
+     * choice. The database gives each pharmacist 60 s and moves the same request to the next one on a timeout or a
+     * decline; {@link #detail} and {@link #reject} push whoever it moved to.
+     */
+    public JsonNode create(String actor, String pharmacist, String topic, String note, java.util.List<String> attachmentIds,
+                           Long priceVersion, boolean autoVoice, boolean free, boolean quick) {
         if (free && pharmacist != null)
             throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("a free request has no pharmacistId");
         String chosen = pharmacist == null ? null : uuid(pharmacist, "pharmacist id");
@@ -109,12 +119,12 @@ public class PlanCallService {
             if (chosen == null || subject == null) {
                 throw com.dfoi.drfamilyoi.exception.HttpError.badRequest("pharmacist and topic required");
             }
-            r = rpc.call(
-                    "quoted_plan_call_create", 
-                    args("p_actor", actor, "p_pharmacist", chosen,
+            Map<String, Object> call = args("p_actor", actor, "p_pharmacist", chosen,
                     "p_version", priceVersion, "p_auto_voice", autoVoice, "p_topic", subject,
-                    "p_note", n, "p_attachments", files)
-            );
+                    "p_note", n, "p_attachments", files);
+            // Sent only when set, so this build still runs against a database without migration 168.
+            if (quick) call.put("p_quick", true);
+            r = rpc.call("quoted_plan_call_create", call);
         } else {
             Map<String, Object> call = free ? args("p_actor", actor) : args("p_actor", actor, "p_pharmacist", chosen);
             if (subject != null) call.put("p_topic", subject);
@@ -126,6 +136,7 @@ public class PlanCallService {
         String id = r.path("id").asString("");
         String title = free ? "Yêu cầu tư vấn miễn phí" : "Yêu cầu gọi theo gói";
         String body = free ? "Có người cần tư vấn miễn phí (nhắn tin, gọi thoại). Nhận trước khi hết giờ chờ."
+                    : quick ? QUICK_BODY
                     : pharmacist == null ? "Có người cần tư vấn ngay. Nhận trước khi hết 3 phút."
                                          : "Một bệnh nhân chọn bạn để tư vấn. Nhận trước khi hết 3 phút.";
         for (JsonNode t : r.path("pharmacistTokens")) {
@@ -141,7 +152,31 @@ public class PlanCallService {
     }
 
     public JsonNode detail(String actor, String request) {
-        return rpc.call("plan_call_detail", args("p_actor", actor, "p_request", uuid(request, "request id")));
+        JsonNode r = rpc.call("plan_call_detail", args("p_actor", actor, "p_request", uuid(request, "request id")));
+        if (r.path("quick").asBoolean(false) && r.path("handoffs").asInt(0) > 0) pushHandoff(r.path("id").asString(""));
+        return r;
+    }
+
+    private static final String QUICK_BODY = "Có người cần tư vấn ngay. Bạn có 60 giây để nhận.";
+
+    /**
+     * (168) The request just moved to another pharmacist (timeout seen by {@link #detail}, or a decline): push them
+     * once. {@code claim_quick_offer_push} answers with tokens only the first time per move, so polling every few
+     * seconds does not repeat it. Best effort: p15 polls too.
+     */
+    private void pushHandoff(String request) {
+        if (request.isBlank()) return;
+        JsonNode r;
+        try {
+            r = rpc.call("claim_quick_offer_push", args("p_request", request));
+        } catch (RuntimeException e) {
+            log.warn("[plan-call/handoff] {}", e.getClass().getSimpleName());
+            return;
+        }
+        for (JsonNode t : r.path("pharmacistTokens")) {
+            push(new Notification(t.asString(""), "Yêu cầu tư vấn ngay", QUICK_BODY,
+                    Map.of("type", REQUEST, "requestId", request), ConsultationNotificationService.CHANNEL), REQUEST);
+        }
     }
 
     /** Cancelling starts the 30-second cooldown — only when it really cancelled (accepted / expired meanwhile: no clock). */
@@ -174,7 +209,10 @@ public class PlanCallService {
     }
 
     public JsonNode reject(String actor, String request) {
-        return rpc.call("plan_call_reject", args("p_actor", actor, "p_request", uuid(request, "request id")));
+        String id = uuid(request, "request id");
+        JsonNode r = rpc.call("plan_call_reject", args("p_actor", actor, "p_request", id));
+        pushHandoff(id); // (168) a quick request moves on instead of closing; nothing to push otherwise.
+        return r;
     }
 
     /** Tokens are for this service only; the app never sees another person's device tokens. */

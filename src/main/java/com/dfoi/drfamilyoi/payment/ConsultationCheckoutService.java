@@ -97,6 +97,8 @@ public class ConsultationCheckoutService {
             args.put("p_test_divisor", props.payosTestDivisor());
             args.put("p_auto_voice", Boolean.TRUE.equals(body.get("autoVoice")));
             args.put("p_attempt", attempt);
+            // (168, DFOI-492) "Tư vấn ngay" paid for: the request moves on to pharmacists at or below this price.
+            if (startsAt == null && body != null && Boolean.TRUE.equals(body.get("quick"))) args.put("p_quick", true);
         }
         JsonNode data;
         try {
