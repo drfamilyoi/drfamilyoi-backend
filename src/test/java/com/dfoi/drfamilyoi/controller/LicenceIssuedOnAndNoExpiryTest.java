@@ -4,6 +4,7 @@ import com.dfoi.drfamilyoi.service.ApplicationPrecheckService;
 import com.dfoi.drfamilyoi.common.LicenceRules;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.service.DashboardService;
+import com.dfoi.drfamilyoi.service.OperationsAttentionService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
 import com.dfoi.drfamilyoi.supabase.SupabaseProperties;
@@ -75,7 +76,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *     tuyệt đối không còn truy vấn licence_expires_on).
  */
 @WebMvcTest({PharmacistController.class, DashboardController.class})
-@Import({SecurityConfig.class, PharmacistService.class, DashboardService.class})
+@Import({SecurityConfig.class, PharmacistService.class, DashboardService.class, OperationsAttentionService.class})
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",
@@ -378,6 +379,22 @@ class LicenceIssuedOnAndNoExpiryTest {
                 .andExpect(jsonPath("$[1].licence_issued_on").isEmpty())
                 .andExpect(jsonPath("$[1].licence_year").value(2018));
 
+        server.verify();
+    }
+
+    @Test
+    void applicationLinkedFromDashboardLoadsById() throws Exception {
+        MockRestServiceServer server = bindSupabase(true);
+        server.expect(once(), requestTo(startsWith(DB + "/rest/v1/pharmacist_applications")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(requestTo(containsString("id=eq." + ME)))
+                .andRespond(withSuccess("""
+                        [{"id":"%s","status":"PENDING","licence_issued_on":"2021-08-15"}]
+                        """.formatted(ME), MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/pharmacist-applications/" + ME).header("Authorization", signedInAsAdmin()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(ME))
+                .andExpect(jsonPath("$.licence_year").value(2021));
         server.verify();
     }
 

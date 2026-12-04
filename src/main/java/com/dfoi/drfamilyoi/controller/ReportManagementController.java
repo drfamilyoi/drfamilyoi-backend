@@ -73,7 +73,9 @@ public class ReportManagementController {
             @AuthenticationPrincipal Jwt jwt,
             @PathVariable String id) {
         checkAdminRole(jwt);
-        return reportManagement.getReportDetail(id);
+        Map<String, Object> detail = new java.util.LinkedHashMap<>(reportManagement.getReportDetail(id));
+        detail.put("viewer_id", jwt.getSubject());
+        return detail;
     }
 
     @Operation(summary = "Admin nhận xử lý ca khiếu nại (atomic conditional claim)")

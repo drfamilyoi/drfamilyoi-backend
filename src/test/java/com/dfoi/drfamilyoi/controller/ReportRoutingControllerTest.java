@@ -1102,8 +1102,6 @@ class ReportRoutingControllerTest {
 
         db.expect(requestTo(containsString("/rest/v1/payments?session_id=eq." + SESSION)))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        db.expect(requestTo(containsString("/rest/v1/payments?patient_id=eq." + PATIENT)))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         db.expect(requestTo(containsString("/rest/v1/report_events?report_id=eq." + REPORT_1)))
@@ -1201,8 +1199,6 @@ class ReportRoutingControllerTest {
                 .andRespond(withSuccess(reportRow, MediaType.APPLICATION_JSON));
         db.expect(requestTo(containsString("/rest/v1/payments?session_id=eq." + SESSION)))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        db.expect(requestTo(containsString("/rest/v1/payments?patient_id=eq." + PATIENT)))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("""
@@ -1253,6 +1249,31 @@ class ReportRoutingControllerTest {
     }
 
     @Test
+    void orderComplaintSelectsOnlyPaymentsFromItsOwnOrder() throws Exception {
+        String order = "00000000-0000-0000-0000-0000000000ab";
+        db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
+                .andRespond(withSuccess("""
+                        [{"id":"%s","order_id":"%s","session_id":"%s","reporter_id":"%s","status":"OPEN","queue":"FINANCE"}]
+                        """.formatted(REPORT_1, order, SESSION, PATIENT), MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/payments?order_id=eq." + order + "&purpose=eq.ORDER")))
+                .andRespond(withSuccess("""
+                        [{"id":"open-checkout","purpose":"ORDER","status":"PENDING"},
+                         {"id":"paid-checkout","purpose":"ORDER","status":"PAID","amount":90000,"order_payouts":{"id":"payout"}}]
+                        """, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        db.expect(requestTo(containsString("/rest/v1/report_events?report_id=eq." + REPORT_1)))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        mvc.perform(get("/admin/reports/" + REPORT_1).header("Authorization", asWithRole(ADMIN_1, "ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.viewer_id", is(ADMIN_1)))
+                .andExpect(jsonPath("$.refundable_payment.id", is("paid-checkout")))
+                .andExpect(jsonPath("$.requires_clinical_review", is(false)));
+        db.verify();
+    }
+
+    @Test
     void assignReviewerReassignsWhenClaimedAndReturns409WhenCompletedOrResolved() throws Exception {
         String reviewer2 = "77777777-7777-4777-8777-777777777777";
         String openReport = """
@@ -1286,8 +1307,6 @@ class ReportRoutingControllerTest {
         // detail fetch
         db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
                 .andRespond(withSuccess(openReport, MediaType.APPLICATION_JSON));
-        db.expect(requestTo(containsString("/rest/v1/payments?patient_id=eq." + PATIENT)))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
                 .andRespond(withSuccess("""
                         [{"id":"ass-1","status":"CLAIMED","created_at":"2026-11-13T12:10:00Z","reviewer":{"id":"%s","full_name":"DS. Mới","email":"new@test"}}]
@@ -1426,8 +1445,6 @@ class ReportRoutingControllerTest {
         // detail fetch
         db.expect(requestTo(containsString("/rest/v1/reports?id=eq." + REPORT_1)))
                 .andRespond(withSuccess(openReport, MediaType.APPLICATION_JSON));
-        db.expect(requestTo(containsString("/rest/v1/payments?patient_id=eq." + PATIENT)))
-                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         db.expect(requestTo(containsString("/rest/v1/report_assessments?report_id=eq." + REPORT_1)))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         db.expect(requestTo(containsString("/rest/v1/report_events?report_id=eq." + REPORT_1)))

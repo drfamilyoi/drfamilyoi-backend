@@ -343,11 +343,11 @@ class PharmacistFlagControllerTest {
                 .build();
         when(jwtDecoder.decode("tok-admin")).thenReturn(adminJwt);
 
-        // 1. RPC admin_resolve_report_with_refund
-        db.expect(requestTo(DB + "/rpc/admin_resolve_report_with_refund"))
+        // 1. RPC admin_decide_report
+        db.expect(requestTo(DB + "/rpc/admin_decide_report"))
                 .andRespond(withSuccess("""
                         {
-                          "report": {"id": "%s", "reference": "KN000003", "status": "RESOLVED", "reporterToken": ""},
+                          "id": "%s", "reference": "KN000003", "status": "RESOLVED", "reporterToken": "",
                           "payment": {"id": "p3", "status": "REFUND_PENDING", "refundReason": "COMPLAINT"}
                         }
                         """.formatted(REPORT_3), MediaType.APPLICATION_JSON));

@@ -56,8 +56,12 @@ public class AdminFinanceController {
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size) {
         admin(jwt);
-        if (purpose != null && !"CONSULTATION".equals(purpose)) throw HttpError.badRequest("purpose must be CONSULTATION");
-        if ("CONSULTATION".equals(purpose)) return payments.consultations(status, escalated, page, size);
+        if (purpose != null) {
+            if (!"CONSULTATION".equals(purpose) && !"ORDER".equals(purpose)) {
+                throw HttpError.badRequest("purpose must be CONSULTATION or ORDER");
+            }
+            return payments.transactions(purpose, status, escalated, page, size);
+        }
         return payments.list(from, to, status, pkg, gateway, q, page, size);
     }
 
@@ -65,6 +69,18 @@ public class AdminFinanceController {
     public JsonNode retryRefund(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
         admin(jwt);
         return payments.retryRefund(jwt.getSubject(), id);
+    }
+
+    @GetMapping("/admin/order-commission")
+    public JsonNode orderCommission(@AuthenticationPrincipal Jwt jwt) {
+        admin(jwt);
+        return payments.orderCommission();
+    }
+
+    @PutMapping("/admin/order-commission")
+    public JsonNode orderCommission(@AuthenticationPrincipal Jwt jwt, @RequestBody Map<String, Object> body) {
+        admin(jwt);
+        return payments.updateOrderCommission(jwt.getSubject(), body);
     }
 
     @GetMapping("/admin/consultation-pricing")

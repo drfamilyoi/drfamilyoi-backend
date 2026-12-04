@@ -1020,6 +1020,7 @@ public class ReportRoutingService {
                 .uri(u -> u.path("/rest/v1/reports")
                         .queryParam("id", "eq." + reportId)
                         .queryParam("assigned_to", assigneeGuard)
+                        .queryParam("status", "not.in.(RESOLVED,DISMISSED)")
                         .queryParam("select", "id,status,queue,priority,assigned_to")
                         .build())
                 .header("Prefer", "return=representation")

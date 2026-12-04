@@ -1,6 +1,8 @@
 package com.dfoi.drfamilyoi.service;
 
 import com.dfoi.drfamilyoi.cache.JsonCache;
+import com.dfoi.drfamilyoi.consultation.ConsultationRpc;
+
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.supabase.PostgrestException;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
@@ -22,6 +24,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import static com.dfoi.drfamilyoi.consultation.ConsultationRpc.args;
+
 @Service
 public class AdminPharmacyService {
     private static final String LOCATIONS = "/rest/v1/pharmacy_locations";
@@ -31,23 +35,26 @@ public class AdminPharmacyService {
             "PENDING", "ACCEPTED", "AWAITING_PAYMENT", "SHIPPING", "DELIVERED", "CANNOT_FULFIL", "CANCELLED");
     private static final String ORDER_PEOPLE = "customer:users!orders_user_id_fkey(full_name),"
             + "pharmacist:users!orders_pharmacist_id_fkey(full_name)";
-    private static final String ORDER_SUMMARY = "id,code,created_at,status,pharmacy_id,pharmacy_name,pharmacy_address,total_vnd,"
+    private static final String ORDER_SUMMARY = "id,code,created_at,status,pharmacy_id,pharmacy_name,pharmacy_address,total_vnd,prescription_id,"
             + ORDER_PEOPLE;
     private static final String ORDER_DETAIL = "*," + ORDER_PEOPLE
             + ",beneficiary:users!orders_for_member_id_fkey(full_name)"
             + ",items:order_items(*)"
             + ",payments(id,reference,amount,list_price_vnd,payment_method,gateway,gateway_txn_id,status,failure_reason,"
-            + "created_at,paid_at,settled_at,updated_at)"
-            + ",payout:order_payouts(*)"
+            + "created_at,paid_at,settled_at,updated_at,refund_reason,refund_failure,refund_escalated_at,refunded_at,refund_gateway_ref)"
+            + ",payout:order_payouts(*,reversal:order_payout_reversals(created_at))"
+            + ",reports!reports_order_id_fkey(id,reference,status)"
             + ",transfers:order_pharmacy_history(*,pharmacist:users!order_pharmacy_history_pharmacist_id_fkey(full_name))";
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private final SupabaseClients supabase;
     private final JsonCache cache;
+    private final ConsultationRpc rpc;
 
-    public AdminPharmacyService(SupabaseClients supabase, JsonCache cache) {
+    public AdminPharmacyService(SupabaseClients supabase, JsonCache cache, ConsultationRpc rpc) {
         this.supabase = supabase;
         this.cache = cache;
+        this.rpc = rpc;
     }
 
     public Page pharmacies(Boolean active, int page, int size) {
@@ -106,15 +113,57 @@ public class AdminPharmacyService {
         cache.bump(ConsultationRequestService.DIRECTORY_GENERATION);
     }
 
-    public Page orders(String status, UUID pharmacyId, LocalDate from, LocalDate to, int page, int size) {
+    public Page orders(String status, UUID pharmacyId, LocalDate from, LocalDate to, int page, int size, Boolean prescription, String attention) {
         if (status != null && !ORDER_STATUSES.contains(status)) throw HttpError.badRequest("Trạng thái đơn không hợp lệ");
+        if (attention != null && !Set.of("PAYOUT", "UNFULFILLED", "SHIPPING").contains(attention)) {
+            throw HttpError.badRequest("Bộ lọc cần xử lý không hợp lệ");
+        }
         OrderDates dates = OrderDates.of(from, to);
-        return list(ORDERS, ORDER_SUMMARY, "created_at.desc,id.desc", page, size, uri -> {
+        boolean needsPayout = "PAYOUT".equals(attention);
+        return list(ORDERS, ORDER_SUMMARY + (needsPayout ? ",pendingPayout:order_payouts!inner(status,payment:payments!inner(status))" : ""), "created_at.desc,id.desc", page, size, uri -> {
             if (status != null) uri.queryParam("status", "eq." + status);
+            if (prescription != null) uri.queryParam("prescription_id", prescription ? "not.is.null" : "is.null");
+            if (needsPayout) uri.queryParam("pendingPayout.status", "eq.NO_ACCOUNT")
+                    .queryParam("pendingPayout.payment.status", "eq.PAID").queryParam("status", "in.(SHIPPING,DELIVERED)");
+            if ("UNFULFILLED".equals(attention)) uri.queryParam("status", "eq.CANNOT_FULFIL");
+            if ("SHIPPING".equals(attention)) uri.queryParam("status", "eq.SHIPPING").queryParam("paid_at", "lt." + Instant.now().minusSeconds(86400));
             if (pharmacyId != null) uri.queryParam("pharmacy_id", "eq." + pharmacyId);
             if (dates.start() != null) uri.queryParam("created_at", "gte." + dates.start());
             if (dates.end() != null) uri.queryParam("created_at", "lt." + dates.end());
         });
+    }
+
+    public JsonNode retryOrderPayout(String admin, UUID orderId) {
+        return rpc.call("admin_retry_order_payout", args("p_admin", admin, "p_order", orderId));
+    }
+
+    public JsonNode prescriptions(String admin, String status, int page, int size) {
+        if (status != null && !Set.of("WAITING", "REVIEWING", "REVIEWED").contains(status)) {
+            throw HttpError.badRequest("Trạng thái toa không hợp lệ");
+        }
+        return rpc.call("admin_prescription_purchase_queue",
+                args("p_admin", admin, "p_status", status, "p_page", Math.max(0, page), "p_size", Math.max(1, Math.min(size, 100))));
+    }
+
+    public Page consultations(String status, String mode, UUID pharmacist, Integer maxRating, int page, int size) {
+        if (mode != null && !Set.of("FREE", "PLAN", "PAID").contains(mode)) {
+            throw HttpError.badRequest("Loại tư vấn không hợp lệ");
+        }
+        if (maxRating != null && (maxRating < 1 || maxRating > 5)) {
+            throw HttpError.badRequest("Đánh giá phải từ 1 đến 5");
+        }
+        return list("/rest/v1/consultation_sessions",
+                "id,status,consultation_mode,created_at,ended_at,rating,feedback,pharmacist_id,"
+                + "patient:users!consultation_sessions_patient_id_fkey(full_name),"
+                + "pharmacist:users!consultation_sessions_pharmacist_id_fkey(full_name),"
+                + "payments!payments_session_id_fkey(id,status,reference,amount),reports!reports_session_id_fkey(id,reference,status)",
+                "created_at.desc,id.desc", page, size, uri -> {
+                    uri.queryParam("order_id", "is.null").queryParam("prescription_purchase_id", "is.null");
+                    if (status != null) uri.queryParam("status", "eq." + status);
+                    if (mode != null) uri.queryParam("consultation_mode", "eq." + mode);
+                    if (pharmacist != null) uri.queryParam("pharmacist_id", "eq." + pharmacist);
+                    if (maxRating != null) uri.queryParam("rating", "lte." + maxRating);
+                });
     }
 
     public JsonNode orderSummary(UUID pharmacyId, LocalDate from, LocalDate to) {

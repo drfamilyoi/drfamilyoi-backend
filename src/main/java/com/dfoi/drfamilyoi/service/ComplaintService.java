@@ -68,28 +68,15 @@ public class ComplaintService {
         return routingService != null ? routingService.sanitizeMyReports(actor, raw) : raw;
     }
 
-    /**
-     * The admin role is checked by the function; the reporter's push token never leaves this class.
-     * {@code refund} (DFOI-308 AC7): resolve and refund the session's payment in one transaction (082
-     * {@code admin_resolve_report_with_refund}); the refund push comes from the refunds job once the gateway refunded.
-     */
-    public JsonNode adminUpdate(String admin, String report, String status, String adminNotes, boolean refund) {
+    public JsonNode adminUpdate(String admin, String report, String status, String adminNotes, boolean refund,
+                                java.time.OffsetDateTime expectedUpdatedAt) {
         if (refund && !"RESOLVED".equals(status)) throw HttpError.badRequest("refund requires status RESOLVED");
-        JsonNode r;
-        JsonNode payment = null;
-        if (refund) {
-            JsonNode out = rpc.call("admin_resolve_report_with_refund",
-                    args("p_admin", admin, "p_report", uuid(report, "report id"), "p_admin_notes", adminNotes));
-            r = out.path("report");
-            payment = out.get("payment");
-        } else {
-            r = rpc.call("admin_update_report", args("p_admin", admin, "p_report", uuid(report, "report id"),
-                    "p_status", status, "p_admin_notes", adminNotes));
-        }
+        JsonNode r = rpc.call("admin_decide_report", args("p_admin", admin,
+                "p_report", uuid(report, "report id"), "p_status", status, "p_notes", adminNotes,
+                "p_refund", refund, "p_expected_updated_at", expectedUpdatedAt));
         String token = r.path("reporterToken").asString("");
         if (r instanceof ObjectNode o) {
             o.remove("reporterToken");
-            if (payment != null) o.set("payment", payment);
         }
         if (!token.isBlank()) {
             try {

@@ -26,8 +26,8 @@ public class AdminPaymentService {
 
     private static final Set<String> STATUSES =
             Set.of("PENDING", "PAID", "FAILED", "CANCELLED", "SETTLED", "REFUND_PENDING", "REFUNDED");
-    private static final String CONSULTATION_COLUMNS = "id,patient_id,pharmacist_id,reference,gateway,amount,list_price_vnd,"
-            + "status,purpose,session_id,booking_id,gateway_txn_id,created_at,paid_at,settled_at,"
+    private static final String TRANSACTION_COLUMNS = "id,patient_id,pharmacist_id,reference,gateway,amount,list_price_vnd,"
+            + "status,purpose,order_id,session_id,booking_id,gateway_txn_id,created_at,paid_at,settled_at,"
             + "refund_reason,refund_attempts,refund_failure,refund_escalated_at,refunded_at,refund_gateway_ref";
     private static final Set<String> PACKAGES = Set.of("FAMILY", "GOLD");
     private static final Set<String> GATEWAYS = Set.of("VNPAY", "MOMO", "PAYOS");
@@ -131,13 +131,13 @@ public class AdminPaymentService {
     }
 
     /** {@code GET /admin/payments?purpose=CONSULTATION}: held, settled and refunded consultations; {@code escalated} = 3 failed refunds. */
-    public Map<String, Object> consultations(String status, boolean escalated, int page, int size) {
+    public Map<String, Object> transactions(String purpose, String status, boolean escalated, int page, int size) {
         check(status, STATUSES, "status");
         PayoutService.Paging p = PayoutService.Paging.of(page, size);
         ResponseEntity<JsonNode> res = supabase.asAdmin().get()
                 .uri(u -> {
-                    u.path("/rest/v1/payments").queryParam("select", CONSULTATION_COLUMNS)
-                            .queryParam("purpose", "eq.CONSULTATION")
+                    u.path("/rest/v1/payments").queryParam("select", TRANSACTION_COLUMNS)
+                            .queryParam("purpose", "eq." + purpose)
                             .queryParam("order", "created_at.desc")
                             .queryParam("limit", p.size()).queryParam("offset", p.offset());
                     if (status != null && !status.isBlank()) u.queryParam("status", "eq." + status);
@@ -151,7 +151,7 @@ public class AdminPaymentService {
         List<Map<String, Object>> content = new ArrayList<>();
         if (rows != null) for (JsonNode r : rows) {
             Map<String, Object> out = new LinkedHashMap<>();
-            for (String k : CONSULTATION_COLUMNS.split(",")) out.put(k, r.get(k));
+            for (String k : TRANSACTION_COLUMNS.split(",")) out.put(k, r.get(k));
             out.put("patient", people.get(r.path("patient_id").asString("")));
             out.put("pharmacist", people.get(r.path("pharmacist_id").asString("")));
             content.add(out);
@@ -161,6 +161,22 @@ public class AdminPaymentService {
 
     public JsonNode retryRefund(String admin, String payment) {
         return rpc.call("admin_retry_refund", args("p_admin", admin, "p_payment", ConsultationRpc.uuid(payment, "payment id")));
+    }
+
+    public JsonNode orderCommission() {
+        JsonNode rows = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/platform_settings").queryParam("select", "order_commission_rate")
+                        .queryParam("id", "eq.true").build()).retrieve().body(JsonNode.class);
+        if (rows == null || rows.isEmpty()) throw new HttpError(HttpStatus.NOT_FOUND, "Không tìm thấy cấu hình phí");
+        return tools.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                .put("commissionRate", rows.get(0).path("order_commission_rate").decimalValue());
+    }
+
+    public JsonNode updateOrderCommission(String admin, Map<String, Object> body) {
+        if (body == null || !(body.get("commissionRate") instanceof Number)) {
+            throw HttpError.badRequest("commissionRate must be a number");
+        }
+        return rpc.call("admin_update_order_commission", args("p_admin", admin, "p_rate", body.get("commissionRate")));
     }
 
     /** DFOI-341: commission and minimum fee only; per-pharmacist fees replaced the tiers (086). */
