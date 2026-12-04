@@ -155,6 +155,15 @@ public class BookingService {
 
     public JsonNode createWithQuota(Jwt jwt, String pharmacistId, String startsAt, String topic, String note,
                                     Long priceVersion) {
+        return createWithQuota(jwt, pharmacistId, startsAt, topic, note, priceVersion, java.util.List.of());
+    }
+
+    /** DFOI-495: {@code attachmentIds} (≤ 5) are linked by {@code plan_booking_create} (176) only if the booking is made. */
+    public JsonNode createWithQuota(Jwt jwt, String pharmacistId, String startsAt, String topic, String note,
+                                    Long priceVersion, java.util.List<String> attachmentIds) {
+        java.util.List<String> files = attachmentIds == null ? java.util.List.of() : attachmentIds;
+        if (files.size() > 5) throw invalid("at most 5 attachments");
+        java.util.List<String> fileIds = files.stream().map(f -> uuid(f).toString()).distinct().toList();
         UUID actor = actor(jwt);
         Map<String, Object> args = new HashMap<>();
         args.put("pharmacistId", uuid(pharmacistId).toString());
@@ -162,6 +171,8 @@ public class BookingService {
         args.put("topic", text(topic, 200, true));
         args.put("requestNote", text(note, 2000, false));
         if (priceVersion != null) args.put("priceVersion", priceVersion);
+        // Sent only when set, so a request without files is the same as before 176.
+        if (!fileIds.isEmpty()) args.put("attachmentIds", fileIds);
         Map<String, Object> body = new HashMap<>();
         body.put("p_actor", actor);
         body.put("p_arguments", args);
