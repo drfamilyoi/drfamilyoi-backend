@@ -30,6 +30,8 @@ public class BookingController {
     /**
      * 106: books with a trial/plan call (the database holds one unit until the session or a refusal). With none left
      * the database answers 403/4002 and the app pays through {@code POST /api/v1/consultations/checkout}.
+     * DFOI-495 (migration 176): optional {@code attachmentIds} (≤ 5 files the patient uploaded) are linked to the
+     * booking in the same transaction; a failed booking links nothing.
      */
     @PostMapping("/api/v1/bookings")
     public ResponseEntity<ApiResponse> create(@AuthenticationPrincipal Jwt jwt,
@@ -39,9 +41,8 @@ public class BookingController {
         String startsAt = str(body, "startsAt");
         String topic = str(body, "topic");
         String note = str(body, "requestNote");
-        return ResponseEntity.status(201).body(ApiResponse.of(0, "OK", version == null
-                ? bookings.createWithQuota(jwt, id, startsAt, topic, note)
-                : bookings.createWithQuota(jwt, id, startsAt, topic, note, version)));
+        return ResponseEntity.status(201).body(ApiResponse.of(0, "OK",
+                bookings.createWithQuota(jwt, id, startsAt, topic, note, version, ids(body))));
     }
 
     @GetMapping("/api/v1/bookings")
@@ -84,6 +85,14 @@ public class BookingController {
     public ResponseEntity<?> expiry(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
         if (!jobs.cronAuthorised(secret)) return ResponseEntity.status(401).body(Map.of("error", "unauthorised"));
         return ResponseEntity.ok(JobRun.run("bookings-expiry", bookings::sweep));
+    }
+
+    private static java.util.List<String> ids(Map<String, Object> body) {
+        Object v = body == null ? null : body.get("attachmentIds");
+        if (v == null) return java.util.List.of();
+        if (!(v instanceof java.util.List<?> list) || !list.stream().allMatch(String.class::isInstance))
+            throw new com.dfoi.drfamilyoi.consultation.ConsultationFailure(400, 4001, "invalid attachmentIds");
+        return list.stream().map(String.class::cast).toList();
     }
 
     private static String str(Map<String, Object> body, String key) {

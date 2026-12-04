@@ -162,6 +162,47 @@ class BookingControllerTest {
         db.verify();
     }
 
+    static final String FILE = "3f5b2c1e-9d4a-4c6b-8e7f-1a2b3c4d5e6f";
+
+    @Test
+    void createPassesAttachmentIdsToTheDatabase() throws Exception {
+        db.expect(once(), requestTo(PLAN_RPC))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.attachmentIds[0]").value(FILE))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.attachmentIds.length()").value(1))
+                .andRespond(withSuccess(ok("{\"booking\":" + booking("REQUESTED")
+                        + ",\"notify\":{\"token\":\"tok-ph\"}}"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(BODY.replace("}", ",\"attachmentIds\":[\"" + FILE + "\",\"" + FILE + "\"]}")))
+                .andExpect(status().isCreated());
+        db.verify();
+    }
+
+    @Test
+    void createWithoutAttachmentIdsSendsNoKey() throws Exception {
+        db.expect(once(), requestTo(PLAN_RPC))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.attachmentIds").doesNotExist())
+                .andRespond(withSuccess(ok("{\"booking\":" + booking("REQUESTED")
+                        + ",\"notify\":{\"token\":\"tok-ph\"}}"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY.replace("}", ",\"attachmentIds\":[]}")))
+                .andExpect(status().isCreated());
+        db.verify();
+    }
+
+    @Test
+    void createRejectsBadAttachmentIdsWithoutCallingTheDatabase() throws Exception {
+        String auth = signedIn();
+        String six = String.join(",", java.util.Collections.nCopies(6, "\"" + FILE + "\""));
+        for (String ids : new String[]{"\"" + FILE + "\"", "[\"x\"]", "[5]", "[" + six + "]"}) {
+            mvc.perform(post("/api/v1/bookings").header("Authorization", auth)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(BODY.replace("}", ",\"attachmentIds\":" + ids + "}")))
+                    .andExpect(status().isBadRequest());
+        }
+        db.verify();
+    }
+
     @Test
     void createWithNoCallsLeftIsStill4002() throws Exception {
         db.expect(once(), requestTo(PLAN_RPC)).andRespond(withSuccess(
