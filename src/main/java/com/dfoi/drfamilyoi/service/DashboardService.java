@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.UriBuilder;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
@@ -24,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.Period;
 import java.time.Year;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -43,6 +45,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -62,6 +65,14 @@ public class DashboardService {
 
     private static final Set<String> SESSION_GRANULARITIES = Set.of("day", "week", "month", "year");
     private static final Set<String> REVENUE_GRANULARITIES = Set.of("month", "year");
+
+    private static final Set<String> OPERATIONS_SESSIONS = Set.of("day", "week", "month", "year", "all");
+    private static final Set<String> OPERATIONS_REVENUE = Set.of("month", "year", "all");
+    private static final Set<String> CONSULTATION_SUMMARY_PERIODS = Set.of("month", "all");
+    private static final int COMPLETED_SESSION_PAGE_SIZE = 500;
+    private static final String RECEIPT_FILTER = "(and(purpose.eq.CONSULTATION,status.eq." + PAYMENT_STATUS_SETTLED
+            + "),and(package.not.is.null,status.eq." + PAYMENT_STATUS_PAID
+            + "),and(purpose.eq.SUBSCRIPTION,status.eq." + PAYMENT_STATUS_PAID + "))";
 
     private static final Pattern DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
     private static final Pattern MONTH_PATTERN = Pattern.compile("^\\d{4}-\\d{2}$");
@@ -143,6 +154,260 @@ public class DashboardService {
         LocalDate today = LocalDate.now(clock.withZone(VN_ZONE));
         WindowSpec window = computeWindow(gran, parseRevenueAnchor(gran, anchor, today), today);
         return getOrComputeStats("revenue", RPC_DASHBOARD_REVENUE, gran, window, this::normalizeRevenueResponse);
+    }
+
+    public Map<String, Object> getOperationsSnapshot() {
+        Instant asOf = clock.instant();
+        LocalDate today = asOf.atZone(VN_ZONE).toLocalDate();
+        LocalDate monthStart = today.withDayOfMonth(1);
+        var patients = safeAsync("operations/patients", () -> fetchPatientsCard(vnMidnight(monthStart), asOf.toString(), true));
+        var pharmacists = safeAsync("operations/pharmacists", () -> fetchPharmacistsCard(true));
+
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("asOf", asOf.toString());
+        snapshot.put("timeZone", VN_ZONE.getId());
+        snapshot.put("registrationFrom", monthStart.toString());
+        snapshot.put("registrationTo", today.toString());
+        snapshot.put("patients", patients.join());
+        snapshot.put("pharmacists", pharmacists.join());
+        return snapshot;
+    }
+
+    public Map<String, Object> getOperationsSeries(boolean revenue, String granularity, String anchor) {
+        String gran = validateGranularity(granularity, revenue ? OPERATIONS_REVENUE : OPERATIONS_SESSIONS);
+        OperationsRange range = operationsRange(revenue, gran, anchor);
+        WindowSpec window = range.window();
+        String bucketGranularity = range.bucketGranularity();
+        JsonNode receipts = revenue ? operationsReceipts(range) : null;
+        Map<LocalDate, Long> completed = revenue ? Map.of() : operationsCompletedBuckets(range);
+        List<Map<String, Object>> buckets = new ArrayList<>();
+        BigDecimal total = BigDecimal.ZERO;
+        List<LocalDate> starts = window.bucketStarts();
+        for (int index = 0; index < starts.size(); index++) {
+            LocalDate bucketStart = starts.get(index);
+            LocalDate start = index == 0 ? window.from() : bucketStart;
+            LocalDate end = index + 1 < starts.size() ? starts.get(index + 1).minusDays(1) : range.through();
+            BigDecimal value;
+            if (receipts != null) {
+                JsonNode amount = receipts.path("buckets").path(bucketStart.toString());
+                value = amount.isNumber() ? amount.decimalValue() : BigDecimal.ZERO;
+            } else {
+                value = BigDecimal.valueOf(completed.getOrDefault(bucketStart, 0L));
+            }
+            total = total.add(value);
+            String label = "year".equals(gran) ? "Tháng " + bucketStart.getMonthValue()
+                    : formatOperationsLabel(bucketGranularity, bucketStart, end);
+            buckets.add(Map.of("from", start.toString(), "to", end.toString(),
+                    "label", label, revenue ? "amount" : "completed", value));
+        }
+
+        Map<String, Object> response = range.metadata();
+        response.put("buckets", buckets);
+        response.put("total", total);
+        if (receipts != null) response.put("gateways", receipts.path("gateways"));
+        return response;
+    }
+
+    private JsonNode operationsReceipts(OperationsRange range) {
+        try {
+            JsonNode result = supabase.asAdmin().post().uri("/rest/v1/rpc/get_operations_receipts")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("p_granularity", range.bucketGranularity(),
+                            "p_from", vnMidnight(range.window().from()), "p_until", range.until()))
+                    .retrieve().body(JsonNode.class);
+            if (result == null || !result.path("buckets").isObject() || !result.path("gateways").isArray()) {
+                throw new IllegalStateException("Invalid receipts response");
+            }
+            return result;
+        } catch (RuntimeException e) {
+            log.warn("[dashboard/operations/receipts] {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể tải thống kê trong kỳ đã chọn");
+        }
+    }
+
+    private Map<LocalDate, Long> operationsCompletedBuckets(OperationsRange range) {
+        Map<LocalDate, Long> buckets = new HashMap<>();
+        readCompletedConsultations(range, false, session -> {
+            LocalDate day = toVnLocalDate(session.path("created_at").asText(""));
+            if (day == null) throw new IllegalStateException("Invalid consultation date");
+            LocalDate start = switch (range.bucketGranularity()) {
+                case "week" -> day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+                case "month" -> day.withDayOfMonth(1);
+                case "year" -> day.withDayOfYear(1);
+                default -> day;
+            };
+            buckets.merge(start, 1L, Long::sum);
+        });
+        return buckets;
+    }
+
+    public Map<String, Object> getOperationsConsultationTypes(String granularity, String anchor) {
+        String gran = validateGranularity(granularity, CONSULTATION_SUMMARY_PERIODS);
+        OperationsRange range = operationsRange(false, gran, anchor);
+        Map<String, Long> types = new LinkedHashMap<>();
+        for (String mode : List.of("FREE", "PLAN", "PAID", "PAYOUT_DEMO", "DEMO", "LEGACY_CALL", "UNKNOWN")) types.put(mode, 0L);
+        readCompletedConsultations(range, true, session -> types.merge(operationsConsultationType(session), 1L, Long::sum));
+        Map<String, Object> response = range.metadata();
+        response.put("types", types);
+        response.put("total", types.values().stream().mapToLong(Long::longValue).sum());
+        return response;
+    }
+
+    private void readCompletedConsultations(OperationsRange range, boolean includeType, Consumer<JsonNode> consume) {
+        String select = includeType ? "id,consultation_mode,free,call_source,topic,payments!payments_session_id_fkey(id),"
+                + "quota:call_quota_ledger!call_quota_ledger_session_id_fkey(source),"
+                + "booking:consultation_bookings!consultation_bookings_session_id_fkey(consultation_mode),"
+                + "calls:call_records!call_records_session_id_fkey(id)"
+                : "id,created_at";
+        String from = vnMidnight(range.window().from());
+        try {
+            String after = null;
+            while (true) {
+                String cursor = after;
+                JsonNode rows = supabase.asAdmin().get().uri(uri -> {
+                    uri.path("/rest/v1/consultation_sessions").queryParam("select", select)
+                            .queryParam("and", "(created_at.gte." + from + ",created_at.lt." + range.until() + ")")
+                            .queryParam("order", "id.asc").queryParam("limit", COMPLETED_SESSION_PAGE_SIZE);
+                    filterCompletedConsultations(uri);
+                    if (cursor != null) uri.queryParam("id", "gt." + cursor);
+                    if (includeType) {
+                        uri.queryParam("payments.purpose", "eq.CONSULTATION")
+                                .queryParam("payments.status", "in.(PAID,SETTLED,REFUND_PENDING,REFUNDED)")
+                                .queryParam("quota.entry_type", "eq.DEDUCT")
+                                .queryParam("calls.connected_at", "not.is.null")
+                                .queryParam("calls.limit", 1);
+                    }
+                    return uri.build();
+                }).retrieve().body(JsonNode.class);
+                if (rows == null || !rows.isArray()) throw new IllegalStateException("Invalid consultation response");
+                rows.forEach(consume);
+                if (rows.size() < COMPLETED_SESSION_PAGE_SIZE) break;
+                after = rows.get(rows.size() - 1).path("id").asText("");
+                if (after.isBlank() || after.equals(cursor)) throw new IllegalStateException("Invalid consultation page cursor");
+            }
+        } catch (RuntimeException e) {
+            log.warn("[dashboard/operations/consultations] {}", e.getMessage());
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể tải thống kê tư vấn trong kỳ đã chọn");
+        }
+    }
+
+    private static void filterCompletedConsultations(UriBuilder uri) {
+        uri.queryParam("status", "eq." + SESSION_STATUS_COMPLETED)
+                .queryParam("order_id", "is.null").queryParam("prescription_purchase_id", "is.null");
+    }
+
+    private static String operationsConsultationType(JsonNode session) {
+        String mode = session.path("consultation_mode").asText("");
+        if (Set.of("FREE", "PLAN", "PAID").contains(mode)) return mode;
+
+        // Infer only from this session's records. A historical trial is a free consultation.
+        JsonNode payments = session.path("payments");
+        if (payments.isArray() && !payments.isEmpty()) return "PAID";
+        String bookingMode = session.path("booking").path("consultation_mode").asText("");
+        if ("FREE".equals(bookingMode) || "PLAN".equals(bookingMode)) return bookingMode;
+        String callSource = session.path("call_source").asText("");
+        if ("GROUP_QUOTA".equals(callSource)) return "PLAN";
+        boolean usedTrial = "TRIAL".equals(callSource);
+        for (JsonNode entry : session.path("quota")) {
+            String source = entry.path("source").asText("");
+            if ("GROUP".equals(source)) return "PLAN";
+            if ("TRIAL".equals(source)) usedTrial = true;
+        }
+        if (usedTrial || session.path("free").asBoolean(false)) return "FREE";
+
+        // The payout demo script and manually named demo sessions use these exact topics.
+        String topic = session.path("topic").asText("").strip();
+        if ("SEED-PAYOUT".equals(topic)) return "PAYOUT_DEMO";
+        if ("demo".equalsIgnoreCase(topic)) return "DEMO";
+        JsonNode calls = session.path("calls");
+        return calls.isArray() && !calls.isEmpty() ? "LEGACY_CALL" : "UNKNOWN";
+    }
+
+    private record OperationsRange(WindowSpec window, String bucketGranularity,
+                                   LocalDate through, Instant asOf, boolean partial) {
+        String until() {
+            return partial ? asOf.toString() : vnMidnight(through.plusDays(1));
+        }
+
+        Map<String, Object> metadata() {
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("from", window.from().toString());
+            response.put("to", through.toString());
+            response.put("plannedTo", window.to().toString());
+            response.put("asOf", asOf.toString());
+            response.put("partial", partial);
+            response.put("timeZone", VN_ZONE.getId());
+            return response;
+        }
+    }
+
+    private OperationsRange operationsRange(boolean revenue, String gran, String anchor) {
+        Instant asOf = clock.instant();
+        LocalDate today = asOf.atZone(VN_ZONE).toLocalDate();
+        if ("all".equals(gran)) {
+            LocalDate first = firstOperationsDay(revenue, asOf, today);
+            List<LocalDate> starts = first.withDayOfYear(1)
+                    .datesUntil(today.withDayOfYear(1).plusYears(1), Period.ofYears(1)).toList();
+            return new OperationsRange(new WindowSpec(today, first, today, starts), "year", today, asOf, true);
+        }
+
+        LocalDate requested = revenue ? parseRevenueAnchor(gran, anchor, today) : parseSessionsAnchor(gran, anchor, today);
+        WindowSpec window = switch (gran) {
+            case "month" -> computeSelectedMonth(requested, today);
+            case "year" -> computeSelectedYear(requested, today);
+            default -> computeWindow(gran, requested, today);
+        };
+        String bucketGranularity = switch (gran) {
+            case "month" -> "day";
+            case "year" -> "month";
+            default -> gran;
+        };
+        boolean partial = !window.to().isBefore(today);
+        return new OperationsRange(window, bucketGranularity, partial ? today : window.to(), asOf, partial);
+    }
+
+    private LocalDate firstOperationsDay(boolean revenue, Instant asOf, LocalDate today) {
+        String dateColumn = revenue ? "paid_at" : "created_at";
+        String table = revenue ? "payments" : "consultation_sessions";
+        try {
+            List<Map<String, Object>> rows = supabase.asAdmin().get().uri(uri -> {
+                uri.path("/rest/v1/" + table).queryParam("select", dateColumn)
+                        .queryParam(dateColumn, "lt." + asOf)
+                        .queryParam("order", dateColumn + ".asc").queryParam("limit", 1);
+                if (revenue) uri.queryParam("or", RECEIPT_FILTER);
+                else filterCompletedConsultations(uri);
+                return uri.build();
+            }).accept(MediaType.APPLICATION_JSON).retrieve().body(ROWS);
+            if (rows == null || rows.isEmpty()) return today;
+            LocalDate first = toVnLocalDate(rows.getFirst().get(dateColumn));
+            if (first == null) throw new IllegalStateException("Invalid first statistics date");
+            return first;
+        } catch (RuntimeException e) {
+            log.warn("[dashboard/operations/all] Could not determine first statistics date for {}", table, e);
+            throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể tải toàn bộ kỳ thống kê");
+        }
+    }
+
+    private static WindowSpec computeSelectedYear(LocalDate requested, LocalDate today) {
+        int year = Math.min(requested.getYear(), today.getYear());
+        LocalDate start = LocalDate.of(year, 1, 1);
+        LocalDate end = start.plusYears(1).minusDays(1);
+        LocalDate lastMonth = year == today.getYear() ? today.withDayOfMonth(1) : end.withDayOfMonth(1);
+        return new WindowSpec(start, start, end, start.datesUntil(lastMonth.plusMonths(1), Period.ofMonths(1)).toList());
+    }
+
+    private static WindowSpec computeSelectedMonth(LocalDate requested, LocalDate today) {
+        YearMonth currentMonth = YearMonth.from(today);
+        YearMonth month = requested.isAfter(today) ? currentMonth : YearMonth.from(requested);
+        LocalDate start = month.atDay(1);
+        LocalDate end = month.atEndOfMonth();
+        LocalDate lastBucket = month.equals(currentMonth) ? today : end;
+        return new WindowSpec(start, start, end, start.datesUntil(lastBucket.plusDays(1)).toList());
+    }
+
+    private static String formatOperationsLabel(String gran, LocalDate start, LocalDate end) {
+        return "week".equals(gran) ? start.format(LABEL_DAY) + " – " + end.format(LABEL_DAY)
+                : formatBucketLabel(gran, start);
     }
 
     @FunctionalInterface
@@ -489,10 +754,10 @@ public class DashboardService {
 
         // Chạy song song các truy vấn độc lập; mỗi khối tự cô lập lỗi để không làm hỏng toàn bộ response
         CompletableFuture<Map<String, Object>> patientsFuture = safeAsync("cards.patients",
-                () -> fetchPatientsCard(thisMonthStart, thisMonthEnd));
+                () -> fetchPatientsCard(thisMonthStart, thisMonthEnd, false));
 
         CompletableFuture<Map<String, Object>> pharmacistsFuture = safeAsync("cards.pharmacists",
-                this::fetchPharmacistsCard);
+                () -> fetchPharmacistsCard(false));
 
         CompletableFuture<List<Map<String, Object>>> sessionsThisMonthFuture = safeAsync("sessions.thisMonth",
                 () -> fetchSessionsInPeriod(thisMonthStart, thisMonthEnd));
@@ -565,30 +830,30 @@ public class DashboardService {
         }, executor);
     }
 
-    private Map<String, Object> fetchPatientsCard(String thisMonthStart, String thisMonthEnd) {
+    private Map<String, Object> fetchPatientsCard(String thisMonthStart, String thisMonthEnd, boolean exact) {
         long total = countRows("users", "id", Map.of(
                 "role", "eq.PATIENT",
                 "deleted_at", "is.null"
-        ));
+        ), exact);
         long newThisMonth = countRows("users", "id", Map.of(
                 "role", "eq.PATIENT",
                 "deleted_at", "is.null",
                 "and", "(created_at.gte." + thisMonthStart + ",created_at.lt." + thisMonthEnd + ")"
-        ));
+        ), exact);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("total", total);
         out.put("newThisMonth", newThisMonth);
         return out;
     }
 
-    private Map<String, Object> fetchPharmacistsCard() {
+    private Map<String, Object> fetchPharmacistsCard(boolean exact) {
         long active = countRows("pharmacist_profiles", "user_id", Map.of(
                 "suspended", "eq.false"
-        ));
+        ), exact);
         long onDuty = countRows("pharmacist_profiles", "user_id", Map.of(
                 "suspended", "eq.false",
                 "on_duty", "eq.true"
-        ));
+        ), exact);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("total", active);
         out.put("onDuty", onDuty);
@@ -613,9 +878,7 @@ public class DashboardService {
         List<Map<String, Object>> rows = supabase.asAdmin().get()
                 .uri(u -> u.path("/rest/v1/payments")
                         .queryParam("select", selectCols)
-                        .queryParam("or", "(and(purpose.eq.CONSULTATION,status.eq." + PAYMENT_STATUS_SETTLED
-                                + "),and(package.not.is.null,status.eq." + PAYMENT_STATUS_PAID
-                                + "),and(purpose.eq.SUBSCRIPTION,status.eq." + PAYMENT_STATUS_PAID + "))")
+                        .queryParam("or", RECEIPT_FILTER)
                         .queryParam("and", "(paid_at.gte." + fromInclusive + ",paid_at.lt." + toExclusive + ")")
                         .build())
                 .accept(MediaType.APPLICATION_JSON)
@@ -864,6 +1127,10 @@ public class DashboardService {
     }
 
     private long countRows(String table, String pkColumn, Map<String, String> filters) {
+        return countRows(table, pkColumn, filters, false);
+    }
+
+    private long countRows(String table, String pkColumn, Map<String, String> filters, boolean exact) {
         var resp = supabase.asAdmin().head()
                 .uri(u -> {
                     u.path("/rest/v1/" + table)
@@ -874,7 +1141,15 @@ public class DashboardService {
                 .header("Prefer", "count=exact")
                 .retrieve()
                 .toBodilessEntity();
-        return parseCount(resp.getHeaders().getFirst("Content-Range"));
+        String range = resp.getHeaders().getFirst("Content-Range");
+        return exact ? requireExactCount(range) : parseCount(range);
+    }
+
+    static long requireExactCount(String range) {
+        if (range == null || !range.matches(".*/[0-9]+")) {
+            throw new IllegalStateException("Missing exact PostgREST count");
+        }
+        return parseCount(range);
     }
 
     public static long parseCount(String contentRange) {

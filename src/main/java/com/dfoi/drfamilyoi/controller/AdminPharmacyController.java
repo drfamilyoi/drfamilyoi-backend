@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -81,9 +82,10 @@ public class AdminPharmacyController {
             @RequestParam(required = false) UUID pharmacyId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) Boolean prescription, @RequestParam(required = false) String attention) {
         admin(jwt);
-        return service.orders(status, pharmacyId, from, to, page, size);
+        return service.orders(status, pharmacyId, from, to, page, size, prescription, attention);
     }
 
     @GetMapping("/orders/summary")
@@ -98,6 +100,29 @@ public class AdminPharmacyController {
     public JsonNode order(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         admin(jwt);
         return service.order(id);
+    }
+
+    @PostMapping("/orders/{id}/payout-retry")
+    public JsonNode retryOrderPayout(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        admin(jwt);
+        return service.retryOrderPayout(jwt.getSubject(), id);
+    }
+
+    @GetMapping("/prescription-purchases")
+    public JsonNode prescriptions(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam(required = false) String status, @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        admin(jwt);
+        return service.prescriptions(jwt.getSubject(), status, page, size);
+    }
+
+    @GetMapping("/consultations")
+    public AdminPharmacyService.Page consultations(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam(required = false) String status, @RequestParam(required = false) String mode,
+            @RequestParam(required = false) UUID pharmacist, @RequestParam(required = false) Integer maxRating,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        admin(jwt);
+        return service.consultations(status, mode, pharmacist, maxRating, page, size);
     }
 
     private void admin(Jwt jwt) {

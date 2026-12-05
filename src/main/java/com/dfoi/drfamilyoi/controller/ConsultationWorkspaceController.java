@@ -33,7 +33,7 @@ public class ConsultationWorkspaceController {
     public record NoteBody(String content) { }
     /** category (mới) do client chọn; queue / priority / target_pharmacist_id luôn do server quyết định. */
     public record ReportBody(String topic, String category, String reason, String sessionId, List<String> messageIds) { }
-    public record ReportUpdateBody(String status, String adminNotes, Boolean refund) { }
+    public record ReportUpdateBody(String status, String adminNotes, Boolean refund, java.time.OffsetDateTime expectedUpdatedAt) { }
 
     private final ConsultationWorkspaceService consultations;
     private final ComplaintService complaints;
@@ -123,6 +123,6 @@ public class ConsultationWorkspaceController {
     @PatchMapping("/admin/reports/{id}")
     public JsonNode updateReport(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
                                  @RequestBody ReportUpdateBody body) {
-        return complaints.adminUpdate(jwt.getSubject(), id, body.status(), body.adminNotes(), Boolean.TRUE.equals(body.refund()));
+        return complaints.adminUpdate(jwt.getSubject(), id, body.status(), body.adminNotes(), Boolean.TRUE.equals(body.refund()), body.expectedUpdatedAt());
     }
 }

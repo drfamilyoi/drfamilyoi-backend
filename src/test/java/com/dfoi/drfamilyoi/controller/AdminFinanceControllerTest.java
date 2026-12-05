@@ -115,10 +115,23 @@ class AdminFinanceControllerTest {
     void everyAdminEndpointRefusesNonAdmins() throws Exception {
         String auth = as(USER);
         mvc.perform(post("/admin/payouts/" + PAYOUT + "/retry").header("Authorization", auth)).andExpect(status().isForbidden());
-        for (String path : new String[]{"/admin/payouts", "/admin/payments", "/admin/payouts/" + PAYOUT, "/admin/payments/" + PAYOUT}) {
+        for (String path : new String[]{"/admin/payouts", "/admin/payments", "/admin/order-commission", "/admin/payouts/" + PAYOUT, "/admin/payments/" + PAYOUT}) {
             mvc.perform(get(path).header("Authorization", auth)).andExpect(status().isForbidden());
         }
         db.verify();   // nothing reached PostgREST
+    }
+
+    @Test
+    void orderCommissionUpdatesItsOwnSetting() throws Exception {
+        db.expect(once(), requestTo(DB + "/rpc/admin_update_order_commission"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_admin").value(ADMIN))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_rate").value(0.075))
+                .andRespond(withSuccess("{\"commissionRate\":0.075}", MediaType.APPLICATION_JSON));
+        mvc.perform(put("/admin/order-commission").header("Authorization", as(ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"commissionRate\":0.075}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.commissionRate").value(0.075));
+        db.verify();
     }
 
     @Test

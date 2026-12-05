@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.service.DashboardService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
+import com.dfoi.drfamilyoi.service.OperationsAttentionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -23,9 +24,13 @@ public class DashboardController {
     private final DashboardService service;
     private final PharmacistService pharmacists;
 
-    public DashboardController(DashboardService service, PharmacistService pharmacists) {
+    private final OperationsAttentionService operationsAttention;
+
+    public DashboardController(DashboardService service, PharmacistService pharmacists,
+                               OperationsAttentionService operationsAttention) {
         this.service = service;
         this.pharmacists = pharmacists;
+        this.operationsAttention = operationsAttention;
     }
 
     @Operation(
@@ -82,6 +87,40 @@ public class DashboardController {
             @RequestParam(required = false) String anchor) {
         checkAdminRole(jwt);
         return service.getRevenueStats(granularity, anchor);
+    }
+
+    @GetMapping("/admin/dashboard/operations")
+    public Map<String, Object> getOperationsSnapshot(@AuthenticationPrincipal Jwt jwt) {
+        checkAdminRole(jwt);
+        return service.getOperationsSnapshot();
+    }
+
+    @GetMapping("/admin/dashboard/operations/sessions")
+    public Map<String, Object> getCompletedSeries(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam String granularity, @RequestParam(required = false) String anchor) {
+        checkAdminRole(jwt);
+        return service.getOperationsSeries(false, granularity, anchor);
+    }
+
+    @GetMapping("/admin/dashboard/operations/revenue")
+    public Map<String, Object> getReceiptSeries(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam String granularity, @RequestParam(required = false) String anchor) {
+        checkAdminRole(jwt);
+        return service.getOperationsSeries(true, granularity, anchor);
+    }
+
+    @GetMapping("/admin/dashboard/operations/consultation-types")
+    public Map<String, Object> getConsultationTypes(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam String granularity, @RequestParam(required = false) String anchor) {
+        checkAdminRole(jwt);
+        return service.getOperationsConsultationTypes(granularity, anchor);
+    }
+
+    @GetMapping("/admin/dashboard/operations/attention")
+    public Map<String, Object> getOperationsAttention(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam(defaultValue = "ALL") String group, @RequestParam(required = false) Integer page) {
+        checkAdminRole(jwt);
+        return operationsAttention.getAttention(group, page);
     }
 
     private void checkAdminRole(Jwt jwt) {

@@ -648,7 +648,17 @@ public class PharmacistService {
         }
     }
 
-    public List<Map<String, Object>> getApplications(String status){
+    public List<Map<String, Object>> getApplications(String status) {
+        return fetchApplications(status, null);
+    }
+
+    public Map<String, Object> getApplication(String id) {
+        var rows = fetchApplications(null, id);
+        if (rows.isEmpty()) throw new HttpError(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ dược sĩ");
+        return rows.getFirst();
+    }
+
+    private List<Map<String, Object>> fetchApplications(String status, String id) {
         try{
             List<Map<String, Object>> rows = supabase.asAdmin().get()
                     .uri(u -> {
@@ -657,6 +667,7 @@ public class PharmacistService {
                         if(status != null && !status.isBlank()){
                             u.queryParam("status", "eq." + status.toUpperCase());
                         }
+                        if (id != null) u.queryParam("id", "eq." + id);
                         u.queryParam("order", "created_at.desc");
                         return u.build();
                     })

@@ -258,7 +258,7 @@ class ConsultationWorkspaceControllerTest {
                 .andExpect(MockMvcResultMatchers.jsonPath("$.reference").value("KN000001"));
 
         db.reset();
-        db.expect(once(), requestTo(RPC + "admin_update_report"))
+        db.expect(once(), requestTo(RPC + "admin_decide_report"))
                 .andExpect(jsonPath("$.p_admin").value(ADMIN))
                 .andExpect(jsonPath("$.p_status").value("RESOLVED"))
                 .andRespond(withSuccess("{\"id\":\"" + REPORT + "\",\"reference\":\"KN000001\",\"status\":\"RESOLVED\","
@@ -339,11 +339,12 @@ class ConsultationWorkspaceControllerTest {
 
     @Test
     void resolvingWithRefundCallsTheRefundFunctionAndStillPushesTheReporter() throws Exception {
-        db.expect(once(), requestTo(RPC + "admin_resolve_report_with_refund"))
+        db.expect(once(), requestTo(RPC + "admin_decide_report"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_admin").value(ADMIN))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_report").value(REPORT))
-                .andRespond(withSuccess("{\"report\":{\"id\":\"" + REPORT + "\",\"reference\":\"KN000001\",\"status\":\"RESOLVED\","
-                        + "\"reporterToken\":\"tok-pat\"},\"payment\":{\"id\":\"pay1\",\"status\":\"REFUND_PENDING\",\"refundReason\":\"COMPLAINT\"}}",
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_refund").value(true))
+                .andRespond(withSuccess("{\"id\":\"" + REPORT + "\",\"reference\":\"KN000001\",\"status\":\"RESOLVED\","
+                        + "\"reporterToken\":\"tok-pat\",\"payment\":{\"id\":\"pay1\",\"status\":\"REFUND_PENDING\",\"refundReason\":\"COMPLAINT\"}}",
                         MediaType.APPLICATION_JSON));
         mvc.perform(patch("/admin/reports/" + REPORT).header("Authorization", as(ADMIN))
                         .contentType(MediaType.APPLICATION_JSON)
@@ -358,7 +359,7 @@ class ConsultationWorkspaceControllerTest {
 
     @Test
     void aConflictFromTheRefundFunctionIs409() throws Exception {
-        db.expect(once(), requestTo(RPC + "admin_resolve_report_with_refund"))
+        db.expect(once(), requestTo(RPC + "admin_decide_report"))
                 .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
                         .body("{\"code\":\"P0001\",\"message\":\"conflict: payment already refunded\"}"));
         mvc.perform(patch("/admin/reports/" + REPORT).header("Authorization", as(ADMIN))

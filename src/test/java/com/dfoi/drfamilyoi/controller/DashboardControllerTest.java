@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.config.SecurityConfig;
 import com.dfoi.drfamilyoi.jobs.FcmClient;
 import com.dfoi.drfamilyoi.service.DashboardService;
+import com.dfoi.drfamilyoi.service.OperationsAttentionService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
 import com.dfoi.drfamilyoi.service.UserManagementService;
 import com.dfoi.drfamilyoi.supabase.SupabaseClients;
@@ -31,14 +32,18 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 
+import java.util.List;
+
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.queryParam;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -46,7 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(DashboardController.class)
-@Import({SecurityConfig.class, DashboardService.class, UserManagementService.class})
+@Import({SecurityConfig.class, DashboardService.class, OperationsAttentionService.class, UserManagementService.class})
 @TestPropertySource(properties = {
         "supabase.url=https://example.supabase.co",
         "supabase.publishable-key=sb_publishable_test",
@@ -427,6 +432,271 @@ class DashboardControllerTest {
     // =========================================================================
     // Kiểm thử GET /admin/dashboard/sessions & GET /admin/dashboard/revenue
     // =========================================================================
+
+    @Test
+    void operationsSnapshotDistinguishesZeroFromUnavailableAtVietnamMonthBoundary() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-11-30T17:05:00Z"), VN_ZONE));
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("/rest/v1/users?"),
+                        org.hamcrest.Matchers.containsString("role=eq.PATIENT"),
+                        org.hamcrest.Matchers.containsString("deleted_at=is.null"),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("created_at")))))
+                .andExpect(method(HttpMethod.HEAD))
+                .andRespond(withSuccess().header("Content-Range", "0-0/42"));
+        db.expect(requestTo(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("created_at.gte.2026-11-30T17:00:00Z"),
+                        org.hamcrest.Matchers.containsString("created_at.lt.2026-11-30T17:05:00Z"))))
+                .andExpect(method(HttpMethod.HEAD))
+                .andRespond(withSuccess().header("Content-Range", "*/0"));
+        db.expect(requestTo("https://example.supabase.co/rest/v1/pharmacist_profiles?select=user_id&suspended=eq.false"))
+                .andExpect(method(HttpMethod.HEAD))
+                .andRespond(withSuccess().header("Content-Range", "*/*"));
+        mvc.perform(get("/admin/dashboard/operations").header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.registrationFrom").value("2026-12-01"))
+                .andExpect(jsonPath("$.registrationTo").value("2026-12-01"))
+                .andExpect(jsonPath("$.patients.total").value(42))
+                .andExpect(jsonPath("$.patients.newThisMonth").value(0))
+                .andExpect(jsonPath("$.pharmacists").isEmpty());
+        db.verify();
+    }
+
+    @Test
+    void operationsRevenueMonthUsesDailyBucketsAndActualVietnamCutoff() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-12-03T17:05:00Z"), VN_ZONE));
+        db.expect(requestTo("https://example.supabase.co/rest/v1/rpc/get_operations_receipts"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().json("""
+                        {"p_granularity":"day","p_from":"2026-11-30T17:00:00Z","p_until":"2026-12-03T17:05:00Z"}
+                        """))
+                .andRespond(withSuccess("""
+                        {"buckets":{"2026-12-01":150000,"2026-12-04":100},
+                         "gateways":[{"gateway":"VNPAY","amount":150000},{"gateway":null,"amount":100}]}
+                        """, MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/dashboard/operations/revenue?granularity=month")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.from").value("2026-12-01"))
+                .andExpect(jsonPath("$.to").value("2026-12-04"))
+                .andExpect(jsonPath("$.plannedTo").value("2026-12-31"))
+                .andExpect(jsonPath("$.partial").value(true))
+                .andExpect(jsonPath("$.total").value(150100))
+                .andExpect(jsonPath("$.buckets.length()").value(4))
+                .andExpect(jsonPath("$.buckets[1].amount").value(0))
+                .andExpect(jsonPath("$.buckets[3].amount").value(100))
+                .andExpect(jsonPath("$.buckets[3].to").value("2026-12-04"))
+                .andExpect(jsonPath("$.gateways[1].amount").value(100));
+        db.verify();
+    }
+
+    @Test
+    void operationsRevenueNovemberExcludesThePreviousElevenMonths() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-12-04T17:21:00Z"), VN_ZONE));
+        db.expect(requestTo("https://example.supabase.co/rest/v1/rpc/get_operations_receipts"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().json("""
+                        {"p_granularity":"day","p_from":"2026-10-31T17:00:00Z","p_until":"2026-11-30T17:00:00Z"}
+                        """))
+                .andRespond(withSuccess("""
+                        {"buckets":{"2026-11-01":200,"2026-11-30":50},"gateways":[{"gateway":null,"amount":250}]}
+                        """, MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/dashboard/operations/revenue?granularity=month&anchor=2026-11")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.from").value("2026-11-01"))
+                .andExpect(jsonPath("$.to").value("2026-11-30"))
+                .andExpect(jsonPath("$.buckets.length()").value(30))
+                .andExpect(jsonPath("$.buckets[0].amount").value(200))
+                .andExpect(jsonPath("$.buckets[29].amount").value(50))
+                .andExpect(jsonPath("$.gateways[0].amount").value(250))
+                .andExpect(jsonPath("$.total").value(250));
+        db.verify();
+    }
+
+    private void expectOperationsCompletedRows(String from, String until, String response) {
+        db.expect(requestTo(org.hamcrest.Matchers.startsWith("https://example.supabase.co/rest/v1/consultation_sessions?")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(queryParam("status", "eq.COMPLETED"))
+                .andExpect(queryParam("order_id", "is.null"))
+                .andExpect(queryParam("prescription_purchase_id", "is.null"))
+                .andExpect(queryParam("and", "(created_at.gte." + from + ",created_at.lt." + until + ")"))
+                .andExpect(queryParam("select", "id,created_at"))
+                .andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+    }
+
+    private String completedRows(String first, int firstCount, String second, int secondCount) {
+        return java.util.stream.IntStream.range(0, firstCount + secondCount)
+                .mapToObj(index -> "{\"id\":\"" + index + "\",\"created_at\":\""
+                        + (index < firstCount ? first : second) + "\"}")
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+    }
+
+    @Test
+    void operationsSessionsSelectedPastMonthIncludesLeapDayAndStopsAtMidnight() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-12-03T17:05:00Z"), VN_ZONE));
+        expectOperationsCompletedRows("2024-01-31T17:00:00Z", "2024-02-29T17:00:00Z",
+                completedRows("2024-02-01T03:00:00Z", 2, "2024-02-28T17:00:00Z", 7));
+        mvc.perform(get("/admin/dashboard/operations/sessions?granularity=month&anchor=2024-02")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.from").value("2024-02-01"))
+                .andExpect(jsonPath("$.to").value("2024-02-29"))
+                .andExpect(jsonPath("$.partial").value(false))
+                .andExpect(jsonPath("$.total").value(9))
+                .andExpect(jsonPath("$.buckets.length()").value(29))
+                .andExpect(jsonPath("$.buckets[28].from").value("2024-02-29"))
+                .andExpect(jsonPath("$.buckets[28].completed").value(7));
+        db.verify();
+    }
+
+    @Test
+    void operationsSessionsPastWeekRetainsActualDatesAndCountsCompletedOnly() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-11-30T17:05:00Z"), VN_ZONE));
+        expectOperationsCompletedRows("2026-08-23T17:00:00Z", "2026-11-15T17:00:00Z",
+                completedRows("2026-11-01T17:00:00Z", 4, "2026-11-08T17:00:00Z", 5));
+        mvc.perform(get("/admin/dashboard/operations/sessions?granularity=week&anchor=2026-11-12")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.to").value("2026-11-15"))
+                .andExpect(jsonPath("$.partial").value(false))
+                .andExpect(jsonPath("$.total").value(9))
+                .andExpect(jsonPath("$.buckets[10].completed").value(4))
+                .andExpect(jsonPath("$.buckets[11].completed").value(5))
+                .andExpect(jsonPath("$.buckets[11].from").value("2026-11-09"))
+                .andExpect(jsonPath("$.buckets[11].to").value("2026-11-15"));
+        db.verify();
+    }
+
+    @Test
+    void operationsSelectedYearUsesMonthsFromJanuaryThroughToday() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-06-02T17:30:00Z"), VN_ZONE));
+        expectOperationsCompletedRows("2025-12-31T17:00:00Z", "2026-06-02T17:30:00Z",
+                completedRows("2025-12-31T17:00:00Z", 8, "2026-06-02T17:20:00Z", 3));
+        mvc.perform(get("/admin/dashboard/operations/sessions?granularity=year&anchor=2026")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.from").value("2026-01-01"))
+                .andExpect(jsonPath("$.to").value("2026-06-03"))
+                .andExpect(jsonPath("$.buckets.length()").value(6))
+                .andExpect(jsonPath("$.buckets[0].label").value("Tháng 1"))
+                .andExpect(jsonPath("$.buckets[1].completed").value(0))
+                .andExpect(jsonPath("$.buckets[5].to").value("2026-06-03"))
+                .andExpect(jsonPath("$.total").value(11));
+        db.verify();
+    }
+
+    @Test
+    void operationsAllReceiptsUseFirstEligiblePaymentAndYearBuckets() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-06-02T17:30:00Z"), VN_ZONE));
+        db.expect(requestTo(org.hamcrest.Matchers.startsWith("https://example.supabase.co/rest/v1/payments?")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(queryParam("limit", "1"))
+                .andExpect(queryParam("order", "paid_at.asc"))
+                .andRespond(withSuccess("""
+                        [{"paid_at":"2024-07-05T17:00:00Z"}]
+                        """, MediaType.APPLICATION_JSON));
+        db.expect(requestTo("https://example.supabase.co/rest/v1/rpc/get_operations_receipts"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().json("""
+                        {"p_granularity":"year","p_from":"2024-07-05T17:00:00Z","p_until":"2026-06-02T17:30:00Z"}
+                        """))
+                .andRespond(withSuccess("""
+                        {"buckets":{"2024-01-01":100,"2026-01-01":5},"gateways":[{"gateway":null,"amount":105}]}
+                        """, MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/dashboard/operations/revenue?granularity=all")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.from").value("2024-07-06"))
+                .andExpect(jsonPath("$.buckets.length()").value(3))
+                .andExpect(jsonPath("$.buckets[0].from").value("2024-07-06"))
+                .andExpect(jsonPath("$.buckets[0].label").value("2024"))
+                .andExpect(jsonPath("$.buckets[0].amount").value(100))
+                .andExpect(jsonPath("$.buckets[1].amount").value(0))
+                .andExpect(jsonPath("$.total").value(105));
+        db.verify();
+    }
+
+    @Test
+    void operationsConsultationTypesExcludeCommerceAndInferLegacyModes() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-12-04T17:30:00Z"), VN_ZONE));
+        db.expect(requestTo(org.hamcrest.Matchers.startsWith("https://example.supabase.co/rest/v1/consultation_sessions?")))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(queryParam("status", "eq.COMPLETED"))
+                .andExpect(queryParam("order_id", "is.null"))
+                .andExpect(queryParam("prescription_purchase_id", "is.null"))
+                .andExpect(queryParam("and", "(created_at.gte.2026-10-31T17:00:00Z,created_at.lt.2026-11-30T17:00:00Z)"))
+                .andExpect(queryParam("payments.purpose", "eq.CONSULTATION"))
+                .andExpect(queryParam("payments.status", "in.(PAID,SETTLED,REFUND_PENDING,REFUNDED)"))
+                .andExpect(queryParam("quota.entry_type", "eq.DEDUCT"))
+                .andExpect(queryParam("calls.connected_at", "not.is.null"))
+                .andExpect(queryParam("calls.limit", "1"))
+                .andExpect(queryParam("select", org.hamcrest.Matchers.containsString("call_source")))
+                .andRespond(withSuccess("""
+                        [
+                          {"consultation_mode":"FREE","payments":[{"id":"ignored"}]},
+                          {"consultation_mode":"PLAN"},
+                          {"consultation_mode":"PAID"},
+                          {"consultation_mode":null,"payments":[{"id":"p1"}]},
+                          {"consultation_mode":null,"quota":[{"source":"GROUP"},{"source":"GROUP"}]},
+                          {"consultation_mode":null,"quota":[{"source":"TRIAL"}]},
+                          {"consultation_mode":null,"call_source":"TRIAL"},
+                          {"consultation_mode":null,"call_source":"GROUP_QUOTA"},
+                          {"consultation_mode":null,"booking":{"consultation_mode":"PLAN"}},
+                          {"consultation_mode":null,"free":true},
+                          {"consultation_mode":null,"topic":"SEED-PAYOUT","calls":[{"id":"seed-call"}]},
+                          {"consultation_mode":null,"topic":" Demo ","calls":[{"id":"demo-call"}]},
+                          {"consultation_mode":null,"calls":[{"id":"real-call"}]},
+                          {"consultation_mode":null,"free":false,"quota":[],"payments":[],"calls":[]}
+                        ]
+                        """, MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/dashboard/operations/consultation-types?granularity=month&anchor=2026-11")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.from").value("2026-11-01"))
+                .andExpect(jsonPath("$.to").value("2026-11-30"))
+                .andExpect(jsonPath("$.types.FREE").value(4))
+                .andExpect(jsonPath("$.types.PLAN").value(4))
+                .andExpect(jsonPath("$.types.PAID").value(2))
+                .andExpect(jsonPath("$.types.PAYOUT_DEMO").value(1))
+                .andExpect(jsonPath("$.types.DEMO").value(1))
+                .andExpect(jsonPath("$.types.LEGACY_CALL").value(1))
+                .andExpect(jsonPath("$.types.UNKNOWN").value(1))
+                .andExpect(jsonPath("$.total").value(14));
+        db.verify();
+    }
+
+    @Test
+    void operationsConsultationTypesContinueAfterFullPage() throws Exception {
+        dashboardService.setClock(Clock.fixed(Instant.parse("2026-12-04T17:30:00Z"), VN_ZONE));
+        String path = "https://example.supabase.co/rest/v1/consultation_sessions?";
+        String firstPage = java.util.stream.IntStream.rangeClosed(1, 500)
+                .mapToObj(id -> "{\"id\":\"" + id + "\",\"consultation_mode\":\"FREE\"}")
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+        db.expect(requestTo(org.hamcrest.Matchers.startsWith(path)))
+                .andExpect(queryParam("limit", "500"))
+                .andRespond(withSuccess(firstPage, MediaType.APPLICATION_JSON));
+        db.expect(requestTo(org.hamcrest.Matchers.startsWith(path)))
+                .andExpect(queryParam("id", "gt.500"))
+                .andRespond(withSuccess("[{\"id\":\"501\",\"consultation_mode\":\"PLAN\"}]", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/admin/dashboard/operations/consultation-types?granularity=month&anchor=2026-12")
+                        .header("Authorization", as(ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.types.FREE").value(500))
+                .andExpect(jsonPath("$.types.PLAN").value(1))
+                .andExpect(jsonPath("$.total").value(501));
+        db.verify();
+    }
+
+    @Test
+    void operationsRoutesStillRequireAnAdmin() throws Exception {
+        for (String path : List.of("/operations", "/operations/attention",
+                "/operations/sessions?granularity=day", "/operations/revenue?granularity=month",
+                "/operations/consultation-types?granularity=month")) {
+            mvc.perform(get("/admin/dashboard" + path)).andExpect(status().isUnauthorized());
+            mvc.perform(get("/admin/dashboard" + path).header("Authorization", as(PATIENT)))
+                    .andExpect(status().isForbidden());
+        }
+    }
 
     @Test
     void timeFilterEndpointsRejectNonAdminWith403AndUnauthenticatedWith401() throws Exception {

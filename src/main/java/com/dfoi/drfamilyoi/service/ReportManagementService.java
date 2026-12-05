@@ -28,7 +28,7 @@ public class ReportManagementService {
     private static final Pattern UUID_PATTERN = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
     private static final Set<String> SORTABLE = Set.of("created_at", "updated_at", "status", "topic", "category", "queue", "priority", "reference", "id");
     private static final String REPORT_SELECT_BASE =
-            "id,reporter_id,session_id,topic,category,queue,priority,assigned_to,target_pharmacist_id,reason,status,admin_notes,attachments,reference,created_at,updated_at,"
+            "id,reporter_id,session_id,order_id,decision_by,decision_at,topic,category,queue,priority,assigned_to,target_pharmacist_id,reason,status,admin_notes,attachments,reference,created_at,updated_at,"
                     + "reporter:users!reports_reporter_id_fkey(id,full_name,email,phone,avatar_url,role),"
                     + "session:consultation_sessions!reports_session_id_fkey(id,topic,status,rating,feedback,created_at,ended_at,"
                     + "pharmacist:users!consultation_sessions_pharmacist_id_fkey(id,full_name,email,phone,avatar_url))";
@@ -221,9 +221,16 @@ public class ReportManagementService {
             ensurePharmacistInfo(detail);
             enrichPharmacistFlags(List.of(detail));
 
-            // 2. Tìm kiếm các giao dịch thanh toán liên quan (theo session_id và theo reporter_id)
+            // 2. Tìm kiếm các giao dịch thanh toán liên quan (theo mã phiên hoặc mã đơn)
             List<Map<String, Object>> relatedPayments = findRelatedPayments(detail);
             detail.put("related_payments", relatedPayments);
+            detail.put("requires_clinical_review", ReportRoutingService.isClinicalReviewScope(detail));
+            Map<String, Object> refundable = relatedPayments.stream()
+                    .filter(p -> "ORDER".equals(p.get("purpose"))
+                            ? "PAID".equals(p.get("status")) && asMap(p.get("order_payouts")) != null
+                            : "SETTLED".equals(p.get("status")))
+                    .findFirst().orElse(null);
+            detail.put("refundable_payment", refundable);
 
             // 3. Tìm kiếm Đánh giá chuyên môn (Clinical Assessment) nếu có (AC7)
             Map<String, Object> assessment = findClinicalAssessment(id);
@@ -293,64 +300,24 @@ public class ReportManagementService {
     }
 
     private List<Map<String, Object>> findRelatedPayments(Map<String, Object> report) {
-        List<Map<String, Object>> relatedPayments = new ArrayList<>();
-        Set<String> seenIds = new HashSet<>();
+        String orderId = asText(report.get("order_id"));
+        String sessionId = asText(report.get("session_id"));
+        boolean order = orderId != null && UUID_PATTERN.matcher(orderId).matches();
+        if (!order && (sessionId == null || !UUID_PATTERN.matcher(sessionId).matches())) return List.of();
+        String fields = "id,purpose,status,amount,reference,gateway,created_at,refund_reason,refund_report_id,refunded_at,refund_escalated_at";
+        String select = order ? fields + ",order_payouts(id)" : fields;
+        List<Map<String, Object>> rows = supabase.asAdmin().get()
+                .uri(u -> u.path("/rest/v1/payments")
+                        .queryParam(order ? "order_id" : "session_id", "eq." + (order ? orderId : sessionId))
+                        .queryParam("purpose", order ? "eq.ORDER" : "eq.CONSULTATION")
+                        .queryParam("select", select)
+                        .queryParam("order", "created_at.desc").build())
+                .accept(MediaType.APPLICATION_JSON).retrieve().body(ROWS);
+        return rows == null ? List.of() : rows;
+    }
 
-        String sessionId = report.get("session_id") != null ? String.valueOf(report.get("session_id")) : null;
-        String reporterId = report.get("reporter_id") != null ? String.valueOf(report.get("reporter_id")) : null;
-
-        // Tìm thanh toán theo session_id
-        if (sessionId != null && UUID_PATTERN.matcher(sessionId).matches()) {
-            try {
-                List<Map<String, Object>> sessionPayments = supabase.asAdmin().get()
-                        .uri(u -> u.path("/rest/v1/payments")
-                                .queryParam("session_id", "eq." + sessionId)
-                                .queryParam("order", "created_at.desc")
-                                .build())
-                        .accept(MediaType.APPLICATION_JSON)
-                        .retrieve()
-                        .body(ROWS);
-
-                if (sessionPayments != null) {
-                    for (Map<String, Object> p : sessionPayments) {
-                        String pid = (String) p.get("id");
-                        if (pid != null && seenIds.add(pid)) {
-                            relatedPayments.add(p);
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                log.warn("[report-mgmt] Không thể tải thanh toán theo session_id: {}", e.getMessage());
-            }
-        }
-
-        // Tìm các thanh toán gần nhất của người khiếu nại
-        if (reporterId != null && UUID_PATTERN.matcher(reporterId).matches()) {
-            try {
-                List<Map<String, Object>> userPayments = supabase.asAdmin().get()
-                        .uri(u -> u.path("/rest/v1/payments")
-                                .queryParam("patient_id", "eq." + reporterId)
-                                .queryParam("order", "created_at.desc")
-                                .queryParam("limit", 5)
-                                .build())
-                        .accept(MediaType.APPLICATION_JSON)
-                        .retrieve()
-                        .body(ROWS);
-
-                if (userPayments != null) {
-                    for (Map<String, Object> p : userPayments) {
-                        String pid = (String) p.get("id");
-                        if (pid != null && seenIds.add(pid)) {
-                            relatedPayments.add(p);
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                log.warn("[report-mgmt] Không thể tải thanh toán theo patient_id: {}", e.getMessage());
-            }
-        }
-
-        return relatedPayments;
+    private static String asText(Object value) {
+        return value == null ? null : value.toString();
     }
 
     private void ensurePharmacistInfo(Map<String, Object> detail) {

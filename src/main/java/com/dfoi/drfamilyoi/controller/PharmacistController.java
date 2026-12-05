@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * UC-15 and the pharmacist session (SDD 3.1.2: everything but identity goes
@@ -97,6 +98,12 @@ public class PharmacistController {
     ) {
         checkAdminRole(jwt);
         return pharmacists.getApplications(status);
+    }
+
+    @GetMapping("/admin/pharmacist-applications/{id}")
+    public Map<String, Object> getApplication(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        checkAdminRole(jwt);
+        return pharmacists.getApplication(id.toString());
     }
 
     // phan lay ra list pharmacist va suspend + activate
