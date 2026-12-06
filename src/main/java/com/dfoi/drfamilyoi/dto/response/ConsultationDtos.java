@@ -23,7 +23,8 @@ public final class ConsultationDtos {
     public record Session(UUID id, UUID patientId, UUID pharmacistId, String patientName, String pharmacistName,
                           String topic, String requestNote, Status status, Instant createdAt, Instant acceptedAt,
                           Instant endedAt, UUID endedBy, UUID cancelledBy, Instant expiresAt,
-                          String pharmacistAvatarUrl, String patientAvatarUrl, Boolean videoAllowed, Boolean autoVoice) { }
+                          String pharmacistAvatarUrl, String patientAvatarUrl, Boolean videoAllowed, Boolean autoVoice,
+                          UUID prescriptionPurchaseId) { }
     public record Directory(List<Pharmacist> items, UUID nextAfterId, Instant serverNow) { }
     public record RankedDirectory(List<Pharmacist> items, String nextCursor, String snapshotCursor,
                                   Instant expiresAt, Instant serverNow) { }
