@@ -43,7 +43,7 @@ public class ApplicationPrecheckService {
     private static final ParameterizedTypeReference<List<Map<String, Object>>> ROWS = new ParameterizedTypeReference<>() {};
     private static final Pattern UUID = Pattern.compile(
             "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", Pattern.CASE_INSENSITIVE);
-    static final String SELECT = "id,status,certificate_name,licence_number,licence_issuer,licence_issued_on,"
+    static final String SELECT = "id,status,precheck_claimed_at,certificate_name,licence_number,licence_issuer,licence_issued_on,"
             + "licence_year,certificate_path,id_document_paths,portrait_path,extra_certificate_paths";
     private static final int MAX_TEXT = 200;
 
@@ -58,12 +58,15 @@ public class ApplicationPrecheckService {
     private final GeminiClient gemini;
     private final AiProperties ai;
     private final ObjectMapper json;
+    private final HanoiCertificateLookup hanoi;
 
-    public ApplicationPrecheckService(SupabaseClients supabase, GeminiClient gemini, AiProperties ai, ObjectMapper json) {
+    public ApplicationPrecheckService(SupabaseClients supabase, GeminiClient gemini, AiProperties ai, ObjectMapper json,
+                                      HanoiCertificateLookup hanoi) {
         this.supabase = supabase;
         this.gemini = gemini;
         this.ai = ai;
         this.json = json;
+        this.hanoi = hanoi;
     }
 
     /** @throws PostgrestException when the claim fails (the job endpoint answers 502) */
@@ -78,7 +81,7 @@ public class ApplicationPrecheckService {
         for (Map<String, Object> app : apps) {
             try {
                 Result r = check(app);
-                if (!save(text(app.get("id")), r)) {
+                if (!save(app, r)) {
                     lost++;
                     continue;
                 }
@@ -104,7 +107,7 @@ public class ApplicationPrecheckService {
         if (id == null || !UUID.matcher(id).matches()) throw HttpError.badRequest("application id must be a uuid");
         Map<String, Object> claim = new LinkedHashMap<>();
         claim.put("precheck_status", "RUNNING");
-        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         claim.put("precheck_claimed_at", now.toString());
         String stale = now.minus(10, ChronoUnit.MINUTES).toString();
         List<Map<String, Object>> rows = supabase.asAdmin().patch()
@@ -122,7 +125,7 @@ public class ApplicationPrecheckService {
             throw new HttpError(HttpStatus.CONFLICT, "Chỉ chạy lại được hồ sơ đang chờ duyệt và không đang được kiểm");
         }
         Result r = check(rows.get(0));
-        if (!save(id, r)) {
+        if (!save(rows.get(0), r)) {
             throw new HttpError(HttpStatus.CONFLICT, "Hồ sơ vừa được kiểm hoặc nộp lại ở nơi khác — tải lại để xem kết quả");
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -170,6 +173,9 @@ public class ApplicationPrecheckService {
         checks.add(ApplicationPrecheck.format(files));
         checks.add(ApplicationPrecheck.licenceFormat(entered.licenceNumber(), cchn));
         checks.addAll(ApplicationPrecheck.content(entered, cchn, id));
+        if (HanoiCertificateLookup.handles(entered.issuer())) {
+            checks.add(hanoi.check(entered.licenceNumber(), entered.certificateName()));
+        }
 
         Map<String, Object> ocr = new LinkedHashMap<>();
         ocr.put("certificate", cchn);
@@ -181,15 +187,17 @@ public class ApplicationPrecheckService {
     }
 
     /** False when the row is no longer RUNNING: resubmitted meanwhile, the newer run owns it. */
-    boolean save(String id, Result r) {
+    boolean save(Map<String, Object> app, Result r) {
+        Instant claimedAt = java.time.OffsetDateTime.parse(text(app.get("precheck_claimed_at"))).toInstant();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("precheck_status", r.status());
         body.put("precheck_detail", r.detail());
         body.put("precheck_at", Instant.now().toString());
         List<Map<String, Object>> rows = supabase.asAdmin().patch()
                 .uri(u -> u.path("/rest/v1/pharmacist_applications")
-                        .queryParam("id", "eq." + id)
+                        .queryParam("id", "eq." + app.get("id"))
                         .queryParam("precheck_status", "eq.RUNNING")
+                        .queryParam("precheck_claimed_at", "eq." + claimedAt)
                         .queryParam("select", "id")
                         .build())
                 .contentType(MediaType.APPLICATION_JSON)

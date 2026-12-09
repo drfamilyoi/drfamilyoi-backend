@@ -36,6 +36,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 /** DFOI-336: the job end to end over a scripted PostgREST + Storage and a mocked Gemini. */
 class ApplicationPrecheckServiceTest {
+    private final HanoiCertificateLookup hanoi = mock(HanoiCertificateLookup.class);
 
     static final String DB = "https://example.supabase.co";
     static final String APP = "11111111-1111-4111-8111-111111111111";
@@ -46,6 +47,7 @@ class ApplicationPrecheckServiceTest {
     static final String ROW = """
             [{"id":"%s","status":"PENDING","certificate_name":"Trần Minh Khoa","licence_number":"257/CCHN-D-SYT-ĐNA",
               "licence_issuer":"Sở Y tế Đà Nẵng","licence_issued_on":"2019-05-20","licence_year":2019,
+              "precheck_claimed_at":"2026-12-09T01:02:03.123456+00:00",
               "certificate_path":"%s/cchn-1.png","id_document_paths":["%s/cccd-0-1.png","%s/cccd-1-1.png"],
               "portrait_path":"%s/chan-dung-1.png","extra_certificate_paths":[]}]
             """.formatted(APP, UID, UID, UID, UID);
@@ -67,7 +69,7 @@ class ApplicationPrecheckServiceTest {
         server = MockRestServiceServer.bindTo(builder).build();
         SupabaseClients supabase = new SupabaseClients(
                 new SupabaseProperties(DB, "sb_publishable_test", "sb_secret_test"), builder, JSON);
-        service = new ApplicationPrecheckService(supabase, gemini, new AiProperties("key", "m", null, null, null), JSON);
+        service = new ApplicationPrecheckService(supabase, gemini, new AiProperties("key", "m", null, null, null), JSON, hanoi);
         photo = ApplicationPrecheckTest.png(800, 800);
     }
 
@@ -90,11 +92,26 @@ class ApplicationPrecheckServiceTest {
     private void saves(String app, String status, String answer) {
         server.expect(requestTo(containsString(DB + "/rest/v1/pharmacist_applications?id=eq." + app)))
                 .andExpect(requestTo(containsString("precheck_status=eq.RUNNING")))
+                .andExpect(requestTo(containsString("precheck_claimed_at=eq.2026-12-09T01:02:03.123456Z")))
                 .andExpect(method(HttpMethod.PATCH))
                 .andExpect(jsonPath("$.precheck_status").value(status))
                 .andExpect(jsonPath("$.precheck_detail.checks[?(@.key == 'size')]").isEmpty())
                 .andExpect(jsonPath("$.precheck_detail.checks[?(@.key == 'ocr')]").isEmpty())
                 .andRespond(withSuccess(answer, MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void registryMissIsSavedForAdminReview() {
+        claims(ROW.replace("Sở Y tế Đà Nẵng", "Sở Y tế Hà Nội"));
+        allFiles();
+        when(hanoi.check("257/CCHN-D-SYT-ĐNA", "Trần Minh Khoa")).thenReturn(new ApplicationPrecheck.Check(
+                "hanoiRegistry", "Danh mục CCHN Hà Nội", "NEEDS_REVIEW", "Chưa tìm thấy", null, null));
+        server.expect(requestTo(containsString("/rest/v1/pharmacist_applications?id=eq." + APP)))
+                .andExpect(jsonPath("$.precheck_status").value("NEEDS_REVIEW"))
+                .andExpect(jsonPath("$.precheck_detail.checks[?(@.key == 'hanoiRegistry')]").isNotEmpty())
+                .andRespond(withSuccess("[{\"id\":\"" + APP + "\"}]", MediaType.APPLICATION_JSON));
+        assertEquals(1, service.runDue().needsReview());
+        server.verify();
     }
 
     @Test
@@ -171,7 +188,7 @@ class ApplicationPrecheckServiceTest {
         server = MockRestServiceServer.bindTo(builder).build();
         service = new ApplicationPrecheckService(new SupabaseClients(
                 new SupabaseProperties(DB, "sb_publishable_test", "sb_secret_test"), builder, JSON),
-                gemini, new AiProperties("", "m", null, null, null), JSON);
+                gemini, new AiProperties("", "m", null, null, null), JSON, hanoi);
         claims(ROW);
         allFiles();
         saves("PASSED", "[{\"id\":\"" + APP + "\"}]");
