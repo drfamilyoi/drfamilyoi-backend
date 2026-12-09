@@ -38,6 +38,11 @@
         Postgres connection from here would bypass RLS on every query.
     -->
     <dependencies>
+        <dependency>
+            <groupId>org.jsoup</groupId>
+            <artifactId>jsoup</artifactId>
+            <version>1.24.1</version>
+        </dependency>
         <!-- DFOI-451: errors, Logback events, tracing, cron check-ins. Off when SENTRY_DSN is empty. -->
         <dependency>
             <groupId>io.sentry</groupId>
