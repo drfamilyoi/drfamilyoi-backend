@@ -59,14 +59,16 @@ public class ApplicationPrecheckService {
     private final AiProperties ai;
     private final ObjectMapper json;
     private final HanoiCertificateLookup hanoi;
+    private final HcmCertificateLookup hcm;
 
     public ApplicationPrecheckService(SupabaseClients supabase, GeminiClient gemini, AiProperties ai, ObjectMapper json,
-                                      HanoiCertificateLookup hanoi) {
+                                      HanoiCertificateLookup hanoi, HcmCertificateLookup hcm) {
         this.supabase = supabase;
         this.gemini = gemini;
         this.ai = ai;
         this.json = json;
         this.hanoi = hanoi;
+        this.hcm = hcm;
     }
 
     /** @throws PostgrestException when the claim fails (the job endpoint answers 502) */
@@ -175,6 +177,8 @@ public class ApplicationPrecheckService {
         checks.addAll(ApplicationPrecheck.content(entered, cchn, id));
         if (HanoiCertificateLookup.handles(entered.issuer())) {
             checks.add(hanoi.check(entered.licenceNumber(), entered.certificateName()));
+        } else if (HcmCertificateLookup.handles(entered.issuer())) {
+            checks.add(hcm.check(entered.licenceNumber(), entered.certificateName()));
         }
 
         Map<String, Object> ocr = new LinkedHashMap<>();

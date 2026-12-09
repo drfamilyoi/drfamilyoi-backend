@@ -37,6 +37,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 /** DFOI-336: the job end to end over a scripted PostgREST + Storage and a mocked Gemini. */
 class ApplicationPrecheckServiceTest {
     private final HanoiCertificateLookup hanoi = mock(HanoiCertificateLookup.class);
+    private final HcmCertificateLookup hcm = mock(HcmCertificateLookup.class);
 
     static final String DB = "https://example.supabase.co";
     static final String APP = "11111111-1111-4111-8111-111111111111";
@@ -69,7 +70,7 @@ class ApplicationPrecheckServiceTest {
         server = MockRestServiceServer.bindTo(builder).build();
         SupabaseClients supabase = new SupabaseClients(
                 new SupabaseProperties(DB, "sb_publishable_test", "sb_secret_test"), builder, JSON);
-        service = new ApplicationPrecheckService(supabase, gemini, new AiProperties("key", "m", null, null, null), JSON, hanoi);
+        service = new ApplicationPrecheckService(supabase, gemini, new AiProperties("key", "m", null, null, null), JSON, hanoi, hcm);
         photo = ApplicationPrecheckTest.png(800, 800);
     }
 
@@ -111,6 +112,22 @@ class ApplicationPrecheckServiceTest {
                 .andExpect(jsonPath("$.precheck_detail.checks[?(@.key == 'hanoiRegistry')]").isNotEmpty())
                 .andRespond(withSuccess("[{\"id\":\"" + APP + "\"}]", MediaType.APPLICATION_JSON));
         assertEquals(1, service.runDue().needsReview());
+        server.verify();
+    }
+
+    @Test
+    void hcmRecordIsSavedWithThePendingApplication() {
+        String number = "1234/CCHN-D-SYT-HCM";
+        claims(ROW.replace("Sở Y tế Đà Nẵng", "Sở Y tế TP.HCM").replace("257/CCHN-D-SYT-ĐNA", number));
+        allFiles();
+        when(hcm.check(number, "Trần Minh Khoa")).thenReturn(new ApplicationPrecheck.Check(
+                "hcmRegistry", "Danh mục CCHN dược TP.HCM", "PASSED", "Khớp", number, "Đang hoạt động"));
+        server.expect(requestTo(containsString("/rest/v1/pharmacist_applications?id=eq." + APP)))
+                .andExpect(jsonPath("$.precheck_detail.checks[?(@.key == 'hcmRegistry')].extracted").value(
+                        org.hamcrest.Matchers.contains("Đang hoạt động")))
+                .andRespond(withSuccess("[{\"id\":\"" + APP + "\"}]", MediaType.APPLICATION_JSON));
+        assertEquals(1, service.runDue().passed());
+        verify(hanoi, never()).check(anyString(), anyString());
         server.verify();
     }
 
@@ -188,7 +205,7 @@ class ApplicationPrecheckServiceTest {
         server = MockRestServiceServer.bindTo(builder).build();
         service = new ApplicationPrecheckService(new SupabaseClients(
                 new SupabaseProperties(DB, "sb_publishable_test", "sb_secret_test"), builder, JSON),
-                gemini, new AiProperties("", "m", null, null, null), JSON, hanoi);
+                gemini, new AiProperties("", "m", null, null, null), JSON, hanoi, hcm);
         claims(ROW);
         allFiles();
         saves("PASSED", "[{\"id\":\"" + APP + "\"}]");
