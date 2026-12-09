@@ -80,6 +80,32 @@ public class BookingController {
         return ApiResponse.of(0, "OK", bookings.join(jwt, id));
     }
 
+    /** 188: cancel. Body {@code {reason?}} — the pharmacist must give one; the database says who may cancel when. */
+    @PostMapping("/api/v1/bookings/{id}/cancel")
+    public ApiResponse cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                              @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResponse.of(0, "OK", bookings.cancel(jwt, id, str(body, "reason")));
+    }
+
+    /** 188: {@code {startsAt}} exactly as {@code /slots} returned it. */
+    @PostMapping("/api/v1/bookings/{id}/reschedule")
+    public ApiResponse reschedule(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                                  @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResponse.of(0, "OK", bookings.reschedule(jwt, id, str(body, "startsAt")));
+    }
+
+    /** 188: {@code {accept: true|false}} by the participant who did not propose. */
+    @PostMapping("/api/v1/bookings/{id}/reschedule/answer")
+    public ApiResponse answer(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                              @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResponse.of(0, "OK", bookings.answer(jwt, id, bool(body, "accept")));
+    }
+
+    @PostMapping("/api/v1/bookings/{id}/reschedule/withdraw")
+    public ApiResponse withdraw(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
+        return ApiResponse.of(0, "OK", bookings.withdraw(jwt, id));
+    }
+
     /** pg_cron every 5 minutes: expire booking requests nobody answered and push the patient. */
     @PostMapping("/jobs/bookings/expiry")
     public ResponseEntity<?> expiry(@RequestHeader(value = "X-Cron-Secret", required = false) String secret) {
@@ -99,6 +125,13 @@ public class BookingController {
         Object v = body == null ? null : body.get(key);
         if (v == null) return null;
         if (v instanceof String s) return s;
+        throw new com.dfoi.drfamilyoi.consultation.ConsultationFailure(400, 4001, "invalid " + key);
+    }
+
+    private static Boolean bool(Map<String, Object> body, String key) {
+        Object v = body == null ? null : body.get(key);
+        if (v == null) return null;
+        if (v instanceof Boolean b) return b;
         throw new com.dfoi.drfamilyoi.consultation.ConsultationFailure(400, 4001, "invalid " + key);
     }
 }
