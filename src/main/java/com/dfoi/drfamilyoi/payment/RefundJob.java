@@ -20,6 +20,9 @@ public class RefundJob {
 
     private static final Logger log = LoggerFactory.getLogger(RefundJob.class);
 
+    @org.springframework.beans.factory.annotation.Value("${payments.simulate-settlement:true}")
+    boolean simulateSettlement = true;
+
     private final SupabaseClients supabase;
     private final PaymentProperties props;
     private final PaymentNotices notices;
@@ -69,11 +72,13 @@ public class RefundJob {
 
     /**
      * D5: the simulated refund for all three sandbox gateways. A real refund API replaces this method's body only;
-     * the payment id is its idempotency key. The reference is deterministic per attempt.
+     * the payment id is its idempotency key. The reference is stable across attempts.
      */
     String refund(JsonNode claim) {
+        // No real gateway yet: fail into fail_refund's retry ladder, which escalates to Admin.
+        if (!simulateSettlement) throw new IllegalStateException("refund gateway not configured");
         if (props.sandboxRefundFail()) throw new IllegalStateException("sandbox refund configured to fail");
-        return "SBRF-" + claim.path("reference").asString("") + "-" + claim.path("attempt").asInt();
+        return "SBRF-" + claim.path("reference").asString("");
     }
 
     private JsonNode rpc(String function, Map<String, Object> args) {

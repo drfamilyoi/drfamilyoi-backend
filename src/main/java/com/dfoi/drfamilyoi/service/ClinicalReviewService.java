@@ -489,6 +489,7 @@ public class ClinicalReviewService {
         } catch (HttpError e) {
             throw e;
         } catch (PostgrestException e) {
+            if ("PT409".equals(e.getCode())) throw new HttpError(HttpStatus.CONFLICT, e.getMessage());
             log.error("[clinical-review/submitAssessment] Lỗi gọi DB: {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể lưu kết quả thẩm định");
         }
@@ -553,6 +554,7 @@ public class ClinicalReviewService {
         } catch (HttpError e) {
             throw e;
         } catch (PostgrestException e) {
+            if ("PT409".equals(e.getCode())) throw new HttpError(HttpStatus.CONFLICT, e.getMessage());
             log.error("[clinical-review/requestMoreInfo] Lỗi gọi DB: {}", e.getMessage());
             throw new HttpError(HttpStatus.BAD_GATEWAY, "Không thể gửi yêu cầu hỏi thêm");
         }

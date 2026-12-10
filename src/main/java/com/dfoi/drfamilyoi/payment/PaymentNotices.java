@@ -67,9 +67,10 @@ public class PaymentNotices {
         JsonNode data = e.path("data");
         String title, body;
         if (REFUNDED.equals(type)) {
-            title = "Đã hoàn " + PayoutService.vnd(data.path("amount").asLong());
+            boolean simulated = data.path("simulated").asBoolean(false);
+            title = (simulated ? "Hoàn tiền mô phỏng " : "Đã hoàn ") + PayoutService.vnd(data.path("amount").asLong());
             body = reason(data.path("reason").asString(""), data.path("reportReference").asString(""))
-                    + " Tiền về phương thức thanh toán ban đầu.";
+                    + (simulated ? " Đã ghi nhận giao dịch mô phỏng." : " Tiền về phương thức thanh toán ban đầu.");
         } else {
             title = "Hoá đơn " + data.path("reference").asString("");
             body = "Phiên tư vấn đã hoàn tất.";
@@ -78,6 +79,7 @@ public class PaymentNotices {
         payload.put("type", type);
         payload.put("paymentId", e.path("paymentId").asString(""));
         payload.put("role", e.path("role").asString(""));
+        if (data.hasNonNull("orderId")) payload.put("orderId", data.path("orderId").asString());
         if (data.hasNonNull("invoiceId")) payload.put("invoiceId", data.path("invoiceId").asString());
         try {
             fcm.send(new Notification(token, title, body, payload, SubscriptionService.CHANNEL));
@@ -94,6 +96,7 @@ public class PaymentNotices {
             case "REJECTED" -> "Dược sĩ đã từ chối yêu cầu.";
             case "EXPIRED" -> "Dược sĩ chưa phản hồi kịp.";
             case "CANCELLED_BY_PATIENT" -> "Bạn đã huỷ yêu cầu.";
+            case "DELIVERY_FAILED" -> "Đơn không giao được.";
             case "BOOKING_CANCELLED" -> "Lịch hẹn đã bị huỷ.";
             case "NO_SHOW" -> "Dược sĩ không vào phiên.";
             case "PHARMACIST_UNAVAILABLE" -> "Dược sĩ không còn nhận tư vấn.";

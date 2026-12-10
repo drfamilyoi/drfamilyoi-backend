@@ -52,7 +52,7 @@ class PayoutServiceTest {
     }
 
     @Test
-    void transfersEachClaimAndPushesTheMaskedAccount() {
+    void transfersEachClaimAndLabelsSimulatedPayout() {
         db.expect(once(), requestTo(RPC + "claim_due_payouts"))
                 .andRespond(withSuccess("{\"payouts\":[" + claim("po1") + "]}", MediaType.APPLICATION_JSON));
         when(gateway.transfer(any())).thenReturn(new PayoutGateway.Transfer("SBPO-po1"));
@@ -69,8 +69,8 @@ class PayoutServiceTest {
         assertEquals(new PayoutGateway.Request("po1", 73500, "970436", "0123456789", "NGUYEN D"), req.getValue());
         ArgumentCaptor<Notification> sent = ArgumentCaptor.forClass(Notification.class);
         verify(fcm).send(sent.capture());
-        assertEquals("Đã chuyển 73.500₫", sent.getValue().title());
-        assertEquals("Thu nhập tháng 09/2026 đã về tài khoản •••• 6789.", sent.getValue().body());
+        assertEquals("Chi trả mô phỏng 73.500₫", sent.getValue().title());
+        assertEquals("Đã ghi nhận chi trả mô phỏng cho thu nhập tháng 09/2026.", sent.getValue().body());
         assertEquals(Map.of("type", "PAYOUT_PAID", "payoutId", "po1"), sent.getValue().data());
         db.verify();
     }
@@ -145,7 +145,7 @@ class PayoutServiceTest {
                         + "\"accountNumber\":\"0123456789\",\"token\":\"\"}", MediaType.APPLICATION_JSON));
 
         assertEquals(1, payouts.run().get("paid"));
-        verify(inbox).record(isNull(), isNull(), startsWith("Đã chuyển"), anyString(),
+        verify(inbox).record(isNull(), isNull(), startsWith("Chi trả mô phỏng"), anyString(),
                 argThat(m -> "PAYOUT_PAID".equals(m.get("type"))));
         verify(fcm, never()).send(any());
         db.verify();
@@ -188,5 +188,6 @@ class PayoutServiceTest {
         assertEquals(ok.transfer(r), ok.transfer(r));
         assertEquals("SBPO-po9", ok.transfer(r).reference());
         org.junit.jupiter.api.Assertions.assertThrows(PayoutFailedException.class, () -> new SandboxPayoutGateway(true).transfer(r));
+        org.junit.jupiter.api.Assertions.assertThrows(PayoutFailedException.class, () -> new SandboxPayoutGateway(false, false).transfer(r));
     }
 }

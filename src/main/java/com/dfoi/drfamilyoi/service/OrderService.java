@@ -76,6 +76,11 @@ public class OrderService {
         return send(rpc.call("order_received", args("p_actor", actor, "p_order", uuid(id, "order id"))));
     }
 
+    public JsonNode deliveryIssue(String actor, String id, String action, String reason) {
+        return send(rpc.call("order_delivery_issue", args("p_actor", actor, "p_order", uuid(id, "order id"),
+                "p_action", action, "p_reason", reason)));
+    }
+
     public JsonNode accept(String actor, String id) {
         return send(rpc.call("order_accept", args("p_actor", actor, "p_order", uuid(id, "order id"))));
     }

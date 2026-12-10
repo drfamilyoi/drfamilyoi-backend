@@ -113,9 +113,13 @@ public class PayoutService {
         try {
             JsonNode done = rpc("complete_payout", ConsultationRpc.args("p_payout", id, "p_gateway_ref", t.reference()));
             if (done.path("changed").asBoolean(false)) {
-                push(done.path("token").asString(""), "Đã chuyển " + vnd(done.path("netVnd").asLong()),
-                        "Thu nhập tháng " + monthLabel(done.path("period").asString("")) + " đã về tài khoản "
-                                + masked(done.path("accountNumber").asString("")) + ".", PAID_TYPE, id);
+                boolean simulated = t.reference().startsWith("SBPO-");
+                String amount = vnd(done.path("netVnd").asLong());
+                String month = monthLabel(done.path("period").asString(""));
+                push(done.path("token").asString(""), simulated ? "Chi trả mô phỏng " + amount : "Đã chuyển " + amount,
+                        simulated ? "Đã ghi nhận chi trả mô phỏng cho thu nhập tháng " + month + "."
+                                : "Thu nhập tháng " + month + " đã về tài khoản "
+                                        + masked(done.path("accountNumber").asString("")) + ".", PAID_TYPE, id);
             }
             return new Outcome(true, false, false);
         } catch (RuntimeException e) {

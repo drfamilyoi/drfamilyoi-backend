@@ -190,7 +190,7 @@ class CallServiceTest {
 
         calls.timeouts();
 
-        String idle = "Phiên tư vấn tự động kết thúc sau 5 phút không có cuộc gọi.";
+        String idle = "Phiên tư vấn tự động kết thúc sau 5 phút không có cuộc gọi hoặc tin nhắn.";
         String quota = "Đã hết thời gian của lượt gọi.";
         verify(inbox).record(null, null, CallService.SESSION_ENDED_TITLE, idle,
                 Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", ID, "role", "PATIENT"));

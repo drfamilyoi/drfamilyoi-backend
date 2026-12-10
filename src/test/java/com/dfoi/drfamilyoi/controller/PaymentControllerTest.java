@@ -804,7 +804,7 @@ class PaymentControllerTest {
                         + "{\"paymentId\":\"a2\",\"reference\":\"DFOI8\",\"attempt\":2}]}", MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(DB + "/rpc/complete_refund"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_payment").value("a1"))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_gateway_ref").value("SBRF-DFOI7-1"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_gateway_ref").value("SBRF-DFOI7"))
                 .andRespond(withSuccess("{\"changed\":true}", MediaType.APPLICATION_JSON));
         db.expect(once(), requestTo(DB + "/rpc/complete_refund"))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_payment").value("a2"))

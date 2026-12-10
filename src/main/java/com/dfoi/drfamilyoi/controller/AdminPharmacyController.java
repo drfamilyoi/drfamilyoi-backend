@@ -3,6 +3,7 @@ package com.dfoi.drfamilyoi.controller;
 import com.dfoi.drfamilyoi.exception.HttpError;
 import com.dfoi.drfamilyoi.service.AdminPharmacyService;
 import com.dfoi.drfamilyoi.service.PharmacistService;
+import com.dfoi.drfamilyoi.service.OrderService;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -29,10 +30,12 @@ import java.util.UUID;
 public class AdminPharmacyController {
     private final AdminPharmacyService service;
     private final PharmacistService pharmacists;
+    private final OrderService orders;
 
-    public AdminPharmacyController(AdminPharmacyService service, PharmacistService pharmacists) {
+    public AdminPharmacyController(AdminPharmacyService service, PharmacistService pharmacists, OrderService orders) {
         this.service = service;
         this.pharmacists = pharmacists;
+        this.orders = orders;
     }
 
     @GetMapping("/pharmacies")
@@ -69,6 +72,12 @@ public class AdminPharmacyController {
         return service.deactivate(id);
     }
 
+    @PatchMapping("/pharmacies/{id}/activate")
+    public JsonNode activate(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        admin(jwt);
+        return service.activate(id);
+    }
+
     @PutMapping("/pharmacists/{id}/pharmacy")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void move(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id, @RequestBody PharmacyMove body) {
@@ -101,6 +110,18 @@ public class AdminPharmacyController {
         admin(jwt);
         return service.order(id);
     }
+
+    @PostMapping("/orders/{id}/delivery-resolution")
+    public JsonNode resolveDelivery(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id,
+                                    @RequestBody DeliveryResolution body) {
+        admin(jwt);
+        if (!"RETRY".equals(body.action()) && !"REFUND".equals(body.action())) {
+            throw HttpError.badRequest("Thao tác giao hàng không hợp lệ");
+        }
+        return orders.deliveryIssue(jwt.getSubject(), id.toString(), body.action(), body.reason());
+    }
+
+    public record DeliveryResolution(String action, String reason) { }
 
     @PostMapping("/orders/{id}/payout-retry")
     public JsonNode retryOrderPayout(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {

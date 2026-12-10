@@ -68,6 +68,12 @@ public class OrderController {
         return orders.received(jwt.getSubject(), id);
     }
 
+    @PostMapping("/api/v1/orders/{id}/delivery-issue")
+    public JsonNode reportDeliveryIssue(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                                        @RequestBody(required = false) Map<String, Object> body) {
+        return orders.deliveryIssue(jwt.getSubject(), id, "REPORT", reason(body));
+    }
+
     @PostMapping("/api/v1/orders/{id}/accept")
     public JsonNode accept(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
         return orders.accept(jwt.getSubject(), id);

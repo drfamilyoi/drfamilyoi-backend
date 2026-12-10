@@ -32,7 +32,7 @@ public class AdminPharmacyService {
     private static final String ORDERS = "/rest/v1/orders";
     private static final String PHARMACY_FIELDS = "id,name,address,phone,gpp_number,logo_path,is_active,needs_admin_details";
     private static final Set<String> ORDER_STATUSES = Set.of(
-            "PENDING", "ACCEPTED", "AWAITING_PAYMENT", "SHIPPING", "DELIVERED", "CANNOT_FULFIL", "CANCELLED");
+            "PENDING", "ACCEPTED", "AWAITING_PAYMENT", "SHIPPING", "DELIVERY_FAILED", "DELIVERED", "CANNOT_FULFIL", "CANCELLED");
     private static final String ORDER_PEOPLE = "customer:users!orders_user_id_fkey(full_name),"
             + "pharmacist:users!orders_pharmacist_id_fkey(full_name)";
     private static final String ORDER_SUMMARY = "id,code,created_at,status,pharmacy_id,pharmacy_name,pharmacy_address,total_vnd,prescription_id,"
@@ -40,7 +40,7 @@ public class AdminPharmacyService {
     private static final String ORDER_DETAIL = "*," + ORDER_PEOPLE
             + ",beneficiary:users!orders_for_member_id_fkey(full_name)"
             + ",items:order_items(*)"
-            + ",payments(id,reference,amount,list_price_vnd,payment_method,gateway,gateway_txn_id,status,failure_reason,"
+            + ",payments!payments_order_id_fkey(id,reference,amount,list_price_vnd,payment_method,gateway,gateway_txn_id,status,failure_reason,"
             + "created_at,paid_at,settled_at,updated_at,refund_reason,refund_failure,refund_escalated_at,refunded_at,refund_gateway_ref)"
             + ",payout:order_payouts(*,reversal:order_payout_reversals(created_at))"
             + ",reports!reports_order_id_fkey(id,reference,status)"
@@ -98,6 +98,10 @@ public class AdminPharmacyService {
         return patchPharmacy(id, Map.of("is_active", false));
     }
 
+    public JsonNode activate(UUID id) {
+        return patchPharmacy(id, Map.of("is_active", true));
+    }
+
     public void move(UUID pharmacistId, UUID pharmacyId) {
         try {
             supabase.asAdmin().post().uri("/rest/v1/rpc/admin_move_pharmacist_pharmacy")
@@ -115,7 +119,7 @@ public class AdminPharmacyService {
 
     public Page orders(String status, UUID pharmacyId, LocalDate from, LocalDate to, int page, int size, Boolean prescription, String attention) {
         if (status != null && !ORDER_STATUSES.contains(status)) throw HttpError.badRequest("Trạng thái đơn không hợp lệ");
-        if (attention != null && !Set.of("PAYOUT", "UNFULFILLED", "SHIPPING").contains(attention)) {
+        if (attention != null && !Set.of("PAYOUT", "UNFULFILLED", "SHIPPING", "DELIVERY_FAILED").contains(attention)) {
             throw HttpError.badRequest("Bộ lọc cần xử lý không hợp lệ");
         }
         OrderDates dates = OrderDates.of(from, to);
@@ -126,7 +130,8 @@ public class AdminPharmacyService {
             if (needsPayout) uri.queryParam("pendingPayout.status", "eq.NO_ACCOUNT")
                     .queryParam("pendingPayout.payment.status", "eq.PAID").queryParam("status", "in.(SHIPPING,DELIVERED)");
             if ("UNFULFILLED".equals(attention)) uri.queryParam("status", "eq.CANNOT_FULFIL");
-            if ("SHIPPING".equals(attention)) uri.queryParam("status", "eq.SHIPPING").queryParam("paid_at", "lt." + Instant.now().minusSeconds(86400));
+            if ("DELIVERY_FAILED".equals(attention)) uri.queryParam("status", "eq.DELIVERY_FAILED");
+            if ("SHIPPING".equals(attention)) uri.queryParam("status", "eq.SHIPPING").queryParam("updated_at", "lt." + Instant.now().minusSeconds(86400));
             if (pharmacyId != null) uri.queryParam("pharmacy_id", "eq." + pharmacyId);
             if (dates.start() != null) uri.queryParam("created_at", "gte." + dates.start());
             if (dates.end() != null) uri.queryParam("created_at", "lt." + dates.end());

@@ -172,7 +172,7 @@ public class CallService {
             sessions++;
             String id = s.path("sessionId").asString();
             String body = "FREE_IDLE_TIMEOUT".equals(s.path("reason").asString())
-                    ? "Phiên tư vấn tự động kết thúc sau 5 phút không có cuộc gọi."
+                    ? "Phiên tư vấn tự động kết thúc sau 5 phút không có cuộc gọi hoặc tin nhắn."
                     : "Đã hết thời gian của lượt gọi.";
             for (String side : new String[] {"patientTokens", "pharmacistTokens"}) {
                 Map<String, String> data = Map.of("type", ConsultationWorkspaceService.ENDED, "sessionId", id,

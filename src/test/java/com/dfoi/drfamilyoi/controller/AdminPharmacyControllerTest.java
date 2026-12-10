@@ -53,6 +53,7 @@ class AdminPharmacyControllerTest {
     @MockitoBean PharmacistService pharmacists;
     @MockitoBean SupabaseClients supabase;
     @MockitoBean JsonCache cache;
+    @MockitoBean com.dfoi.drfamilyoi.service.OrderService orders;
     MockRestServiceServer db;
 
     @BeforeEach

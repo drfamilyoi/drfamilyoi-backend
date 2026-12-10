@@ -59,6 +59,7 @@ payments:
   payos-checksum-key: ${PAYOS_CHECKSUM_KEY:}
   payos-api-url: ${PAYOS_API_URL:https://api-merchant.payos.vn}
   payos-test-divisor: ${PAYOS_TEST_DIVISOR:}
+  simulate-settlement: ${PAYMENTS_SIMULATE_SETTLEMENT:true}
   sandbox-refund-fail: ${PAYMENTS_SANDBOX_REFUND_FAIL:false}
   sandbox-payout-fail: ${PAYOUTS_SANDBOX_FAIL:false}
 
