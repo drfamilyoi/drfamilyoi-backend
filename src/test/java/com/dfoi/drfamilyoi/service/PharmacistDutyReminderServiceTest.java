@@ -14,7 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class PharmacistDutyReminderServiceTest {
@@ -36,5 +38,49 @@ class PharmacistDutyReminderServiceTest {
         assertEquals("shift-device", sent.getValue().token());
         assertEquals(expires, sent.getValue().expiresAt());
         assertEquals("ph", sent.getValue().data().get("recipientId"));
+    }
+
+    private static tools.jackson.databind.JsonNode rows(String json) {
+        return JsonMapper.builder().build().readTree(json);
+    }
+
+    @Test
+    void noClaimedRemindersSendsNothing() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call("claim_pharmacist_duty_reminders", Map.of())).thenReturn(rows("[]"));
+        assertEquals(0, new PharmacistDutyReminderService(rpc, fcm).run());
+        verifyNoInteractions(fcm);
+    }
+
+    @Test
+    void aRefusedPushIsNotCounted() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call("claim_pharmacist_duty_reminders", Map.of())).thenReturn(rows(
+                "[{\"recipientId\":\"ph\",\"token\":\"t\",\"expiresAt\":\"%s\"}]".formatted(Instant.now().plusSeconds(240))));
+        when(fcm.send(any(Notification.class), eq(false))).thenReturn(false);
+        assertEquals(0, new PharmacistDutyReminderService(rpc, fcm).run());
+    }
+
+    @Test
+    void aMalformedRowDoesNotStopTheOthers() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call("claim_pharmacist_duty_reminders", Map.of())).thenReturn(rows(
+                "[{\"recipientId\":\"bad\",\"token\":\"x\",\"expiresAt\":\"not-a-date\"},"
+              + "{\"recipientId\":\"ok\",\"token\":\"y\",\"expiresAt\":\"%s\"}]".formatted(Instant.now().plusSeconds(240))));
+        when(fcm.send(any(Notification.class), eq(false))).thenReturn(true);
+        assertEquals(1, new PharmacistDutyReminderService(rpc, fcm).run());
+    }
+
+    @Test
+    void aReminderThatExpiresRightNowIsSkipped() {
+        ConsultationRpc rpc = mock(ConsultationRpc.class);
+        FcmClient fcm = mock(FcmClient.class);
+        when(rpc.call("claim_pharmacist_duty_reminders", Map.of())).thenReturn(rows(
+                "[{\"recipientId\":\"ph\",\"token\":\"t\",\"expiresAt\":\"%s\"}]".formatted(Instant.now())));
+        assertEquals(0, new PharmacistDutyReminderService(rpc, fcm).run());
+        verify(fcm, never()).send(any(Notification.class), eq(false));
     }
 }
