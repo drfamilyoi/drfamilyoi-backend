@@ -134,6 +134,82 @@ public class BookingService {
         return call("join", actor(jwt), Map.of("id", uuid(id).toString()));
     }
 
+    /** 188: cancel (patient: requested or confirmed; pharmacist: confirmed, reason required — the database decides). */
+    public JsonNode cancel(Jwt jwt, String id, String reason) {
+        Map<String, Object> args = new HashMap<>();
+        args.put("id", uuid(id).toString());
+        args.put("reason", text(reason, 500, false));
+        return change("cancel", actor(jwt), args);
+    }
+
+    /** 188: patient + requested moves the request; anything else opens the one proposal the other side answers. */
+    public JsonNode reschedule(Jwt jwt, String id, String startsAt) {
+        return change("reschedule", actor(jwt), Map.of("id", uuid(id).toString(), "startsAt", instant(startsAt)));
+    }
+
+    public JsonNode answer(Jwt jwt, String id, Boolean accept) {
+        if (accept == null) throw invalid("accept required");
+        return change("answer", actor(jwt), Map.of("id", uuid(id).toString(), "accept", accept));
+    }
+
+    public JsonNode withdraw(Jwt jwt, String id) {
+        return change("withdraw", actor(jwt), Map.of("id", uuid(id).toString()));
+    }
+
+    private JsonNode change(String operation, UUID actor, Map<String, Object> args) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("p_operation", operation);
+        body.put("p_actor", actor);
+        body.put("p_arguments", args);
+        try {
+            return withChangePush(rpc("consultation_booking_change", body));
+        } finally {
+            slotsChanged(); // a freed, moved or proposed slot must not come from the /slots cache
+        }
+    }
+
+    /** Pushes the other participant (best effort, with their role so the app opens p47 or S51) and drops {@code notify}. */
+    private JsonNode withChangePush(JsonNode data) {
+        JsonNode n = data.path("notify");
+        if (data instanceof ObjectNode obj) obj.remove("notify");
+        String type = n.path("type").asString("");
+        if (type.isEmpty()) return data;
+        try {
+            String who = n.path("actorName").asString("");
+            String time = time(n.path("startsAt").asString(null));
+            String reason = n.path("reason").asString("");
+            String title, body;
+            switch (type) {
+                case "BOOKING_CANCELLED" -> {
+                    title = "Lịch hẹn đã bị huỷ";
+                    body = who + " đã huỷ lịch " + time + (reason.isBlank() ? "" : " · " + reason);
+                }
+                case "BOOKING_REQUESTED" -> {
+                    title = "Yêu cầu đặt lịch đổi giờ";
+                    body = who + " · " + time;
+                }
+                case "BOOKING_CHANGE_PROPOSED" -> {
+                    title = "Đề nghị đổi giờ hẹn";
+                    body = who + " đề nghị chuyển sang " + time + ". Bạn cần trả lời.";
+                }
+                case "BOOKING_CHANGE_ACCEPTED" -> {
+                    title = "Đã đổi giờ hẹn";
+                    body = who + " đồng ý chuyển sang " + time;
+                }
+                case "BOOKING_CHANGE_DECLINED" -> {
+                    title = "Đề nghị đổi giờ không được nhận";
+                    body = who + " giữ giờ hẹn cũ " + time;
+                }
+                default -> { return data; }
+            }
+            push(n.path("token").asString(null), title, body, type, data.path("booking").path("id").asString(""),
+                    n.path("role").asString(null));
+        } catch (RuntimeException e) {
+            log.warn("booking change push skipped: {}", e.toString());
+        }
+        return data;
+    }
+
     /** Cron: expires unanswered requests, then pushes the patient once per expired booking. */
     public Map<String, Object> sweep() {
         JsonNode data = call("sweep", null, Map.of());
@@ -235,12 +311,19 @@ public class BookingService {
     }
 
     private boolean push(String token, String title, String body, String type, String bookingId) {
+        return push(token, title, body, type, bookingId, null);
+    }
+
+    private boolean push(String token, String title, String body, String type, String bookingId, String role) {
+        Map<String, String> data = role == null
+                ? Map.of("type", type, "bookingId", bookingId)
+                : Map.of("type", type, "bookingId", bookingId, "role", role);
         if (token == null || token.isBlank()) {
-            inbox.record(null, null, title, body, Map.of("type", type, "bookingId", bookingId));
+            inbox.record(null, null, title, body, data);
             return false;
         }
         try {
-            return fcm.send(new Notification(token, title, body, Map.of("type", type, "bookingId", bookingId), CHANNEL));
+            return fcm.send(new Notification(token, title, body, data, CHANNEL));
         } catch (RuntimeException e) {
             log.warn("booking push failed ({}): {}", type, e.toString());
             return false;

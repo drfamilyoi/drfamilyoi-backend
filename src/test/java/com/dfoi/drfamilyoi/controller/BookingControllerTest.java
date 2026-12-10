@@ -362,4 +362,96 @@ class BookingControllerTest {
         assertEquals("Bình chưa phản hồi lịch 09:30 14/10", n.getAllValues().get(0).body());
         assertEquals("Yêu cầu đặt lịch đã hết hạn", n.getAllValues().get(0).title());
     }
+
+    static final String CHANGE = "https://example.supabase.co/rest/v1/rpc/consultation_booking_change";
+
+    @Test
+    void cancelTrimsTheReasonAndPushesTheOtherSideWithItsRole() throws Exception {
+        db.expect(once(), requestTo(CHANGE))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_operation").value("cancel"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_actor").value(USER))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.id").value(BOOKING))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.reason").value("Bận việc"))
+                .andRespond(withSuccess(ok("{\"booking\":" + booking("CANCELLED")
+                        + ",\"notify\":{\"token\":\"tok-ph\",\"type\":\"BOOKING_CANCELLED\",\"role\":\"PHARMACIST\","
+                        + "\"actorName\":\"An\",\"startsAt\":\"2026-10-14T02:30:00+00:00\",\"reason\":\"Bận việc\"}}"),
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/cancel").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"  Bận việc \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.booking.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.data.notify").doesNotExist());
+        db.verify();
+        Notification n = pushed();
+        assertEquals("tok-ph", n.token());
+        assertEquals("Lịch hẹn đã bị huỷ", n.title());
+        assertEquals("An đã huỷ lịch 09:30 14/10 · Bận việc", n.body());
+        assertEquals("bookings", n.channel());
+        assertEquals("BOOKING_CANCELLED", n.data().get("type"));
+        assertEquals("PHARMACIST", n.data().get("role"));
+        assertEquals(BOOKING, n.data().get("bookingId"));
+    }
+
+    @Test
+    void rescheduleSendsTheInstantAndPushesTheProposal() throws Exception {
+        db.expect(once(), requestTo(CHANGE))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_operation").value("reschedule"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.startsAt").value("2026-10-15T03:00:00Z"))
+                .andRespond(withSuccess(ok("{\"booking\":" + booking("CONFIRMED")
+                        + ",\"notify\":{\"token\":\"tok-pa\",\"type\":\"BOOKING_CHANGE_PROPOSED\",\"role\":\"PATIENT\","
+                        + "\"actorName\":\"Bình\",\"startsAt\":\"2026-10-15T03:00:00+00:00\"}}"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"startsAt\":\"2026-10-15T10:00:00+07:00\"}"))
+                .andExpect(status().isOk());
+        db.verify();
+        Notification n = pushed();
+        assertEquals("Đề nghị đổi giờ hẹn", n.title());
+        assertEquals("Bình đề nghị chuyển sang 10:00 15/10. Bạn cần trả lời.", n.body());
+        assertEquals("BOOKING_CHANGE_PROPOSED", n.data().get("type"));
+        assertEquals("PATIENT", n.data().get("role"));
+    }
+
+    @Test
+    void badChangeInputNeverReachesTheDatabase() throws Exception {
+        String auth = signedIn();
+        for (String body : new String[]{"{}", "{\"accept\":\"yes\"}", "{\"accept\":1}"}) {
+            mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/answer").header("Authorization", auth)
+                    .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule").header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"startsAt\":\"tomorrow\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/cancel").header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"" + "a".repeat(501) + "\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/bookings/not-a-uuid/cancel").header("Authorization", auth))
+                .andExpect(status().isBadRequest());
+        db.verify();
+        verify(fcm, never()).send(any());
+    }
+
+    @Test
+    void withdrawWithoutNotifySendsNothing() throws Exception {
+        db.expect(once(), requestTo(CHANGE))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_operation").value("withdraw"))
+                .andRespond(withSuccess(ok("{\"booking\":" + booking("CONFIRMED") + "}"), MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/withdraw").header("Authorization", signedIn()))
+                .andExpect(status().isOk());
+        db.verify();
+        verify(fcm, never()).send(any());
+        verify(inbox, never()).record(any(), any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void aPendingChangeConflictKeepsItsCode() throws Exception {
+        db.expect(once(), requestTo(CHANGE))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.accept").value(true))
+                .andRespond(withSuccess("{\"code\":4106,\"httpStatus\":409,\"message\":\"a change is already pending\"}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/answer").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"accept\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(4106));
+        db.verify();
+    }
 }
