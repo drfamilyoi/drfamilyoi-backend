@@ -1,0 +1,60 @@
+name: AI Evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      category:
+        description: Optional eval category filter (EVAL_CATEGORY)
+        required: false
+        type: string
+        default: ''
+      runs:
+        description: Repetitions per case (EVAL_RUNS)
+        required: false
+        type: string
+        default: '1'
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Validate GEMINI_API_KEY secret
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY repository or environment secret is required to run AI evals."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run real-Gemini AI evals
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EVAL_CATEGORY: ${{ inputs.category }}
+          EVAL_RUNS: ${{ inputs.runs }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: ./mvnw -B test -Pevals
+
+      - name: Upload Surefire eval reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-eval-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/surefire-reports/**
+          retention-days: 14
+          if-no-files-found: ignore
