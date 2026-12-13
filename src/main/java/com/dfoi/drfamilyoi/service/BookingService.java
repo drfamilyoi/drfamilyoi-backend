@@ -147,13 +147,15 @@ public class BookingService {
         return change("reschedule", actor(jwt), Map.of("id", uuid(id).toString(), "startsAt", instant(startsAt)));
     }
 
-    public JsonNode answer(Jwt jwt, String id, Boolean accept) {
+    public JsonNode answer(Jwt jwt, String id, String proposalId, Boolean accept) {
         if (accept == null) throw invalid("accept required");
-        return change("answer", actor(jwt), Map.of("id", uuid(id).toString(), "accept", accept));
+        return change("answer", actor(jwt), Map.of("id", uuid(id).toString(),
+                "proposalId", uuid(proposalId).toString(), "accept", accept));
     }
 
-    public JsonNode withdraw(Jwt jwt, String id) {
-        return change("withdraw", actor(jwt), Map.of("id", uuid(id).toString()));
+    public JsonNode withdraw(Jwt jwt, String id, String proposalId) {
+        return change("withdraw", actor(jwt), Map.of("id", uuid(id).toString(),
+                "proposalId", uuid(proposalId).toString()));
     }
 
     private JsonNode change(String operation, UUID actor, Map<String, Object> args) {

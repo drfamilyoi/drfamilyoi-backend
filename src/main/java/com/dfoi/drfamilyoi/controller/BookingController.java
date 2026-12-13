@@ -94,16 +94,17 @@ public class BookingController {
         return ApiResponse.of(0, "OK", bookings.reschedule(jwt, id, str(body, "startsAt")));
     }
 
-    /** 188: {@code {accept: true|false}} by the participant who did not propose. */
+    /** 199: {@code {proposalId, accept: true|false}} by the participant who did not propose. */
     @PostMapping("/api/v1/bookings/{id}/reschedule/answer")
     public ApiResponse answer(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
                               @RequestBody(required = false) Map<String, Object> body) {
-        return ApiResponse.of(0, "OK", bookings.answer(jwt, id, bool(body, "accept")));
+        return ApiResponse.of(0, "OK", bookings.answer(jwt, id, str(body, "proposalId"), bool(body, "accept")));
     }
 
     @PostMapping("/api/v1/bookings/{id}/reschedule/withdraw")
-    public ApiResponse withdraw(@AuthenticationPrincipal Jwt jwt, @PathVariable String id) {
-        return ApiResponse.of(0, "OK", bookings.withdraw(jwt, id));
+    public ApiResponse withdraw(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+                                @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResponse.of(0, "OK", bookings.withdraw(jwt, id, str(body, "proposalId")));
     }
 
     /** pg_cron every 5 minutes: expire booking requests nobody answered and push the patient. */

@@ -363,6 +363,7 @@ class BookingControllerTest {
         assertEquals("Yêu cầu đặt lịch đã hết hạn", n.getAllValues().get(0).title());
     }
 
+    static final String PROPOSAL = "44444444-4444-4444-8444-444444444444";
     static final String CHANGE = "https://example.supabase.co/rest/v1/rpc/consultation_booking_change";
 
     @Test
@@ -414,10 +415,13 @@ class BookingControllerTest {
     @Test
     void badChangeInputNeverReachesTheDatabase() throws Exception {
         String auth = signedIn();
-        for (String body : new String[]{"{}", "{\"accept\":\"yes\"}", "{\"accept\":1}"}) {
+        for (String body : new String[]{"{}", "{\"accept\":true}", "{\"accept\":false,\"proposalId\":\"bad\"}",
+                "{\"accept\":\"yes\"}", "{\"accept\":1}"}) {
             mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/answer").header("Authorization", auth)
                     .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
         }
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/withdraw").header("Authorization", auth))
+                .andExpect(status().isBadRequest());
         mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule").header("Authorization", auth)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"startsAt\":\"tomorrow\"}"))
                 .andExpect(status().isBadRequest());
@@ -434,8 +438,10 @@ class BookingControllerTest {
     void withdrawWithoutNotifySendsNothing() throws Exception {
         db.expect(once(), requestTo(CHANGE))
                 .andExpect(MockRestRequestMatchers.jsonPath("$.p_operation").value("withdraw"))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.proposalId").value(PROPOSAL))
                 .andRespond(withSuccess(ok("{\"booking\":" + booking("CONFIRMED") + "}"), MediaType.APPLICATION_JSON));
-        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/withdraw").header("Authorization", signedIn()))
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/withdraw").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"proposalId\":\"" + PROPOSAL + "\"}"))
                 .andExpect(status().isOk());
         db.verify();
         verify(fcm, never()).send(any());
@@ -445,13 +451,28 @@ class BookingControllerTest {
     @Test
     void aPendingChangeConflictKeepsItsCode() throws Exception {
         db.expect(once(), requestTo(CHANGE))
-                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.accept").value(true))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_operation").value("reschedule"))
                 .andRespond(withSuccess("{\"code\":4106,\"httpStatus\":409,\"message\":\"a change is already pending\"}",
                         MediaType.APPLICATION_JSON));
-        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/answer").header("Authorization", signedIn())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"accept\":true}"))
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"startsAt\":\"2026-10-15T10:00:00+07:00\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(4106));
         db.verify();
+    }
+
+    @Test
+    void aStaleProposalConflictKeepsItsCode() throws Exception {
+        db.expect(once(), requestTo(CHANGE))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.proposalId").value(PROPOSAL))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.p_arguments.accept").value(true))
+                .andRespond(withSuccess("{\"code\":4107,\"httpStatus\":409,\"message\":\"proposal changed\"}",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(post("/api/v1/bookings/" + BOOKING + "/reschedule/answer").header("Authorization", signedIn())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"accept\":true,\"proposalId\":\"" + PROPOSAL + "\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(4107));
+        db.verify();
+        verify(fcm, never()).send(any());
     }
 }
