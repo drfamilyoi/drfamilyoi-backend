@@ -1,24 +1,108 @@
 spring:
   application:
     name: drfamilyoi-backend
-  datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/drfamilyoi-db}
-    username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:postgrespassword}
-  jpa:
-    hibernate:
-      ddl-auto: none
-    show-sql: true
+  config:
+    # Local runs read the ignored ./.env. On Render, a Secret File named .env
+    # is mounted at /etc/secrets/.env (the image runs from /, not the repo).
+    # Preserve JSON/PEM backslashes; Java .properties parsing corrupts Firebase keys.
+    # One KEY=value per line; optional matching quotes. Real environment variables win.
+    import: optional:file:.env[.env],optional:file:/etc/secrets/.env[.env]
+  # Render Key Value drfamilyoi-cache (internal URL). Empty = cache off, every read goes to Supabase.
+  # Short timeouts: a slow Redis must cost less than the Supabase call it saves. docs/redis.md
+  data:
+    redis:
+      url: ${REDIS_URL:}
+      timeout: 500ms
+      connect-timeout: 500ms
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      # A pharmacist application carries ~6 photos (DFOI-170); each is still 5MB max.
+      max-request-size: 40MB
 
+# No datasource on purpose. This service talks to Supabase over PostgREST with
+# the caller's JWT so RLS stays the security boundary; a direct Postgres
+# connection from here would bypass it on every query.
 supabase:
-  jwt:
-    secret: ${SUPABASE_JWT_SECRET:a-string-secret-at-least-256-bits-long}
+  url: ${SUPABASE_URL}
+  publishable-key: ${SUPABASE_PUBLISHABLE_KEY}
+  # New Supabase sb_secret_ key. The legacy variable remains a deployment
+  # fallback so existing environments can be migrated without downtime.
+  secret-key: ${SUPABASE_SECRET_KEY:${SUPABASE_SERVICE_ROLE_KEY:}}
 
 server:
-  port: 8080
+  # Render supplies PORT; do not override it in the environment.
+  port: ${PORT:8080}
+  # Reconstruct public HTTPS links from Render's Forwarded/X-Forwarded headers.
+  forward-headers-strategy: framework
 
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
   api-docs:
     path: /v3/api-docs
+
+# Money. Without SUPABASE_SECRET_KEY these endpoints answer 500; without
+# a gateway secret that gateway's webhook answers 503.
+payments:
+  public-base-url: ${PUBLIC_BASE_URL:https://drfamilyoi-backend.onrender.com}
+  vnpay-tmn-code: ${VNPAY_TMN_CODE:}
+  vnpay-hash-secret: ${VNPAY_HASH_SECRET:}
+  vnpay-pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+  vnpay-api-url: ${VNPAY_API_URL:https://sandbox.vnpayment.vn/merchant_webapi/api/transaction}
+  momo-partner-code: ${MOMO_PARTNER_CODE:}
+  momo-access-key: ${MOMO_ACCESS_KEY:}
+  momo-secret-key: ${MOMO_SECRET_KEY:}
+  momo-api-url: ${MOMO_API_URL:https://test-payment.momo.vn}
+  payos-client-id: ${PAYOS_CLIENT_ID:}
+  payos-api-key: ${PAYOS_API_KEY:}
+  payos-checksum-key: ${PAYOS_CHECKSUM_KEY:}
+  payos-api-url: ${PAYOS_API_URL:https://api-merchant.payos.vn}
+  payos-test-divisor: ${PAYOS_TEST_DIVISOR:}
+  simulate-settlement: ${PAYMENTS_SIMULATE_SETTLEMENT:true}
+  sandbox-refund-fail: ${PAYMENTS_SANDBOX_REFUND_FAIL:false}
+  sandbox-payout-fail: ${PAYOUTS_SANDBOX_FAIL:false}
+
+# The assistant. Without GEMINI_API_KEY, POST /ai/chat answers 503.
+ai:
+  gemini-api-key: ${GEMINI_API_KEY:}
+  gemini-model: ${GEMINI_MODEL:gemini-4-hydrogen}
+  # Empty = Google directly. The Tokyo proxy (proxy/gemini/) when Google geo-blocks Render.
+  gemini-base-url: ${GEMINI_BASE_URL:}
+  gemini-proxy-secret: ${GEMINI_PROXY_SECRET:}
+  # Second route for the app's retry after a 502 (X-AI-Route: fallback). Empty = Google directly.
+  gemini-fallback-url: ${GEMINI_FALLBACK_URL:}
+
+# Reminder job. CRON_SECRET must be set or POST /jobs/reminders refuses every
+# call — it fails closed on purpose.
+jobs:
+  cron-secret: ${CRON_SECRET:}
+  reminder-window-minutes: ${REMINDER_WINDOW_MINUTES:15}
+  fcm-service-account-json: ${FCM_SERVICE_ACCOUNT_JSON:}
+
+# Calls in a consultation (DFOI-255, ZegoCloud). Without the app id and server secret the call
+# endpoints answer 503; without the callback secret /zego/callback does. ZEGO_APP_SIGN is never read.
+zego:
+  app-id: ${ZEGO_APP_ID:}
+  server-secret: ${ZEGO_SERVER_SECRET:}
+  callback-secret: ${ZEGO_CALLBACK_SECRET:}
+
+# DFOI-451. Empty DSN = Sentry off (tests). Environment: local | dev | production.
+# Production defaults traces-sample-rate to 0.2 unless SENTRY_TRACES_SAMPLE_RATE is set.
+sentry:
+  dsn: ${SENTRY_DSN:}
+  environment: ${SENTRY_ENVIRONMENT:local}
+  release: drfamilyoi-backend@${RENDER_GIT_COMMIT:local}
+  traces-sample-rate: ${SENTRY_TRACES_SAMPLE_RATE:1.0}
+  send-default-pii: false
+  max-request-body-size: none
+  in-app-includes: com.dfoi.drfamilyoi
+  logs:
+    enabled: ${SENTRY_LOGS_ENABLED:true}
+  logging:
+    minimum-event-level: error
+    minimum-breadcrumb-level: info
+# Log lines carry the Sentry trace id (SentryConfig puts it in the MDC).
+logging:
+  pattern:
+    level: "%5p [%X{traceId:-}]"
